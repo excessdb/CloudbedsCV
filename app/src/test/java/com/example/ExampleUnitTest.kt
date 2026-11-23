@@ -122,4 +122,10 @@ class ExampleUnitTest {
         assertTrue(notifyOnly.isSubstitution)
         assertFalse(notifyOnly.autoSelected)
     }
+
+    @Test
+    fun `CloudbedsRepository defaults Property ID to 177810`() {
+        val repo = com.example.data.repository.CloudbedsRepository()
+        assertEquals("177810", repo.getOverridePropertyId())
+    }
 }

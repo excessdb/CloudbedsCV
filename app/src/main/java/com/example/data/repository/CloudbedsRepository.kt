@@ -19,8 +19,13 @@ open class CloudbedsRepository(
     private val apiClient: CloudbedsApiClient = CloudbedsApiClient(),
     private val mcpClient: CloudbedsMcpClient = CloudbedsMcpClient()
 ) {
+    companion object {
+        const val DEFAULT_PROPERTY_ID = "177810"
+    }
+
     private var cachedProperty: PropertySummary? = null
-    private var manualPropertyId: String? = CloudbedsApiClient.resolveOptionalPropertyId()
+    private var manualPropertyId: String? =
+        CloudbedsApiClient.resolveOptionalPropertyId() ?: DEFAULT_PROPERTY_ID
     private val propertyMutex = Mutex()
 
     open fun isApiKeyConfigured(): Boolean = apiClient.isApiKeyConfigured()

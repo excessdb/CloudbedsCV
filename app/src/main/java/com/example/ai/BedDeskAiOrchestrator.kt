@@ -92,6 +92,10 @@ data class BedDeskActionPlan(
 
 open class BedDeskAiOrchestrator {
 
+    companion object {
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+    }
+
     // Keep the structured schema compact and non-nullable to avoid constrained-decoding latency
     private val plannerSchema = Schema.obj(
         properties = mapOf(
@@ -143,7 +147,7 @@ open class BedDeskAiOrchestrator {
 
     private val plannerModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
+            modelName = DEFAULT_GEMINI_MODEL,
             generationConfig = generationConfig {
                 temperature = 0.1f
                 responseMimeType = "application/json"
@@ -173,7 +177,7 @@ open class BedDeskAiOrchestrator {
 
     private val narrationModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = DEFAULT_GEMINI_MODEL,
             systemInstruction = content {
                 text(
                     """
@@ -271,6 +275,9 @@ open class BedDeskAiOrchestrator {
                     }
                 }
             }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Streaming reply timed out", e)
+            throw Exception("AI streaming reply timed out after 60 seconds. Please try again.", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
