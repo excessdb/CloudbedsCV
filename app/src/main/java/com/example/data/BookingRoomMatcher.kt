@@ -1,0 +1,370 @@
+package com.example.data
+
+import com.example.data.model.RatePlan
+import com.example.data.model.RoomSubstitutionPolicy
+import com.example.data.model.RoomTypeInfo
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.roundToInt
+
+data class RoomQuoteMatch(
+    val roomType: RoomTypeInfo,
+    val ratePlan: RatePlan?,
+    val inferredBedCount: Int?,
+    val nightlyRate: Double?,
+    val totalAmount: Double?,
+    val nights: Int,
+    val currency: String,
+    val isSubstitution: Boolean,
+    val substitutionNote: String,
+    val autoSelected: Boolean = true
+)
+
+object PmsDateUtils {
+    private const val ISO_PATTERN = "yyyy-MM-dd"
+
+    fun todayIso(timezoneId: String? = null, now: Date = Date()): String {
+        val fmt = isoFormatter(timezoneId)
+        return fmt.format(now)
+    }
+
+    fun todayWithWeekday(timezoneId: String? = null, now: Date = Date()): String {
+        val dateStr = todayIso(timezoneId, now)
+        val dayFmt = SimpleDateFormat("EEEE", Locale.US).apply {
+            resolveTimeZone(timezoneId)?.let { timeZone = it }
+        }
+        return "$dateStr (${dayFmt.format(now)})"
+    }
+
+    fun addDaysIso(isoDate: String, days: Int): String {
+        val fmt = SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
+            isLenient = false
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val parsed = runCatching { fmt.parse(isoDate.trim()) }.getOrNull() ?: Date()
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            time = parsed
+            add(Calendar.DAY_OF_MONTH, days)
+        }
+        return fmt.format(cal.time)
+    }
+
+    fun calculateNights(startDate: String, endDate: String): Int {
+        if (startDate.isBlank() || endDate.isBlank()) return 0
+        val fmt = SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
+            isLenient = false
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val start = runCatching { fmt.parse(startDate.trim()) }.getOrNull() ?: return 0
+        val end = runCatching { fmt.parse(endDate.trim()) }.getOrNull() ?: return 0
+        val diffMillis = end.time - start.time
+        return (diffMillis / (24L * 60L * 60L * 1000L)).toInt().coerceAtLeast(0)
+    }
+
+    fun formatCurrency(amount: Double, currencyCode: String): String {
+        val symbol = when (currencyCode.uppercase(Locale.US)) {
+            "USD", "CAD", "AUD" -> "$"
+            "EUR" -> "€"
+            "GBP" -> "£"
+            else -> "$currencyCode "
+        }
+        return "$symbol${String.format(Locale.US, "%.2f", amount)}"
+    }
+
+    private fun isoFormatter(timezoneId: String?): SimpleDateFormat =
+        SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
+            resolveTimeZone(timezoneId)?.let { timeZone = it }
+        }
+
+    private fun resolveTimeZone(timezoneId: String?): TimeZone? {
+        val cleaned = timezoneId?.trim().orEmpty()
+        if (cleaned.isBlank()) return null
+        return TimeZone.getTimeZone(cleaned)
+    }
+}
+
+object BookingRoomMatcher {
+
+    private val threePlusBedRegex = Regex(
+        """\b(3|three|4|four)\s*(beds?|queens?|twins?|doubles?|singles?|bunks?)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val explicitOneBedRegex = Regex(
+        """\b(1\s*x?\s*(bed|king|queen|full|double|twin)|one\s+(bed|king|queen|full|double|twin)|single\s+(bed|twin))\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val twoBedRegex = Regex(
+        """\b(2\s*x?\s*(beds?|queens?|doubles?|fulls?|twins?|singles?|kings?)|two\s+(beds?|queens?|doubles?|fulls?|twins?|singles?|kings?)|double\s+queen|double\s+double|double\s+full|queen\s*[/&+]\s*queen|full\s*[/&+]\s*full|king\s*[/&+]\s*king|twins?|bunk\s*beds?)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val oneBedRegex = Regex(
+        """\b(double\s+bed|full\s+bed|king|queen|studio|honeymoon)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun inferBedCount(roomTypeName: String, description: String = ""): Int? {
+        val text = "$roomTypeName $description".trim()
+        if (text.isBlank()) return null
+
+        val threeMatch = threePlusBedRegex.find(text)
+        if (threeMatch != null) {
+            return when (threeMatch.groupValues[1].lowercase(Locale.US)) {
+                "4", "four" -> 4
+                else -> 3
+            }
+        }
+        if (explicitOneBedRegex.containsMatchIn(text)) return 1
+        if (twoBedRegex.containsMatchIn(text)) return 2
+        if (oneBedRegex.containsMatchIn(text)) return 1
+        return null
+    }
+
+    fun parseRequestedBedCount(bedPreference: String, roomQuery: String = ""): Int? {
+        val combined = "$bedPreference $roomQuery".trim()
+        if (combined.isBlank()) return null
+        if (threePlusBedRegex.containsMatchIn(combined)) return 3
+        if (explicitOneBedRegex.containsMatchIn(combined)) return 1
+        if (twoBedRegex.containsMatchIn(combined)) return 2
+        if (oneBedRegex.containsMatchIn(combined)) return 1
+        return null
+    }
+
+    fun matchAndQuote(
+        roomTypes: List<RoomTypeInfo>,
+        ratePlans: List<RatePlan>,
+        adults: Int,
+        children: Int = 0,
+        checkInDate: String = "",
+        checkOutDate: String = "",
+        bedPreference: String = "",
+        explicitRoomTypeQuery: String = "",
+        explicitRatePlanQuery: String = "",
+        fallbackCurrency: String = "USD",
+        substitutionPolicy: RoomSubstitutionPolicy = RoomSubstitutionPolicy.QUOTE_HIGHER_PRICED
+    ): RoomQuoteMatch? {
+        if (roomTypes.isEmpty()) return null
+
+        val totalGuests = (adults + children).coerceAtLeast(1)
+        val nights = PmsDateUtils.calculateNights(checkInDate, checkOutDate).coerceAtLeast(1)
+
+        val candidates = roomTypes.map { room ->
+            val matchingPlans = ratePlans.filter { plan ->
+                plan.isActive && (
+                    (plan.roomTypeId.isNotBlank() && plan.roomTypeId.equals(room.roomTypeId, ignoreCase = true)) ||
+                        (plan.roomTypeName.isNotBlank() && plan.roomTypeName.equals(room.roomTypeName, ignoreCase = true))
+                    )
+            }.ifEmpty {
+                ratePlans.filter { it.isActive && it.roomTypeId.isBlank() }
+            }
+
+            val selectedPlan = if (explicitRatePlanQuery.isNotBlank()) {
+                matchingPlans.firstOrNull {
+                    it.name.contains(explicitRatePlanQuery, ignoreCase = true) ||
+                        it.publicName.contains(explicitRatePlanQuery, ignoreCase = true) ||
+                        it.rateId.equals(explicitRatePlanQuery, ignoreCase = true)
+                } ?: matchingPlans.firstOrNull()
+            } else {
+                matchingPlans
+                    .sortedWith(compareBy<RatePlan> { it.isDerived }.thenBy { it.baseRate ?: Double.MAX_VALUE })
+                    .firstOrNull()
+            }
+
+            val nightly = when {
+                explicitRatePlanQuery.isNotBlank() && selectedPlan?.baseRate != null -> selectedPlan.baseRate
+                room.defaultRate != null && room.defaultRate > 0.0 -> room.defaultRate
+                selectedPlan?.baseRate != null && selectedPlan.baseRate > 0.0 -> selectedPlan.baseRate
+                else -> room.defaultRate ?: selectedPlan?.baseRate
+            }
+
+            val currency = room.currency.ifBlank {
+                selectedPlan?.currency?.ifBlank { fallbackCurrency } ?: fallbackCurrency
+            }
+            val inferredBeds = room.bedCount ?: inferBedCount(room.roomTypeName, room.description)
+
+            CandidateRoom(
+                room = room,
+                ratePlan = selectedPlan,
+                inferredBedCount = inferredBeds,
+                nightlyRate = nightly,
+                totalAmount = nightly?.let { (it * nights * 100.0).roundToInt() / 100.0 },
+                currency = currency
+            )
+        }
+
+        // Prefer rooms with positive availability when availability data is present
+        val hasPositiveAvailability = candidates.any { it.room.roomsAvailable > 0 }
+        val availablePool = if (hasPositiveAvailability) {
+            candidates.filter { it.room.roomsAvailable > 0 }
+        } else {
+            candidates
+        }
+
+        val capacityPool = availablePool
+            .filter { it.room.maxGuests <= 0 || it.room.maxGuests >= totalGuests }
+            .ifEmpty { availablePool }
+
+        // 1. Explicit room type name or ID match
+        if (explicitRoomTypeQuery.isNotBlank()) {
+            val explicitMatch = capacityPool.firstOrNull {
+                it.room.roomTypeId.equals(explicitRoomTypeQuery, ignoreCase = true) ||
+                    it.room.roomTypeName.contains(explicitRoomTypeQuery, ignoreCase = true)
+            }
+            if (explicitMatch != null) {
+                return explicitMatch.toQuoteMatch(nights = nights, isSubstitution = false, substitutionNote = "")
+            }
+        }
+
+        // 2. Bed preference matching (e.g., "1 bed" / "one bed" / "king" vs only 2-bed rooms available)
+        val requestedBeds = parseRequestedBedCount(bedPreference, explicitRoomTypeQuery)
+        if (requestedBeds != null) {
+            val exactBedPool = capacityPool.filter { it.inferredBedCount == requestedBeds }
+            if (exactBedPool.isNotEmpty()) {
+                val chosen = selectPreferredFromPool(exactBedPool, bedPreference)
+                return chosen.toQuoteMatch(nights = nights, isSubstitution = false, substitutionNote = "")
+            }
+
+            // Requested bed configuration is not available!
+            val fallbackPool = if (requestedBeds == 1) {
+                capacityPool.filter { (it.inferredBedCount ?: 0) >= 2 }.ifEmpty { capacityPool }
+            } else {
+                capacityPool
+            }
+
+            val chosen = when (substitutionPolicy) {
+                RoomSubstitutionPolicy.QUOTE_LOWEST_AVAILABLE -> fallbackPool
+                    .sortedWith(
+                        compareBy<CandidateRoom> { it.nightlyRate ?: Double.MAX_VALUE }
+                            .thenBy { it.room.maxGuests }
+                    )
+                    .first()
+                RoomSubstitutionPolicy.QUOTE_HIGHER_PRICED,
+                RoomSubstitutionPolicy.NOTIFY_ONLY -> fallbackPool
+                    .sortedWith(
+                        compareByDescending<CandidateRoom> { it.nightlyRate ?: Double.NEGATIVE_INFINITY }
+                            .thenByDescending { it.inferredBedCount ?: 0 }
+                            .thenByDescending { it.room.maxGuests }
+                    )
+                    .first()
+            }
+
+            val dateSpan = if (checkInDate.isNotBlank() && checkOutDate.isNotBlank()) {
+                " for $checkInDate → $checkOutDate"
+            } else {
+                ""
+            }
+            val requestedLabel = if (requestedBeds == 1) "1-bed" else "$requestedBeds-bed"
+            val chosenBedsLabel = when (chosen.inferredBedCount) {
+                1 -> "1-bed"
+                2 -> "2-bed"
+                null -> "available"
+                else -> "${chosen.inferredBedCount}-bed"
+            }
+            val quoteText = buildQuoteSnippet(chosen.nightlyRate, chosen.totalAmount, nights, chosen.currency)
+            val note = buildString {
+                append("No $requestedLabel rooms are available$dateSpan")
+                if (requestedBeds == 1 && chosen.inferredBedCount == 2) {
+                    append(" — only 2-bed rooms are available")
+                } else {
+                    append(" — only $chosenBedsLabel options are available")
+                }
+                when (substitutionPolicy) {
+                    RoomSubstitutionPolicy.NOTIFY_ONLY -> {
+                        append(". Choose an available room below (e.g. ${chosen.room.roomTypeName}")
+                        if (quoteText.isNotBlank()) append(", $quoteText")
+                        append(").")
+                    }
+                    RoomSubstitutionPolicy.QUOTE_LOWEST_AVAILABLE -> {
+                        append(". Quoting ${chosen.room.roomTypeName}")
+                        if (quoteText.isNotBlank()) append(" ($quoteText)")
+                        append(".")
+                    }
+                    RoomSubstitutionPolicy.QUOTE_HIGHER_PRICED -> {
+                        append(". Quoting the higher-priced ${chosen.room.roomTypeName}")
+                        if (quoteText.isNotBlank()) append(" ($quoteText)")
+                        append(".")
+                    }
+                }
+            }
+
+            return chosen.toQuoteMatch(
+                nights = nights,
+                isSubstitution = true,
+                substitutionNote = note,
+                autoSelected = substitutionPolicy != RoomSubstitutionPolicy.NOTIFY_ONLY
+            )
+        }
+
+        // 3. No specific bed preference — pick best available room for the guest count
+        val defaultChosen = capacityPool
+            .sortedWith(compareBy<CandidateRoom> { it.nightlyRate ?: Double.MAX_VALUE }.thenBy { it.room.maxGuests })
+            .first()
+        return defaultChosen.toQuoteMatch(nights = nights, isSubstitution = false, substitutionNote = "")
+    }
+
+    private fun selectPreferredFromPool(
+        pool: List<CandidateRoom>,
+        bedPreference: String
+    ): CandidateRoom {
+        val pref = bedPreference.lowercase(Locale.US)
+        val keywordMatches = when {
+            pref.contains("king") -> pool.filter { it.room.roomTypeName.contains("king", ignoreCase = true) || it.room.description.contains("king", ignoreCase = true) }
+            pref.contains("queen") -> pool.filter { it.room.roomTypeName.contains("queen", ignoreCase = true) || it.room.description.contains("queen", ignoreCase = true) }
+            pref.contains("twin") -> pool.filter { it.room.roomTypeName.contains("twin", ignoreCase = true) || it.room.description.contains("twin", ignoreCase = true) }
+            else -> emptyList()
+        }
+        val targetPool = keywordMatches.ifEmpty { pool }
+        return targetPool
+            .sortedWith(compareBy<CandidateRoom> { it.nightlyRate ?: Double.MAX_VALUE }.thenBy { it.room.maxGuests })
+            .first()
+    }
+
+    private fun buildQuoteSnippet(
+        nightlyRate: Double?,
+        totalAmount: Double?,
+        nights: Int,
+        currency: String
+    ): String {
+        if (nightlyRate == null) return ""
+        val nightStr = PmsDateUtils.formatCurrency(nightlyRate, currency)
+        val totalStr = totalAmount?.let { PmsDateUtils.formatCurrency(it, currency) }
+        val nightWord = if (nights == 1) "night" else "nights"
+        return if (totalStr != null) {
+            "$nightStr/night, $totalStr est. total for $nights $nightWord"
+        } else {
+            "$nightStr/night"
+        }
+    }
+
+    private data class CandidateRoom(
+        val room: RoomTypeInfo,
+        val ratePlan: RatePlan?,
+        val inferredBedCount: Int?,
+        val nightlyRate: Double?,
+        val totalAmount: Double?,
+        val currency: String
+    ) {
+        fun toQuoteMatch(
+            nights: Int,
+            isSubstitution: Boolean,
+            substitutionNote: String,
+            autoSelected: Boolean = true
+        ): RoomQuoteMatch = RoomQuoteMatch(
+            roomType = room,
+            ratePlan = ratePlan,
+            inferredBedCount = inferredBedCount,
+            nightlyRate = nightlyRate,
+            totalAmount = totalAmount,
+            nights = nights,
+            currency = currency,
+            isSubstitution = isSubstitution,
+            substitutionNote = substitutionNote,
+            autoSelected = autoSelected
+        )
+    }
+}

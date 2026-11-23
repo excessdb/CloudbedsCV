@@ -1,0 +1,989 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AttachMoney
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Hotel
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PriceCheck
+import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.PmsDateUtils
+import com.example.data.model.BookingDraft
+import com.example.data.model.PaymentReceipt
+import com.example.data.model.RatePlan
+import com.example.data.model.ReservationSearchFilter
+import com.example.data.model.ReservationStatus
+import com.example.data.model.ReservationSummary
+import com.example.data.model.RoomTypeInfo
+import com.example.ui.theme.AmberStatus
+import com.example.ui.theme.AmberStatusContainer
+import com.example.ui.theme.SageEmerald
+import com.example.ui.theme.SageEmeraldContainer
+import com.example.ui.theme.TerracottaContainer
+import com.example.ui.theme.TerracottaRed
+import java.util.Locale
+
+@Composable
+fun ReservationsListAttachmentCard(
+    reservations: List<ReservationSummary>,
+    filter: ReservationSearchFilter,
+    onCheckIn: (ReservationSummary) -> Unit,
+    onCheckOut: (ReservationSummary) -> Unit,
+    onEdit: (ReservationSummary) -> Unit,
+    onPay: (ReservationSummary) -> Unit,
+    onRefineSearch: () -> Unit
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("reservations_list_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "RESERVATION RESULTS (${reservations.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                    Text(
+                        text = filter.describe(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = onRefineSearch,
+                    modifier = Modifier.testTag("refine_search_button")
+                ) {
+                    Text("Filter")
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (reservations.isEmpty()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SearchOff,
+                            contentDescription = "No matching reservations",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "No Cloudbeds reservations matched these criteria. Try broadening the date range or guest name.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    reservations.forEach { reservation ->
+                        ReservationCard(
+                            reservation = reservation,
+                            onCheckIn = { onCheckIn(reservation) },
+                            onCheckOut = { onCheckOut(reservation) },
+                            onEdit = { onEdit(reservation) },
+                            onPay = { onPay(reservation) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ReservationCard(
+    reservation: ReservationSummary,
+    onCheckIn: () -> Unit,
+    onCheckOut: () -> Unit,
+    onEdit: () -> Unit,
+    onPay: () -> Unit
+) {
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("reservation_card_${reservation.reservationId}")
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = "#${reservation.reservationId}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                    }
+                    Text(
+                        text = reservation.guestName,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                ReservationStatusPill(status = reservation.status)
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CalendarMonth,
+                    contentDescription = "Stay dates",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "${reservation.checkInDate.ifBlank { "—" }} → ${reservation.checkOutDate.ifBlank { "—" }}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            val roomLine = listOfNotNull(
+                reservation.roomTypeName.takeIf { it.isNotBlank() },
+                reservation.roomName.takeIf { it.isNotBlank() }?.let { "Room $it" },
+                reservation.ratePlanName.takeIf { it.isNotBlank() }
+            ).joinToString(" • ")
+            if (roomLine.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Hotel,
+                        contentDescription = "Room details",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = roomLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (reservation.guestEmail.isNotBlank() || reservation.guestPhone.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Person,
+                        contentDescription = "Guest contact",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = listOf(reservation.guestEmail, reservation.guestPhone)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" • "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Total ${formatMoney(reservation.totalAmount, reservation.currency)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Balance Due: ${formatMoney(reservation.balanceDue, reservation.currency)}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (reservation.balanceDue > 0.0) TerracottaRed else SageEmerald
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (reservation.status == ReservationStatus.CONFIRMED ||
+                    reservation.status == ReservationStatus.PENDING
+                ) {
+                    Button(
+                        onClick = onCheckIn,
+                        colors = ButtonDefaults.buttonColors(containerColor = SageEmerald),
+                        modifier = Modifier.testTag("checkin_button_${reservation.reservationId}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Login,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Check In")
+                    }
+                }
+                if (reservation.status == ReservationStatus.CHECKED_IN) {
+                    Button(
+                        onClick = onCheckOut,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier.testTag("checkout_button_${reservation.reservationId}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Logout,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Check Out")
+                    }
+                }
+                OutlinedButton(
+                    onClick = onEdit,
+                    modifier = Modifier.testTag("edit_res_button_${reservation.reservationId}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Edit")
+                }
+                OutlinedButton(
+                    onClick = onPay,
+                    modifier = Modifier.testTag("pay_res_button_${reservation.reservationId}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Payments,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Pay")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ReservationStatusPill(status: ReservationStatus) {
+    val (bg, fg) = when (status) {
+        ReservationStatus.CHECKED_IN ->
+            MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+        ReservationStatus.CONFIRMED ->
+            MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        ReservationStatus.CHECKED_OUT ->
+            MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+        ReservationStatus.CANCELED, ReservationStatus.NO_SHOW ->
+            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        ReservationStatus.PENDING, ReservationStatus.UNKNOWN ->
+            MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+    }
+    Surface(
+        color = bg,
+        shape = RoundedCornerShape(999.dp)
+    ) {
+        Text(
+            text = status.displayLabel,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = fg,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+fun GuidedBookingAttachmentCard(
+    draft: BookingDraft,
+    roomTypes: List<RoomTypeInfo>,
+    ratePlans: List<RatePlan>,
+    isSubmitting: Boolean,
+    onSelectRoomType: (RoomTypeInfo) -> Unit,
+    onSelectRatePlan: (RatePlan) -> Unit,
+    onOpenDetailsEditor: () -> Unit,
+    onConfirmCreate: () -> Unit
+) {
+    val nights = draft.quotedNights.takeIf { it > 0 }
+        ?: PmsDateUtils.calculateNights(draft.checkInDate, draft.checkOutDate)
+    val guestFullName = listOf(draft.guestFirstName, draft.guestLastName)
+        .filter { it.isNotBlank() }
+        .joinToString(" ")
+    val guestContact = listOf(draft.guestEmail, draft.guestPhone)
+        .filter { it.isNotBlank() }
+        .joinToString(" • ")
+
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
+        tonalElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("guided_booking_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (draft.isDatesComplete || draft.isRoomTypeSelected) {
+                        "BOOKING QUOTE"
+                    } else {
+                        "CONVERSATIONAL BOOKING"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+                val (badgeBg, badgeFg, badgeLabel) = when {
+                    draft.isReadyToCreate -> Triple(
+                        MaterialTheme.colorScheme.tertiaryContainer,
+                        MaterialTheme.colorScheme.onTertiaryContainer,
+                        "Ready to Book"
+                    )
+                    draft.substitutionNote.isNotBlank() -> Triple(
+                        MaterialTheme.colorScheme.secondaryContainer,
+                        MaterialTheme.colorScheme.onSecondaryContainer,
+                        "2-Bed Upgrade"
+                    )
+                    else -> Triple(
+                        MaterialTheme.colorScheme.surfaceVariant,
+                        MaterialTheme.colorScheme.onSurfaceVariant,
+                        "Reply in Chat"
+                    )
+                }
+                Surface(
+                    color = badgeBg,
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = badgeFg,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            if (draft.substitutionNote.isNotBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("booking_substitution_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ErrorOutline,
+                            contentDescription = "Room availability note",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = draft.substitutionNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+
+            if (draft.quotedNightlyRate != null || draft.quotedTotalAmount != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("booking_quote_summary")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = draft.roomTypeName.ifBlank { "Selected Room" },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            val rateLine = buildString {
+                                draft.quotedNightlyRate?.let {
+                                    append("${PmsDateUtils.formatCurrency(it, draft.quotedCurrency)}/night")
+                                }
+                                if (nights > 0) {
+                                    if (isNotEmpty()) append(" • ")
+                                    append(if (nights == 1) "1 night" else "$nights nights")
+                                }
+                                if (draft.ratePlanName.isNotBlank()) {
+                                    if (isNotEmpty()) append(" • ")
+                                    append(draft.ratePlanName)
+                                }
+                            }
+                            if (rateLine.isNotBlank()) {
+                                Text(
+                                    text = rateLine,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
+                        draft.quotedTotalAmount?.let { total ->
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "Est. Total",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                )
+                                Text(
+                                    text = PmsDateUtils.formatCurrency(total, draft.quotedCurrency),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            BookingFieldRow(
+                label = "Stay",
+                value = if (draft.isDatesComplete) {
+                    val guestsText = buildString {
+                        append("${draft.adults} ${if (draft.adults == 1) "adult" else "adults"}")
+                        if (draft.children > 0) append(", ${draft.children} child")
+                        if (draft.bedPreference.isNotBlank()) append(" • ${draft.bedPreference}")
+                    }
+                    "${draft.checkInDate} → ${draft.checkOutDate} ($guestsText)"
+                } else {
+                    "Say dates & guests in chat (e.g. tomorrow for 2 nights)"
+                },
+                complete = draft.isDatesComplete
+            )
+            BookingFieldRow(
+                label = "Room",
+                value = draft.roomTypeName.ifBlank { "Auto-matched from availability or tap below" },
+                complete = draft.isRoomTypeSelected
+            )
+            BookingFieldRow(
+                label = "Guest",
+                value = when {
+                    draft.isGuestComplete -> "$guestFullName ($guestContact)"
+                    guestFullName.isNotBlank() -> "$guestFullName — reply with email or phone"
+                    else -> "Reply in chat with guest name & email or phone"
+                },
+                complete = draft.isGuestComplete
+            )
+            if (draft.isRatePlanSelected && draft.quotedNightlyRate == null) {
+                BookingFieldRow(
+                    label = "Rate Plan",
+                    value = draft.ratePlanName,
+                    complete = true
+                )
+            }
+
+            if (roomTypes.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Available Rooms",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    roomTypes.forEach { room ->
+                        val selected = draft.roomTypeId == room.roomTypeId
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectRoomType(room) },
+                            label = {
+                                val priceTag = room.defaultRate?.let {
+                                    " • ${PmsDateUtils.formatCurrency(it, room.currency)}"
+                                }.orEmpty()
+                                val avail = if (room.roomsAvailable > 0) " (${room.roomsAvailable})" else ""
+                                Text("${room.roomTypeName}$priceTag$avail")
+                            },
+                            modifier = Modifier.testTag("room_type_chip_${room.roomTypeId}")
+                        )
+                    }
+                }
+            }
+
+            if (ratePlans.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Rate Plans",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ratePlans.forEach { plan ->
+                        val selected = draft.ratePlanId == plan.rateId
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectRatePlan(plan) },
+                            label = { Text(plan.name) },
+                            modifier = Modifier.testTag("booking_rate_chip_${plan.rateId}")
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onOpenDetailsEditor,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("guided_booking_edit_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Edit")
+                }
+                Button(
+                    onClick = onConfirmCreate,
+                    enabled = draft.isReadyToCreate && !isSubmitting,
+                    modifier = Modifier
+                        .weight(1.4f)
+                        .testTag("confirm_create_booking_button")
+                ) {
+                    Text(if (isSubmitting) "Booking…" else "Confirm & Book")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BookingFieldRow(
+    label: String,
+    value: String,
+    complete: Boolean
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Default.CheckCircle,
+            contentDescription = if (complete) "$label complete" else "$label pending",
+            tint = if (complete) SageEmerald else MaterialTheme.colorScheme.outline,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = "$label:",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(78.dp)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (complete) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+fun RatePlansListAttachmentCard(
+    ratePlans: List<RatePlan>,
+    selectedRateId: String?,
+    onSelectRatePlan: (RatePlan) -> Unit
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("rate_plans_list_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = "AVAILABLE RATE PLANS (${ratePlans.size})",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.secondary
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (ratePlans.isEmpty()) {
+                Text(
+                    text = "No rate plans returned by Cloudbeds for this property.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ratePlans.forEach { plan ->
+                        val isSelected = selectedRateId == plan.rateId
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    MaterialTheme.colorScheme.outline
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("rate_plan_card_${plan.rateId}")
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = plan.name,
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        if (plan.publicName.isNotBlank() && plan.publicName != plan.name) {
+                                            Text(
+                                                text = "Public: ${plan.publicName}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "ID ${plan.rateId}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+
+                                if (plan.description.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = plan.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                val details = buildList {
+                                    if (plan.roomTypeName.isNotBlank()) add("Room: ${plan.roomTypeName}")
+                                    plan.baseRate?.let { add("Base: ${formatMoney(it, plan.currency)}") }
+                                    if (plan.isDerived) {
+                                        add("Derived${if (plan.derivedRule.isNotBlank()) " (${plan.derivedRule})" else ""}")
+                                    }
+                                    if (plan.mealPlan.isNotBlank()) add("Meal: ${plan.mealPlan}")
+                                    if (plan.cancellationPolicy.isNotBlank()) add("Cancel: ${plan.cancellationPolicy}")
+                                    plan.minLos?.let { add("Min LOS: ${it}n") }
+                                    plan.maxLos?.let { add("Max LOS: ${it}n") }
+                                }
+                                if (details.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = details.joinToString(" • "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    Button(
+                                        onClick = { onSelectRatePlan(plan) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (isSelected) SageEmerald else MaterialTheme.colorScheme.primary
+                                        ),
+                                        modifier = Modifier.testTag("select_rate_plan_button_${plan.rateId}")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.PriceCheck,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(if (isSelected) "Selected" else "Select Rate Plan")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PaymentReceiptAttachmentCard(receipt: PaymentReceipt) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("payment_receipt_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AttachMoney,
+                    contentDescription = "Payment recorded",
+                    tint = MaterialTheme.colorScheme.tertiary
+                )
+                Text(
+                    text = "PAYMENT POSTED",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "${formatMoney(receipt.amount, receipt.currency)} via ${receipt.paymentType.uppercase()}",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onTertiaryContainer
+            )
+            Text(
+                text = "Reservation #${receipt.reservationId} • Txn ${receipt.transactionId}${if (receipt.isDeposit) " • Deposit" else ""}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+            )
+            if (receipt.note.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Note: ${receipt.note}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SimpleInfoAttachmentCard(
+    title: String,
+    body: String,
+    isError: Boolean = false
+) {
+    val bg: Color = if (isError) {
+        MaterialTheme.colorScheme.errorContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val border: Color = if (isError) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.outline
+    }
+    val titleColor: Color = if (isError) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val bodyColor: Color = if (isError) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = bg,
+        border = BorderStroke(1.dp, border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(if (isError) "error_info_card" else "info_card")
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            if (isError) {
+                Icon(
+                    imageVector = Icons.Default.ErrorOutline,
+                    contentDescription = "Error notice",
+                    tint = titleColor,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            SelectionContainer {
+                Column {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = titleColor
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = body,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = bodyColor
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatMoney(amount: Double, currency: String): String {
+    return String.format(Locale.US, "%s %.2f", currency.ifBlank { "USD" }, amount)
+}

@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">BedDesk</string>
+    <string name="app_tagline">Cloudbeds PMS AI Console</string>
+    <string name="cd_concierge_emblem">BedDesk concierge desk emblem</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_search_reservations">Search reservations</string>
+    <string name="cd_rate_plans">View rate plans</string>
+    <string name="cd_new_reservation">New reservation</string>
+    <string name="cd_mcp_status">Connection and MCP status</string>
+    <string name="cd_admin_settings">Advanced admin settings</string>
+    <string name="cd_clear_context">Clear selected context</string>
+    <string name="cd_close_sheet">Close panel</string>
+    <string name="hint_chat_input">Ask BedDesk to search, book, check in, or bill…</string>
+    <string name="secrets_missing_banner">Cloudbeds API key not configured. Add CLOUDBEDS_API_KEY in the AI Studio Secrets panel to connect to your live property.</string>
+</resources>

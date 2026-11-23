@@ -1,0 +1,948 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.PriceChange
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.R
+import com.example.data.model.AdminSettingsStore
+import com.example.ui.components.AdminSettingsSheet
+import com.example.ui.components.ConnectionStatusSheet
+import com.example.ui.components.DashboardContent
+import com.example.ui.components.EditReservationSheet
+import com.example.ui.components.GuidedBookingAttachmentCard
+import com.example.ui.components.GuidedBookingEditorSheet
+import com.example.ui.components.OperationsSummaryDashboard
+import com.example.ui.components.PaymentReceiptAttachmentCard
+import com.example.ui.components.ProcessPaymentSheet
+import com.example.ui.components.RatePlansListAttachmentCard
+import com.example.ui.components.ReservationCard
+import com.example.ui.components.ReservationsListAttachmentCard
+import com.example.ui.components.SearchReservationsSheet
+import com.example.ui.components.SimpleInfoAttachmentCard
+import com.example.ui.state.ActiveSheet
+import com.example.ui.state.ChatAttachment
+import com.example.ui.state.ChatMessage
+import com.example.ui.state.MessageSender
+import com.example.ui.theme.AmberStatus
+import com.example.ui.theme.AmberStatusContainer
+import com.example.ui.theme.SageEmerald
+import com.example.viewmodel.PmsChatViewModel
+
+@Composable
+fun PmsChatScreen(
+    viewModel: PmsChatViewModel? = null
+) {
+    val context = LocalContext.current.applicationContext
+    val resolvedViewModel: PmsChatViewModel = viewModel ?: viewModel(
+        factory = remember(context) {
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    return PmsChatViewModel(
+                        adminSettingsStore = AdminSettingsStore(context)
+                    ) as T
+                }
+            }
+        }
+    )
+    PmsChatScreenContent(viewModel = resolvedViewModel)
+}
+
+@Composable
+private fun PmsChatScreenContent(
+    viewModel: PmsChatViewModel
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(uiState.messages.size) {
+        if (uiState.messages.size > 1) {
+            listState.animateScrollToItem(2 + uiState.messages.lastIndex)
+        }
+    }
+
+    Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        containerColor = MaterialTheme.colorScheme.background
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            MaterialTheme.colorScheme.background,
+                            MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.5f),
+                            MaterialTheme.colorScheme.background
+                        )
+                    )
+                ),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 840.dp)
+            ) {
+                // Top Operations Header
+                TopOperationsBar(
+                    propertyName = uiState.connectionStatus.property?.propertyName
+                        ?: "Cloudbeds PMS",
+                    apiConfigured = uiState.connectionStatus.apiKeyConfigured,
+                    mcpReachable = uiState.connectionStatus.mcpReachable,
+                    onSearchClick = { viewModel.openSheet(ActiveSheet.SearchReservations) },
+                    onRatePlansClick = { viewModel.loadRatePlans() },
+                    onConnectionClick = { viewModel.openSheet(ActiveSheet.ConnectionStatus) },
+                    onAdminSettingsClick = { viewModel.openSheet(ActiveSheet.AdminSettings) }
+                )
+
+                if (!uiState.connectionStatus.apiKeyConfigured) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
+                            .testTag("secrets_warning_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.WarningAmber,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.secrets_missing_banner),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                }
+
+                // Chat stream
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item(key = "hero_welcome") {
+                        ConciergeHeroBanner(
+                            onPromptClick = { prompt -> viewModel.sendUserMessage(prompt) }
+                        )
+                    }
+
+                    item(key = "operations_dashboard") {
+                        OperationsSummaryDashboard(
+                            summary = uiState.dashboardSummary,
+                            apiKeyConfigured = uiState.connectionStatus.apiKeyConfigured,
+                            isLoading = uiState.isDashboardLoading,
+                            errorMessage = uiState.dashboardError,
+                            expanded = uiState.isDashboardExpanded,
+                            onToggleExpand = { viewModel.toggleDashboardExpanded() },
+                            onRefresh = { viewModel.refreshDashboard(postToChat = false) },
+                            onCheckIn = { res -> viewModel.checkInReservation(res.reservationId) },
+                            onInspectReservation = { res ->
+                                viewModel.openSheet(ActiveSheet.EditReservation(res))
+                            },
+                            onOpenConnectionSheet = {
+                                viewModel.openSheet(ActiveSheet.ConnectionStatus)
+                            }
+                        )
+                    }
+
+                    items(uiState.messages, key = { it.id }) { message ->
+                        ChatMessageRow(
+                            message = message,
+                            isProcessing = uiState.isProcessing,
+                            onCheckIn = { res -> viewModel.checkInReservation(res.reservationId) },
+                            onCheckOut = { res -> viewModel.checkOutReservation(res.reservationId) },
+                            onEditReservation = { res ->
+                                viewModel.openSheet(ActiveSheet.EditReservation(res))
+                            },
+                            onPayReservation = { res ->
+                                viewModel.openSheet(ActiveSheet.ProcessPayment(res))
+                            },
+                            onRefineSearch = { viewModel.openSheet(ActiveSheet.SearchReservations) },
+                            onSelectRoomType = { room -> viewModel.selectBookingRoomType(room) },
+                            onSelectBookingRatePlan = { plan -> viewModel.selectBookingRatePlan(plan) },
+                            onOpenBookingEditor = {
+                                viewModel.openSheet(ActiveSheet.GuidedBookingEditor)
+                            },
+                            onConfirmCreateBooking = { viewModel.submitBookingDraft() },
+                            onSelectRatePlan = { plan -> viewModel.selectRatePlan(plan) }
+                        )
+                    }
+
+                    if (uiState.isProcessing) {
+                        item(key = "processing_indicator") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    text = "BedDesk is querying Cloudbeds…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Active Context Ribbon
+                if (uiState.selectedRatePlan != null || uiState.activeBookingDraft != null) {
+                    ActiveContextRibbon(
+                        selectedRatePlanName = uiState.selectedRatePlan?.name,
+                        bookingDraftSteps = uiState.activeBookingDraft?.completedStepsCount,
+                        onClearRatePlan = { viewModel.clearSelectedRatePlan() },
+                        onOpenBookingEditor = { viewModel.openSheet(ActiveSheet.GuidedBookingEditor) },
+                        onClearBooking = { viewModel.clearBookingDraft() }
+                    )
+                }
+
+                // Bottom Composer & Quick Actions
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 3.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .imePadding()
+                ) {
+                    Column(modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AssistChip(
+                                onClick = { viewModel.refreshDashboard(postToChat = true) },
+                                label = { Text("Dashboard") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Dashboard,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("quick_dashboard_chip")
+                            )
+                            AssistChip(
+                                onClick = { viewModel.openSheet(ActiveSheet.SearchReservations) },
+                                label = { Text("Search") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Search,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("quick_search_chip")
+                            )
+                            AssistChip(
+                                onClick = { viewModel.startGuidedBooking() },
+                                label = { Text("New Booking") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.AddCircleOutline,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("quick_new_booking_chip")
+                            )
+                            AssistChip(
+                                onClick = { viewModel.loadRatePlans() },
+                                label = { Text("Rate Plans") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.PriceChange,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("quick_rate_plans_chip")
+                            )
+                            AssistChip(
+                                onClick = {
+                                    viewModel.openSheet(
+                                        ActiveSheet.ProcessPayment(
+                                            uiState.recentReservations.firstOrNull()
+                                        )
+                                    )
+                                },
+                                label = { Text("Payment") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Payments,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("quick_payment_chip")
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = uiState.inputText,
+                                onValueChange = { viewModel.updateInputText(it) },
+                                placeholder = {
+                                    Text(
+                                        text = stringResource(R.string.hint_chat_input),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                maxLines = 4,
+                                shape = RoundedCornerShape(24.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                    unfocusedBorderColor = MaterialTheme.colorScheme.outline
+                                ),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(
+                                    onSend = { viewModel.sendUserMessage() }
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("chat_input_field")
+                            )
+                            FilledIconButton(
+                                onClick = { viewModel.sendUserMessage() },
+                                enabled = uiState.inputText.isNotBlank() && !uiState.isProcessing,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary
+                                ),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("send_message_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = stringResource(R.string.cd_send_message)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Active Modal Bottom Sheets
+    when (val sheet = uiState.activeSheet) {
+        ActiveSheet.SearchReservations -> {
+            SearchReservationsSheet(
+                onDismiss = { viewModel.closeSheet() },
+                onSearch = { filter -> viewModel.searchReservations(filter) }
+            )
+        }
+
+        is ActiveSheet.EditReservation -> {
+            EditReservationSheet(
+                reservation = sheet.reservation,
+                onDismiss = { viewModel.closeSheet() },
+                onSave = { status, first, last, email, phone, start, end, notes ->
+                    viewModel.editReservation(
+                        reservationId = sheet.reservation.reservationId,
+                        status = status,
+                        guestFirstName = first,
+                        guestLastName = last,
+                        guestEmail = email,
+                        guestPhone = phone,
+                        startDate = start,
+                        endDate = end,
+                        notes = notes
+                    )
+                }
+            )
+        }
+
+        ActiveSheet.GuidedBookingEditor -> {
+            val draft = uiState.activeBookingDraft ?: com.example.data.model.BookingDraft(
+                ratePlanId = uiState.selectedRatePlan?.rateId.orEmpty(),
+                ratePlanName = uiState.selectedRatePlan?.name.orEmpty()
+            )
+            GuidedBookingEditorSheet(
+                initialDraft = draft,
+                roomTypes = uiState.cachedRoomTypes,
+                ratePlans = uiState.cachedRatePlans,
+                onDismiss = { viewModel.closeSheet() },
+                onSaveDraft = { updated ->
+                    viewModel.updateBookingDraft(updated)
+                    viewModel.closeSheet()
+                },
+                onSubmitBooking = { updated ->
+                    viewModel.updateBookingDraft(updated)
+                    viewModel.submitBookingDraft()
+                }
+            )
+        }
+
+        is ActiveSheet.ProcessPayment -> {
+            ProcessPaymentSheet(
+                reservation = sheet.reservation,
+                onDismiss = { viewModel.closeSheet() },
+                onSubmitPayment = { resId, amount, method, note, isDeposit ->
+                    viewModel.processPayment(resId, amount, method, note, isDeposit)
+                }
+            )
+        }
+
+        ActiveSheet.ConnectionStatus -> {
+            ConnectionStatusSheet(
+                status = uiState.connectionStatus,
+                onDismiss = { viewModel.closeSheet() },
+                onRefresh = { viewModel.refreshConnectionStatus() },
+                onApplyPropertyId = { propId -> viewModel.updatePropertyIdOverride(propId) }
+            )
+        }
+
+        ActiveSheet.AdminSettings -> {
+            AdminSettingsSheet(
+                settings = uiState.adminSettings,
+                onDismiss = { viewModel.closeSheet() },
+                onUpdateSettings = { updated -> viewModel.updateAdminSettings(updated) },
+                onAddKeywordRule = { trigger, reply -> viewModel.addKeywordRule(trigger, reply) },
+                onRemoveKeywordRule = { trigger -> viewModel.removeKeywordRule(trigger) },
+                onResetDefaults = { viewModel.resetAdminSettings() }
+            )
+        }
+
+        null -> Unit
+    }
+}
+
+@Composable
+private fun TopOperationsBar(
+    propertyName: String,
+    apiConfigured: Boolean,
+    mcpReachable: Boolean,
+    onSearchClick: () -> Unit,
+    onRatePlansClick: () -> Unit,
+    onConnectionClick: () -> Unit,
+    onAdminSettingsClick: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 2.dp
+    ) {
+        Column(modifier = Modifier.statusBarsPadding()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "PMS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .clickable(onClick = onConnectionClick)
+                            .padding(vertical = 2.dp)
+                            .testTag("connection_status_button")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(if (apiConfigured) SageEmerald else AmberStatus)
+                        )
+                        Text(
+                            text = "$propertyName • ${if (mcpReachable) "MCP Live" else "Cloudbeds API"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onSearchClick,
+                        modifier = Modifier.testTag("topbar_search_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = stringResource(R.string.cd_search_reservations)
+                        )
+                    }
+                    IconButton(
+                        onClick = onRatePlansClick,
+                        modifier = Modifier.testTag("topbar_rates_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PriceChange,
+                            contentDescription = stringResource(R.string.cd_rate_plans)
+                        )
+                    }
+                    IconButton(
+                        onClick = onConnectionClick,
+                        modifier = Modifier.testTag("topbar_mcp_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Hub,
+                            contentDescription = stringResource(R.string.cd_mcp_status)
+                        )
+                    }
+                    IconButton(
+                        onClick = onAdminSettingsClick,
+                        modifier = Modifier.testTag("topbar_admin_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = stringResource(R.string.cd_admin_settings)
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        }
+    }
+}
+
+@Composable
+private fun ConciergeHeroBanner(
+    onPromptClick: (String) -> Unit
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.img_concierge_emblem),
+                    contentDescription = stringResource(R.string.cd_concierge_emblem),
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(MaterialTheme.shapes.medium)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Cloudbeds Operations Desk",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Manage reservations, check-in/out, rate plans, and folio payments via Cloudbeds API & MCP.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "Show confirmed arrivals today",
+                    "View all rate plans",
+                    "Create a new reservation",
+                    "Check property details"
+                ).forEach { prompt ->
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.clickable { onPromptClick(prompt) }
+                    ) {
+                        Text(
+                            text = prompt,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveContextRibbon(
+    selectedRatePlanName: String?,
+    bookingDraftSteps: Int?,
+    onClearRatePlan: () -> Unit,
+    onOpenBookingEditor: () -> Unit,
+    onClearBooking: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            selectedRatePlanName?.let { name ->
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                    ) {
+                        Text(
+                            text = "Rate Plan: $name",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        IconButton(
+                            onClick = onClearRatePlan,
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(R.string.cd_clear_context),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            bookingDraftSteps?.let { steps ->
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.clickable(onClick = onOpenBookingEditor)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                    ) {
+                        Text(
+                            text = "Booking Draft ($steps/4)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        IconButton(
+                            onClick = onClearBooking,
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(R.string.cd_clear_context),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatMessageRow(
+    message: ChatMessage,
+    isProcessing: Boolean,
+    onCheckIn: (com.example.data.model.ReservationSummary) -> Unit,
+    onCheckOut: (com.example.data.model.ReservationSummary) -> Unit,
+    onEditReservation: (com.example.data.model.ReservationSummary) -> Unit,
+    onPayReservation: (com.example.data.model.ReservationSummary) -> Unit,
+    onRefineSearch: () -> Unit,
+    onSelectRoomType: (com.example.data.model.RoomTypeInfo) -> Unit,
+    onSelectBookingRatePlan: (com.example.data.model.RatePlan) -> Unit,
+    onOpenBookingEditor: () -> Unit,
+    onConfirmCreateBooking: () -> Unit,
+    onSelectRatePlan: (com.example.data.model.RatePlan) -> Unit
+) {
+    val isUser = message.sender == MessageSender.USER
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
+    ) {
+        Surface(
+            shape = if (isUser) {
+                RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp)
+            } else {
+                RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp)
+            },
+            color = if (isUser) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.surface
+            },
+            border = if (isUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier.widthIn(max = 620.dp)
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                if (!isUser && !message.toolBadge.isNullOrBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = message.toolBadge.uppercase(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                        Text(
+                            text = message.timestampLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
+
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (isUser) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                )
+
+                if (isUser) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = message.timestampLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.75f),
+                        modifier = Modifier.align(Alignment.End)
+                    )
+                }
+            }
+        }
+
+        message.attachment?.let { attachment ->
+            Spacer(modifier = Modifier.height(8.dp))
+            when (attachment) {
+                is ChatAttachment.ReservationsList -> {
+                    ReservationsListAttachmentCard(
+                        reservations = attachment.reservations,
+                        filter = attachment.filter,
+                        onCheckIn = onCheckIn,
+                        onCheckOut = onCheckOut,
+                        onEdit = onEditReservation,
+                        onPay = onPayReservation,
+                        onRefineSearch = onRefineSearch
+                    )
+                }
+
+                is ChatAttachment.ReservationDetail -> {
+                    ReservationCard(
+                        reservation = attachment.reservation,
+                        onCheckIn = { onCheckIn(attachment.reservation) },
+                        onCheckOut = { onCheckOut(attachment.reservation) },
+                        onEdit = { onEditReservation(attachment.reservation) },
+                        onPay = { onPayReservation(attachment.reservation) }
+                    )
+                }
+
+                is ChatAttachment.GuidedBookingCard -> {
+                    GuidedBookingAttachmentCard(
+                        draft = attachment.draft,
+                        roomTypes = attachment.availableRoomTypes,
+                        ratePlans = attachment.availableRatePlans,
+                        isSubmitting = isProcessing || attachment.isSubmitting,
+                        onSelectRoomType = onSelectRoomType,
+                        onSelectRatePlan = onSelectBookingRatePlan,
+                        onOpenDetailsEditor = onOpenBookingEditor,
+                        onConfirmCreate = onConfirmCreateBooking
+                    )
+                }
+
+                is ChatAttachment.RatePlansList -> {
+                    RatePlansListAttachmentCard(
+                        ratePlans = attachment.ratePlans,
+                        selectedRateId = attachment.selectedRateId,
+                        onSelectRatePlan = onSelectRatePlan
+                    )
+                }
+
+                is ChatAttachment.PaymentReceiptCard -> {
+                    PaymentReceiptAttachmentCard(receipt = attachment.receipt)
+                }
+
+                is ChatAttachment.DashboardSummaryCard -> {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        tonalElevation = 1.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("chat_dashboard_summary_card")
+                    ) {
+                        Box(modifier = Modifier.padding(14.dp)) {
+                            DashboardContent(
+                                summary = attachment.summary,
+                                onCheckIn = onCheckIn,
+                                onInspectReservation = onEditReservation
+                            )
+                        }
+                    }
+                }
+
+                is ChatAttachment.RateUpdateConfirmation -> {
+                    SimpleInfoAttachmentCard(
+                        title = "Rate Plan #${attachment.rateId} Updated",
+                        body = attachment.summary
+                    )
+                }
+
+                is ChatAttachment.McpOutputCard -> {
+                    SimpleInfoAttachmentCard(
+                        title = "Cloudbeds MCP · ${attachment.toolName}",
+                        body = attachment.output
+                    )
+                }
+
+                is ChatAttachment.ErrorNotice -> {
+                    SimpleInfoAttachmentCard(
+                        title = attachment.title,
+                        body = attachment.message,
+                        isError = true
+                    )
+                }
+            }
+        }
+    }
+}
