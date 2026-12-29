@@ -125,7 +125,11 @@ open class CloudbedsRepository(
     }
 
     open suspend fun searchReservations(filter: ReservationSearchFilter): Result<List<ReservationSummary>> {
-        return apiClient.getReservations(filter, resolvePropertyId())
+        return apiClient.getReservations(
+            filter = filter,
+            propertyId = resolvePropertyId(),
+            includeGuestsDetails = true
+        )
     }
 
     open suspend fun getReservationDetails(reservationId: String): Result<ReservationSummary> {

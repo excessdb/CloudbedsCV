@@ -1,6 +1,8 @@
 package com.example
 
+import com.example.data.model.ReservationSearchFilter
 import com.example.data.remote.CloudbedsApiClient
+import com.example.data.repository.CloudbedsRepository
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -10,6 +12,8 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -494,6 +498,404 @@ class CloudbedsApiClientTest {
             "Expected substitution note mentioning 2-bed and higher-priced room, got: ${quote.substitutionNote}",
             quote.substitutionNote.contains("2-bed", ignoreCase = true) &&
                 quote.substitutionNote.contains("Double Queen Suite")
+        )
+    }
+
+    @Test
+    fun `getReservations omits includeGuestsDetails by default, forwards pageSize, and caches HTTP 400 fallback per property`() = runBlocking {
+        val requests = mutableListOf<okhttp3.HttpUrl>()
+        var http400Count = 0
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                requests += req.url
+                val propId = req.url.queryParameter("propertyID")
+                val includeGuests = req.url.queryParameter("includeGuestsDetails")
+                when {
+                    propId == "777" && includeGuests == "true" -> {
+                        http400Count++
+                        jsonResponse(req, 400, """{"success":false,"message":"Invalid parameter includeGuestsDetails"}""")
+                    }
+                    propId == "888" && includeGuests == "true" -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[{"reservationID":"R-888","guestName":"Maya Lin","guestEmail":"maya@example.com","guestPhone":"555-0188","status":"confirmed"}]}"""
+                    )
+                    else -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[{"reservationID":"R-777","guestName":"Sam Taylor","status":"confirmed"}]}"""
+                    )
+                }
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_valid_test_token" }
+        )
+
+        // Default call omits includeGuestsDetails and honors custom pageSize
+        val defaultRes = apiClient.getReservations(
+            filter = ReservationSearchFilter(status = "checked_in"),
+            propertyId = "777",
+            pageSize = 20
+        )
+        assertTrue(defaultRes.isSuccess)
+        assertNull(requests.last().queryParameter("includeGuestsDetails"))
+        assertEquals("20", requests.last().queryParameter("pageSize"))
+        assertEquals(0, http400Count)
+
+        // First includeGuestsDetails=true call for property 777 hits HTTP 400 and falls back
+        val firstDetailed = apiClient.getReservations(
+            filter = ReservationSearchFilter(status = "confirmed"),
+            propertyId = " 777 ",
+            includeGuestsDetails = true
+        )
+        assertTrue(firstDetailed.isSuccess)
+        assertEquals("R-777", firstDetailed.getOrThrow().single().reservationId)
+        val firstFailure400Count = http400Count
+        assertTrue("Expected at least one HTTP 400 before caching", firstFailure400Count > 0)
+
+        // Second includeGuestsDetails=true call for normalized property 777 skips includeGuestsDetails=true (0 new 400s)
+        val countBeforeSecond = requests.size
+        val secondDetailed = apiClient.getReservations(
+            filter = ReservationSearchFilter(status = "confirmed"),
+            propertyId = "777",
+            includeGuestsDetails = true
+        )
+        assertTrue(secondDetailed.isSuccess)
+        assertEquals(firstFailure400Count, http400Count)
+        assertEquals(countBeforeSecond + 1, requests.size)
+        assertNull(requests.last().queryParameter("includeGuestsDetails"))
+
+        // Different property 888 still sends includeGuestsDetails=true and receives full guest details
+        val otherProp = apiClient.getReservations(
+            filter = ReservationSearchFilter(status = "confirmed"),
+            propertyId = "888",
+            includeGuestsDetails = true
+        )
+        assertTrue(otherProp.isSuccess)
+        assertEquals("true", requests.last().queryParameter("includeGuestsDetails"))
+        assertEquals("maya@example.com", otherProp.getOrThrow().single().guestEmail)
+        assertEquals("555-0188", otherProp.getOrThrow().single().guestPhone)
+    }
+
+    @Test
+    fun `getReservations forwards firstName and lastName for multi-word names and falls back on HTTP 400 or empty list`() = runBlocking {
+        val requests = mutableListOf<okhttp3.HttpUrl>()
+        var rejectNameParams = false
+        var returnEmptyOnNameParams = false
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                requests += req.url
+                val firstName = req.url.queryParameter("firstName")
+                val lastName = req.url.queryParameter("lastName")
+                when {
+                    rejectNameParams && (!firstName.isNullOrBlank() || !lastName.isNullOrBlank()) ->
+                        jsonResponse(req, 400, """{"success":false,"message":"Unsupported filter firstName"}""")
+                    returnEmptyOnNameParams && (!firstName.isNullOrBlank() || !lastName.isNullOrBlank()) ->
+                        jsonResponse(req, 200, """{"success":true,"data":[]}""")
+                    firstName == "Ava" && lastName == "Chen" ->
+                        jsonResponse(
+                            req,
+                            200,
+                            """{"success":true,"data":[{"reservationID":"R-1","guestFirstName":"Ava","guestLastName":"Chen","guestName":"Ava Chen","guestEmail":"ava@example.com","status":"confirmed"}]}"""
+                        )
+                    else ->
+                        jsonResponse(
+                            req,
+                            200,
+                            """{"success":true,"data":[{"reservationID":"R-1","guestFirstName":"Ava","guestLastName":"Chen","guestName":"Ava Chen","guestEmail":"ava@example.com","status":"confirmed"},{"reservationID":"R-2","guestFirstName":"Ana Maria","guestLastName":"Silva","guestName":"Ana Maria Silva","guestEmail":"ana@example.com","status":"confirmed"}]}"""
+                        )
+                }
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_valid_test_token" }
+        )
+
+        // 1. Multi-word name forwards firstName & lastName
+        val exactMatch = apiClient.getReservations(
+            filter = ReservationSearchFilter(guestName = "  Ava   Chen  "),
+            propertyId = "500",
+            includeGuestsDetails = true
+        )
+        assertTrue(exactMatch.isSuccess)
+        assertEquals("R-1", exactMatch.getOrThrow().single().reservationId)
+        assertEquals("Ava", requests.last().queryParameter("firstName"))
+        assertEquals("Chen", requests.last().queryParameter("lastName"))
+        assertEquals("true", requests.last().queryParameter("includeGuestsDetails"))
+
+        // 2. Single-word query skips firstName/lastName so last-name-only match works
+        val singleWord = apiClient.getReservations(
+            filter = ReservationSearchFilter(guestName = "Chen"),
+            propertyId = "500",
+            includeGuestsDetails = true
+        )
+        assertTrue(singleWord.isSuccess)
+        assertEquals("R-1", singleWord.getOrThrow().single().reservationId)
+        assertNull(requests.last().queryParameter("firstName"))
+        assertNull(requests.last().queryParameter("lastName"))
+
+        // 3. Email query containing '@' skips firstName/lastName
+        val emailSearch = apiClient.getReservations(
+            filter = ReservationSearchFilter(guestName = "ana@example.com"),
+            propertyId = "500",
+            includeGuestsDetails = true
+        )
+        assertTrue(emailSearch.isSuccess)
+        assertEquals("R-2", emailSearch.getOrThrow().single().reservationId)
+        assertNull(requests.last().queryParameter("firstName"))
+        assertNull(requests.last().queryParameter("lastName"))
+
+        // 4. HTTP 400 on firstName/lastName retries without them and preserves includeGuestsDetails=true
+        rejectNameParams = true
+        val after400 = apiClient.getReservations(
+            filter = ReservationSearchFilter(guestName = "Ava Chen"),
+            propertyId = "500",
+            includeGuestsDetails = true
+        )
+        assertTrue(after400.isSuccess)
+        assertEquals("R-1", after400.getOrThrow().single().reservationId)
+        assertNull(requests.last().queryParameter("firstName"))
+        assertNull(requests.last().queryParameter("lastName"))
+        assertEquals("true", requests.last().queryParameter("includeGuestsDetails"))
+
+        // 5. Empty list on firstName/lastName retries without them and preserves partial/compound-name matches
+        rejectNameParams = false
+        returnEmptyOnNameParams = true
+        val afterEmpty = apiClient.getReservations(
+            filter = ReservationSearchFilter(guestName = "Maria Silva"),
+            propertyId = "500",
+            includeGuestsDetails = true
+        )
+        assertTrue(afterEmpty.isSuccess)
+        assertEquals("R-2", afterEmpty.getOrThrow().single().reservationId)
+        assertNull(requests.last().queryParameter("firstName"))
+        assertNull(requests.last().queryParameter("lastName"))
+    }
+
+    @Test
+    fun `getRatePlans omits detailedRates when top-level rates exist and retries once when baseRate is null`() = runBlocking {
+        val requests = mutableListOf<okhttp3.HttpUrl>()
+        var omitTopLevelRate = false
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                requests += req.url
+                val detailed = req.url.queryParameter("detailedRates") == "true"
+                val body = when {
+                    !omitTopLevelRate -> """{"success":true,"data":[{"ratePlanID":"RP-TOP","ratePlanNamePublic":"Best Available","roomTypeID":"RT-1","roomTypeName":"King","roomRate":189.0,"currency":"USD"}]}"""
+                    detailed -> """{"success":true,"data":[{"ratePlanID":"RP-NEST","ratePlanNamePublic":"Promo Rate","roomTypeID":"RT-2","roomTypeName":"Queen","currency":"USD","rates":[{"date":"2026-11-22","rate":149.0,"minLos":2,"maxLos":7,"stopSell":true}]}]}"""
+                    else -> """{"success":true,"data":[{"ratePlanID":"RP-NEST","ratePlanNamePublic":"Promo Rate","roomTypeID":"RT-2","roomTypeName":"Queen","currency":"USD"}]}"""
+                }
+                jsonResponse(req, 200, body)
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_valid_rates_token" }
+        )
+
+        // Top-level rate present -> omits detailedRates and makes only 1 call
+        val topLevelResult = apiClient.getRatePlans(
+            propertyId = "500",
+            startDate = "2026-11-22",
+            endDate = "2026-11-23"
+        )
+        assertTrue(topLevelResult.isSuccess)
+        assertEquals(1, requests.size)
+        assertNull(requests.single().queryParameter("detailedRates"))
+        assertEquals(189.0, topLevelResult.getOrThrow().single().baseRate ?: 0.0, 0.01)
+
+        // Top-level rate absent -> retries once with detailedRates=true and populates baseRate/minLos/maxLos/stopSell
+        requests.clear()
+        omitTopLevelRate = true
+        val fallbackResult = apiClient.getRatePlans(
+            propertyId = "500",
+            startDate = "2026-11-22",
+            endDate = "2026-11-23"
+        )
+        assertTrue(fallbackResult.isSuccess)
+        assertEquals(2, requests.size)
+        assertNull(requests[0].queryParameter("detailedRates"))
+        assertEquals("true", requests[1].queryParameter("detailedRates"))
+        val plan = fallbackResult.getOrThrow().single()
+        assertEquals(149.0, plan.baseRate ?: 0.0, 0.01)
+        assertEquals(2, plan.minLos)
+        assertEquals(7, plan.maxLos)
+        assertFalse("Expected stopSell=true to mark plan inactive", plan.isActive)
+
+        // Explicit detailedRates = true sends detailedRates=true on first request
+        requests.clear()
+        val explicitResult = apiClient.getRatePlans(
+            propertyId = "500",
+            startDate = "2026-11-22",
+            endDate = "2026-11-23",
+            detailedRates = true
+        )
+        assertTrue(explicitResult.isSuccess)
+        assertEquals(1, requests.size)
+        assertEquals("true", requests.single().queryParameter("detailedRates"))
+    }
+
+    @Test
+    fun `CloudbedsRepository searchReservations opts into includeGuestsDetails=true`() = runBlocking {
+        val reservationRequests = mutableListOf<okhttp3.HttpUrl>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                if (req.url.toString().contains("getReservations")) {
+                    reservationRequests += req.url
+                }
+                jsonResponse(
+                    req,
+                    200,
+                    """{"success":true,"data":[{"reservationID":"R-55","guestName":"Ava Chen","guestEmail":"ava@example.com","guestPhone":"555-0155","status":"confirmed"}]}"""
+                )
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_valid_test_token" }
+        )
+        val repository = CloudbedsRepository(apiClient = apiClient)
+        repository.setOverridePropertyId("177810")
+
+        val result = repository.searchReservations(ReservationSearchFilter(guestName = "Ava Chen"))
+        assertTrue(result.isSuccess)
+        assertEquals("true", reservationRequests.last().queryParameter("includeGuestsDetails"))
+        val guest = result.getOrThrow().single()
+        assertEquals("ava@example.com", guest.guestEmail)
+        assertEquals("555-0155", guest.guestPhone)
+    }
+
+    @Test
+    fun `payload reduction measurement for dashboard refresh, guest search, and rate plan fetch`() = runBlocking {
+        data class RecordedCall(
+            val endpoint: String,
+            val query: String,
+            val httpCode: Int,
+            val responseBytes: Int
+        )
+
+        val calls = mutableListOf<RecordedCall>()
+        val largeGuestBlob = """"guestList":{"G1":{"guestEmail":"guest@example.com","guestPhone":"+1-555-0199","guestAddress":"123 Ocean View Blvd, Suite 400","guestNotes":"${"VIP preferences ".repeat(15)}"}}"""
+        val detailedRatesBlob = """"rates":[${(1..14).joinToString(",") { day -> """{"date":"2026-11-${day.toString().padStart(2, '0')}","rate":210.0,"minLos":1,"maxLos":14,"stopSell":false}""" }}]"""
+
+        fun buildReservationsBody(count: Int, includeDetails: Boolean, guestName: String = "Guest Name"): String {
+            val items = (1..count).joinToString(",") { idx ->
+                val details = if (includeDetails) ",$largeGuestBlob" else ""
+                """{"reservationID":"R-$idx","guestName":"$guestName","status":"checked_in","startDate":"2026-11-17","endDate":"2026-11-19"$details}"""
+            }
+            return """{"success":true,"data":[$items]}"""
+        }
+
+        fun buildRatePlansBody(detailed: Boolean): String {
+            val items = (1..5).joinToString(",") { idx ->
+                val rates = if (detailed) ",$detailedRatesBlob" else ""
+                """{"ratePlanID":"RP-$idx","ratePlanNamePublic":"Plan $idx","roomTypeID":"RT-$idx","roomTypeName":"Room $idx","roomRate":210.0,"currency":"USD"$rates}"""
+            }
+            return """{"success":true,"data":[$items]}"""
+        }
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url
+                val endpoint = url.pathSegments.lastOrNull().orEmpty()
+                val propId = url.queryParameter("propertyID")
+                val includeGuests = url.queryParameter("includeGuestsDetails") == "true"
+                val detailedRates = url.queryParameter("detailedRates") == "true"
+                val hasServerNameFilter = !url.queryParameter("firstName").isNullOrBlank() &&
+                    !url.queryParameter("lastName").isNullOrBlank()
+
+                val (code, body) = when (endpoint) {
+                    "getDashboard" -> 403 to """{"success":false,"message":"Insufficient scope"}"""
+                    "getRooms" -> 200 to """{"success":true,"data":[{"propertyID":"$propId","rooms":[{"roomID":"1"},{"roomID":"2"}]}]}"""
+                    "getReservations" -> when {
+                        propId == "400-prop" && includeGuests ->
+                            400 to """{"success":false,"message":"Invalid parameter includeGuestsDetails"}"""
+                        hasServerNameFilter ->
+                            200 to buildReservationsBody(count = 1, includeDetails = includeGuests, guestName = "Ava Chen")
+                        else ->
+                            200 to buildReservationsBody(count = 15, includeDetails = includeGuests, guestName = "Ava Chen")
+                    }
+                    "getRatePlans" -> 200 to buildRatePlansBody(detailed = detailedRates)
+                    else -> 200 to """{"success":true,"data":[]}"""
+                }
+                calls += RecordedCall(endpoint, url.query.orEmpty(), code, body.toByteArray().size)
+                jsonResponse(req, code, body)
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_measure_token" }
+        )
+
+        // 1. Dashboard refresh: zero includeGuestsDetails=true calls
+        calls.clear()
+        val dashResult = apiClient.getDailyDashboardSummary(todayDate = "2026-11-17", propertyId = "100")
+        assertTrue(dashResult.isSuccess)
+        val dashResCalls = calls.filter { it.endpoint == "getReservations" }
+        assertEquals(3, dashResCalls.size)
+        assertTrue(dashResCalls.none { it.query.contains("includeGuestsDetails=true") })
+        val dashAfterBytes = dashResCalls.sumOf { it.responseBytes }
+        val dashBeforeBaselineBytes = 3 * buildReservationsBody(15, includeDetails = true).toByteArray().size
+        assertTrue("Expected dashboard payload reduction ($dashAfterBytes < $dashBeforeBaselineBytes)", dashAfterBytes < dashBeforeBaselineBytes)
+
+        // 2. Guest search with 2-word name + HTTP 400 capability caching across repeated searches
+        calls.clear()
+        val searchResult = apiClient.getReservations(
+            filter = ReservationSearchFilter(guestName = "Ava Chen"),
+            propertyId = "100",
+            includeGuestsDetails = true
+        )
+        assertTrue(searchResult.isSuccess)
+        assertEquals(1, calls.size)
+        assertTrue(calls.single().query.contains("firstName=Ava") && calls.single().query.contains("lastName=Chen"))
+        val searchAfterBytes = calls.single().responseBytes
+        val searchBeforeBaselineBytes = buildReservationsBody(15, includeDetails = true).toByteArray().size
+        assertTrue("Expected guest search payload reduction ($searchAfterBytes < $searchBeforeBaselineBytes)", searchAfterBytes < searchBeforeBaselineBytes)
+
+        // Repeated calls on HTTP 400 property: fails on first call, 0 HTTP 400 failures on second call
+        calls.clear()
+        assertTrue(apiClient.getReservations(ReservationSearchFilter(status = "confirmed"), propertyId = "400-prop", includeGuestsDetails = true).isSuccess)
+        val firstCall400s = calls.count { it.httpCode == 400 }
+        assertTrue("Expected HTTP 400 failure(s) on initial call", firstCall400s > 0)
+        calls.clear()
+        assertTrue(apiClient.getReservations(ReservationSearchFilter(status = "confirmed"), propertyId = "400-prop", includeGuestsDetails = true).isSuccess)
+        assertEquals(0, calls.count { it.httpCode == 400 })
+        assertEquals(1, calls.size)
+
+        // 3. Rate plan fetch: omits detailedRates=true when top-level rates are present
+        calls.clear()
+        val ratesResult = apiClient.getRatePlans(propertyId = "100", startDate = "2026-11-17", endDate = "2026-11-18")
+        assertTrue(ratesResult.isSuccess)
+        assertEquals(1, calls.size)
+        assertFalse(calls.single().query.contains("detailedRates=true"))
+        val ratesAfterBytes = calls.single().responseBytes
+        val ratesBeforeBaselineBytes = buildRatePlansBody(detailed = true).toByteArray().size
+        assertTrue("Expected rate plan payload reduction ($ratesAfterBytes < $ratesBeforeBaselineBytes)", ratesAfterBytes < ratesBeforeBaselineBytes)
+
+        println(
+            "PAYLOAD_METRICS dashboard=${dashAfterBytes}B(baseline=${dashBeforeBaselineBytes}B) " +
+                "guestSearch=${searchAfterBytes}B(baseline=${searchBeforeBaselineBytes}B) " +
+                "ratePlans=${ratesAfterBytes}B(baseline=${ratesBeforeBaselineBytes}B)"
         )
     }
 

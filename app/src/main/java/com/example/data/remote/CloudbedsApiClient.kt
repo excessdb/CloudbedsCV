@@ -22,6 +22,7 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class CloudbedsApiClient(
@@ -95,6 +96,11 @@ class CloudbedsApiClient(
 
     @Volatile
     private var preferredBearerAuth: Boolean? = null
+
+    private val propertiesWithoutGuestDetails: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    private fun normalizePropertyCacheKey(propertyId: String?): String =
+        propertyId?.trim()?.takeIf { it.isNotBlank() } ?: "__default__"
 
     private fun orderedBaseUrls(): List<String> {
         val preferred = preferredBaseUrl
@@ -225,7 +231,8 @@ class CloudbedsApiClient(
             } else {
                 getReservations(
                     filter = ReservationSearchFilter(status = "checked_in"),
-                    propertyId = effectivePropertyId
+                    propertyId = effectivePropertyId,
+                    includeGuestsDetails = false
                 )
             }
 
@@ -316,7 +323,8 @@ class CloudbedsApiClient(
                     checkOutFrom = todayDate,
                     checkOutTo = todayDate
                 ),
-                propertyId = effectivePropertyId
+                propertyId = effectivePropertyId,
+                includeGuestsDetails = false
             ).getOrDefault(emptyList()).count {
                 it.status != ReservationStatus.CANCELED && it.status != ReservationStatus.NO_SHOW
             }
@@ -471,7 +479,9 @@ class CloudbedsApiClient(
 
     suspend fun getReservations(
         filter: ReservationSearchFilter,
-        propertyId: String? = null
+        propertyId: String? = null,
+        includeGuestsDetails: Boolean = false,
+        pageSize: Int = 50
     ): Result<List<ReservationSummary>> = withContext(Dispatchers.IO) {
         runCatching {
             // If exact reservationID is specified, try getReservation first for complete folio data
@@ -488,7 +498,7 @@ class CloudbedsApiClient(
             }
 
             val baseParams = buildMap {
-                if (!propertyId.isNullOrBlank()) put("propertyID", propertyId)
+                if (!propertyId.isNullOrBlank()) put("propertyID", propertyId.trim())
                 if (filter.checkInFrom.isNotBlank()) put("checkInFrom", filter.checkInFrom.trim())
                 if (filter.checkInTo.isNotBlank()) put("checkInTo", filter.checkInTo.trim())
                 if (filter.checkOutFrom.isNotBlank()) put("checkOutFrom", filter.checkOutFrom.trim())
@@ -496,17 +506,66 @@ class CloudbedsApiClient(
                 if (filter.status.isNotBlank()) put("status", filter.status.trim())
                 if (filter.reservationId.isNotBlank()) put("reservationID", filter.reservationId.trim())
                 put("pageNumber", "1")
-                put("pageSize", "50")
+                put("pageSize", pageSize.coerceAtLeast(1).toString())
             }
 
-            val json = runCatching {
-                getJson("getReservations", baseParams + ("includeGuestsDetails" to "true"), allowEmptyResultError = true)
-            }.getOrElse { err ->
-                if (err is CloudbedsHttpException && (err.isTerminal || err.httpCode in setOf(401, 403, 429))) {
-                    throw err
-                }
-                getJson("getReservations", baseParams, allowEmptyResultError = true)
+            val rawGuestQuery = filter.guestName.trim()
+            val nameTokens = if (rawGuestQuery.isNotBlank() && !rawGuestQuery.contains("@")) {
+                rawGuestQuery.split(Regex("\\s+")).filter { it.isNotBlank() }
+            } else {
+                emptyList()
             }
+            val serverNameParams = if (nameTokens.size >= 2) {
+                mapOf(
+                    "firstName" to nameTokens.first(),
+                    "lastName" to nameTokens.drop(1).joinToString(" ")
+                )
+            } else {
+                emptyMap()
+            }
+
+            val propertyCacheKey = normalizePropertyCacheKey(propertyId)
+            val json = if (serverNameParams.isNotEmpty()) {
+                var retriedWithoutNameParams = false
+                val filteredJson = runCatching {
+                    fetchReservationsJson(
+                        params = baseParams + serverNameParams,
+                        includeGuestsDetails = includeGuestsDetails,
+                        propertyCacheKey = propertyCacheKey
+                    )
+                }.getOrElse { err ->
+                    if (err is CloudbedsHttpException && (err.isTerminal || err.httpCode in setOf(401, 403, 429))) {
+                        throw err
+                    }
+                    if (err is CloudbedsHttpException && err.httpCode == 400) {
+                        retriedWithoutNameParams = true
+                        fetchReservationsJson(
+                            params = baseParams,
+                            includeGuestsDetails = includeGuestsDetails,
+                            propertyCacheKey = propertyCacheKey
+                        )
+                    } else {
+                        throw err
+                    }
+                }
+                val filteredArray = filteredJson.optJSONArray("data")
+                if (!retriedWithoutNameParams && (filteredArray == null || filteredArray.length() == 0)) {
+                    fetchReservationsJson(
+                        params = baseParams,
+                        includeGuestsDetails = includeGuestsDetails,
+                        propertyCacheKey = propertyCacheKey
+                    )
+                } else {
+                    filteredJson
+                }
+            } else {
+                fetchReservationsJson(
+                    params = baseParams,
+                    includeGuestsDetails = includeGuestsDetails,
+                    propertyCacheKey = propertyCacheKey
+                )
+            }
+
             val dataArray = json.optJSONArray("data") ?: JSONArray()
             val all = buildList {
                 for (i in 0 until dataArray.length()) {
@@ -516,7 +575,7 @@ class CloudbedsApiClient(
             }
 
             // Apply precise client-side filtering for guestName & reservationId substring
-            val queryName = filter.guestName.trim().lowercase()
+            val queryName = filter.guestName.trim().replace(Regex("\\s+"), " ").lowercase()
             val queryId = filter.reservationId.trim().lowercase()
             all.filter { res ->
                 val matchesName = queryName.isBlank() ||
@@ -528,6 +587,34 @@ class CloudbedsApiClient(
                     res.reservationId.lowercase().contains(queryId)
                 matchesName && matchesId
             }
+        }
+    }
+
+    private fun fetchReservationsJson(
+        params: Map<String, String>,
+        includeGuestsDetails: Boolean,
+        propertyCacheKey: String
+    ): JSONObject {
+        val shouldIncludeGuestDetails = includeGuestsDetails &&
+            !propertiesWithoutGuestDetails.contains(propertyCacheKey)
+        if (!shouldIncludeGuestDetails) {
+            return getJson("getReservations", params, allowEmptyResultError = true)
+        }
+        return runCatching {
+            getJson(
+                "getReservations",
+                params + ("includeGuestsDetails" to "true"),
+                allowEmptyResultError = true
+            )
+        }.getOrElse { err ->
+            if (err is CloudbedsHttpException && (err.isTerminal || err.httpCode in setOf(401, 403, 429))) {
+                throw err
+            }
+            val fallbackJson = getJson("getReservations", params, allowEmptyResultError = true)
+            if (err is CloudbedsHttpException && err.httpCode == 400) {
+                propertiesWithoutGuestDetails.add(propertyCacheKey)
+            }
+            fallbackJson
         }
     }
 
@@ -624,7 +711,8 @@ class CloudbedsApiClient(
     suspend fun getRatePlans(
         propertyId: String? = null,
         startDate: String? = null,
-        endDate: String? = null
+        endDate: String? = null,
+        detailedRates: Boolean = false
     ): Result<List<RatePlan>> = withContext(Dispatchers.IO) {
         runCatching {
             val effectiveStart = startDate?.trim()?.takeIf { it.isNotBlank() }
@@ -635,33 +723,43 @@ class CloudbedsApiClient(
             } else {
                 PmsDateUtils.addDaysIso(effectiveStart, 1)
             }
-            val params = buildMap {
+            val baseParams = buildMap {
                 if (!propertyId.isNullOrBlank()) put("propertyID", propertyId)
                 put("startDate", effectiveStart)
                 put("endDate", effectiveEnd)
-                put("detailedRates", "true")
+                if (detailedRates) put("detailedRates", "true")
             }
-            val json = getJson("getRatePlans", params)
-            val dataArray = json.optJSONArray("data")
-            val results = mutableListOf<RatePlan>()
-            if (dataArray != null) {
-                for (i in 0 until dataArray.length()) {
-                    val obj = dataArray.optJSONObject(i) ?: continue
-                    results += parseRatePlanJson(obj)
-                }
+            val json = getJson("getRatePlans", baseParams)
+            val parsed = parseRatePlansResponse(json)
+            if (!detailedRates && parsed.any { it.baseRate == null }) {
+                val detailedJson = getJson("getRatePlans", baseParams + ("detailedRates" to "true"))
+                parseRatePlansResponse(detailedJson)
             } else {
-                val dataObj = json.optJSONObject("data")
-                if (dataObj != null) {
-                    val keys = dataObj.keys()
-                    while (keys.hasNext()) {
-                        val key = keys.next()
-                        val item = dataObj.optJSONObject(key)
-                        if (item != null) results += parseRatePlanJson(item, fallbackId = key)
-                    }
+                parsed
+            }
+        }
+    }
+
+    private fun parseRatePlansResponse(json: JSONObject): List<RatePlan> {
+        val dataArray = json.optJSONArray("data")
+        val results = mutableListOf<RatePlan>()
+        if (dataArray != null) {
+            for (i in 0 until dataArray.length()) {
+                val obj = dataArray.optJSONObject(i) ?: continue
+                results += parseRatePlanJson(obj)
+            }
+        } else {
+            val dataObj = json.optJSONObject("data")
+            if (dataObj != null) {
+                val keys = dataObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val item = dataObj.optJSONObject(key)
+                    if (item != null) results += parseRatePlanJson(item, fallbackId = key)
                 }
             }
-            results.distinctBy { "${it.rateId}_${it.roomTypeId}" }
         }
+        return results.distinctBy { "${it.rateId}_${it.roomTypeId}" }
     }
 
     suspend fun postReservation(
