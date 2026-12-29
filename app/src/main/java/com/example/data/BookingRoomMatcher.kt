@@ -25,6 +25,8 @@ data class RoomQuoteMatch(
 
 object PmsDateUtils {
     private const val ISO_PATTERN = "yyyy-MM-dd"
+    private val ISO_DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
+    private const val MILLIS_PER_DAY = 24L * 60L * 60L * 1000L
 
     fun todayIso(timezoneId: String? = null, now: Date = Date()): String {
         val fmt = isoFormatter(timezoneId)
@@ -39,29 +41,111 @@ object PmsDateUtils {
         return "$dateStr (${dayFmt.format(now)})"
     }
 
-    fun addDaysIso(isoDate: String, days: Int): String {
-        val fmt = SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
-            isLenient = false
-            timeZone = TimeZone.getTimeZone("UTC")
+    fun parseIsoDateToUtcMillis(isoDate: String): Long? {
+        val cleaned = isoDate.trim()
+        if (!ISO_DATE_REGEX.matches(cleaned)) return null
+        return runCatching { utcIsoFormatter().parse(cleaned)?.time }.getOrNull()
+    }
+
+    fun formatUtcMillisToIsoDate(utcMillis: Long): String =
+        utcIsoFormatter().format(Date(utcMillis))
+
+    fun isValidIsoDate(isoDate: String): Boolean =
+        parseIsoDateToUtcMillis(isoDate) != null
+
+    fun isValidStayRange(checkInDate: String, checkOutDate: String): Boolean {
+        val startMillis = parseIsoDateToUtcMillis(checkInDate) ?: return false
+        val endMillis = parseIsoDateToUtcMillis(checkOutDate) ?: return false
+        return endMillis > startMillis
+    }
+
+    fun isValidSearchRange(checkInFrom: String, checkInTo: String): Boolean {
+        val fromClean = checkInFrom.trim()
+        val toClean = checkInTo.trim()
+        if (fromClean.isEmpty() && toClean.isEmpty()) return true
+        val fromMillis = if (fromClean.isNotEmpty()) {
+            parseIsoDateToUtcMillis(fromClean) ?: return false
+        } else {
+            null
         }
-        val parsed = runCatching { fmt.parse(isoDate.trim()) }.getOrNull() ?: Date()
+        val toMillis = if (toClean.isNotEmpty()) {
+            parseIsoDateToUtcMillis(toClean) ?: return false
+        } else {
+            null
+        }
+        return if (fromMillis != null && toMillis != null) {
+            toMillis >= fromMillis
+        } else {
+            true
+        }
+    }
+
+    fun validateStayDateRange(
+        checkInDate: String,
+        checkOutDate: String,
+        allowBothBlank: Boolean = true
+    ): String? {
+        val checkInClean = checkInDate.trim()
+        val checkOutClean = checkOutDate.trim()
+        if (checkInClean.isEmpty() && checkOutClean.isEmpty()) {
+            return if (allowBothBlank) null else "Select both check-in and check-out dates."
+        }
+        val startMillis = if (checkInClean.isNotEmpty()) {
+            parseIsoDateToUtcMillis(checkInClean)
+                ?: return "Check-in date must be a valid YYYY-MM-DD date."
+        } else {
+            null
+        }
+        val endMillis = if (checkOutClean.isNotEmpty()) {
+            parseIsoDateToUtcMillis(checkOutClean)
+                ?: return "Check-out date must be a valid YYYY-MM-DD date."
+        } else {
+            null
+        }
+        if (startMillis == null || endMillis == null) {
+            return "Select both check-in and check-out dates."
+        }
+        if (endMillis <= startMillis) {
+            return "Check-out date must be after check-in date."
+        }
+        return null
+    }
+
+    fun validateSearchDateRange(checkInFrom: String, checkInTo: String): String? {
+        val fromClean = checkInFrom.trim()
+        val toClean = checkInTo.trim()
+        val fromMillis = if (fromClean.isNotEmpty()) {
+            parseIsoDateToUtcMillis(fromClean)
+                ?: return "Check-in From must be a valid YYYY-MM-DD date."
+        } else {
+            null
+        }
+        val toMillis = if (toClean.isNotEmpty()) {
+            parseIsoDateToUtcMillis(toClean)
+                ?: return "Check-in To must be a valid YYYY-MM-DD date."
+        } else {
+            null
+        }
+        if (fromMillis != null && toMillis != null && toMillis < fromMillis) {
+            return "Check-in To must be on or after Check-in From."
+        }
+        return null
+    }
+
+    fun addDaysIso(isoDate: String, days: Int): String {
+        val parsedMillis = parseIsoDateToUtcMillis(isoDate)
         val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-            time = parsed
+            time = if (parsedMillis != null) Date(parsedMillis) else Date()
             add(Calendar.DAY_OF_MONTH, days)
         }
-        return fmt.format(cal.time)
+        return utcIsoFormatter().format(cal.time)
     }
 
     fun calculateNights(startDate: String, endDate: String): Int {
-        if (startDate.isBlank() || endDate.isBlank()) return 0
-        val fmt = SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
-            isLenient = false
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
-        val start = runCatching { fmt.parse(startDate.trim()) }.getOrNull() ?: return 0
-        val end = runCatching { fmt.parse(endDate.trim()) }.getOrNull() ?: return 0
-        val diffMillis = end.time - start.time
-        return (diffMillis / (24L * 60L * 60L * 1000L)).toInt().coerceAtLeast(0)
+        val startMillis = parseIsoDateToUtcMillis(startDate) ?: return 0
+        val endMillis = parseIsoDateToUtcMillis(endDate) ?: return 0
+        val diffMillis = endMillis - startMillis
+        return (diffMillis / MILLIS_PER_DAY).toInt().coerceAtLeast(0)
     }
 
     fun formatCurrency(amount: Double, currencyCode: String): String {
@@ -73,6 +157,12 @@ object PmsDateUtils {
         }
         return "$symbol${String.format(Locale.US, "%.2f", amount)}"
     }
+
+    private fun utcIsoFormatter(): SimpleDateFormat =
+        SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
+            isLenient = false
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
 
     private fun isoFormatter(timezoneId: String?): SimpleDateFormat =
         SimpleDateFormat(ISO_PATTERN, Locale.US).apply {

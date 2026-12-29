@@ -3,6 +3,8 @@ package com.example.ui.components
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -17,9 +19,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -32,8 +37,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +53,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.PmsDateUtils
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
 import com.example.data.model.RatePlan
@@ -102,27 +111,58 @@ fun SearchReservationsSheet(
                     .fillMaxWidth()
                     .testTag("search_reservation_id_input")
             )
+            val dateRangeError = PmsDateUtils.validateSearchDateRange(checkInFrom, checkInTo)
+            val isFromError = checkInFrom.isNotBlank() && !PmsDateUtils.isValidIsoDate(checkInFrom)
+            val isToError = (checkInTo.isNotBlank() && !PmsDateUtils.isValidIsoDate(checkInTo)) ||
+                (dateRangeError != null && !isFromError)
+
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                PmsDatePickerField(
                     value = checkInFrom,
-                    onValueChange = { checkInFrom = it },
-                    label = { Text("Check-in From") },
-                    placeholder = { Text("YYYY-MM-DD") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("search_date_from_input")
+                    onDateSelected = { checkInFrom = it },
+                    label = "Check-in From",
+                    isError = isFromError,
+                    allowClear = true,
+                    initialDisplayedMonthMillis = PmsDateUtils.parseIsoDateToUtcMillis(checkInTo),
+                    fieldTestTag = "search_date_from_input",
+                    pickerButtonTestTag = "search_date_from_picker_button",
+                    modifier = Modifier.weight(1f)
                 )
-                OutlinedTextField(
+                PmsDatePickerField(
                     value = checkInTo,
-                    onValueChange = { checkInTo = it },
-                    label = { Text("Check-in To") },
-                    placeholder = { Text("YYYY-MM-DD") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("search_date_to_input")
+                    onDateSelected = { checkInTo = it },
+                    label = "Check-in To",
+                    isError = isToError,
+                    allowClear = true,
+                    initialDisplayedMonthMillis = PmsDateUtils.parseIsoDateToUtcMillis(checkInFrom),
+                    fieldTestTag = "search_date_to_input",
+                    pickerButtonTestTag = "search_date_to_picker_button",
+                    modifier = Modifier.weight(1f)
                 )
+            }
+            if (dateRangeError != null) {
+                Text(
+                    text = dateRangeError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("search_date_error_text")
+                )
+            }
+            if (checkInFrom.isNotBlank() || checkInTo.isNotBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = {
+                            checkInFrom = ""
+                            checkInTo = ""
+                        },
+                        modifier = Modifier.testTag("search_clear_dates_button")
+                    ) {
+                        Text("Clear dates")
+                    }
+                }
             }
 
             Text(
@@ -160,6 +200,7 @@ fun SearchReservationsSheet(
                         )
                     )
                 },
+                enabled = dateRangeError == null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("execute_search_button")
@@ -241,20 +282,45 @@ fun EditReservationSheet(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+            val dateRangeError = PmsDateUtils.validateStayDateRange(
+                checkInDate = startDate,
+                checkOutDate = endDate,
+                allowBothBlank = true
+            )
+            val isStartDateError = (startDate.isNotBlank() && !PmsDateUtils.isValidIsoDate(startDate)) ||
+                (startDate.isBlank() && endDate.isNotBlank())
+            val isEndDateError = (endDate.isNotBlank() && !PmsDateUtils.isValidIsoDate(endDate)) ||
+                (endDate.isBlank() && startDate.isNotBlank()) ||
+                (dateRangeError != null && !isStartDateError)
+
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                PmsDatePickerField(
                     value = startDate,
-                    onValueChange = { startDate = it },
-                    label = { Text("Check-in (YYYY-MM-DD)") },
-                    singleLine = true,
+                    onDateSelected = { startDate = it },
+                    label = "Check-in",
+                    isError = isStartDateError,
+                    initialDisplayedMonthMillis = PmsDateUtils.parseIsoDateToUtcMillis(endDate),
+                    fieldTestTag = "edit_date_checkin_input",
+                    pickerButtonTestTag = "edit_date_checkin_picker_button",
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedTextField(
+                PmsDatePickerField(
                     value = endDate,
-                    onValueChange = { endDate = it },
-                    label = { Text("Check-out (YYYY-MM-DD)") },
-                    singleLine = true,
+                    onDateSelected = { endDate = it },
+                    label = "Check-out",
+                    isError = isEndDateError,
+                    initialDisplayedMonthMillis = PmsDateUtils.parseIsoDateToUtcMillis(startDate),
+                    fieldTestTag = "edit_date_checkout_input",
+                    pickerButtonTestTag = "edit_date_checkout_picker_button",
                     modifier = Modifier.weight(1f)
+                )
+            }
+            if (dateRangeError != null) {
+                Text(
+                    text = dateRangeError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("edit_date_error_text")
                 )
             }
 
@@ -294,11 +360,12 @@ fun EditReservationSheet(
                         lastName.takeIf { it.isNotBlank() },
                         email.takeIf { it.isNotBlank() },
                         phone.takeIf { it.isNotBlank() },
-                        startDate.takeIf { it.isNotBlank() },
-                        endDate.takeIf { it.isNotBlank() },
+                        startDate.trim().takeIf { it.isNotBlank() },
+                        endDate.trim().takeIf { it.isNotBlank() },
                         notes.takeIf { it.isNotBlank() }
                     )
                 },
+                enabled = dateRangeError == null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("save_reservation_edit_button")
@@ -395,22 +462,45 @@ fun GuidedBookingEditorSheet(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+            val dateRangeError = PmsDateUtils.validateStayDateRange(
+                checkInDate = checkIn,
+                checkOutDate = checkOut,
+                allowBothBlank = true
+            )
+            val isCheckInError = (checkIn.isNotBlank() && !PmsDateUtils.isValidIsoDate(checkIn)) ||
+                (checkIn.isBlank() && checkOut.isNotBlank())
+            val isCheckOutError = (checkOut.isNotBlank() && !PmsDateUtils.isValidIsoDate(checkOut)) ||
+                (checkOut.isBlank() && checkIn.isNotBlank()) ||
+                (dateRangeError != null && !isCheckInError)
+
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                PmsDatePickerField(
                     value = checkIn,
-                    onValueChange = { checkIn = it },
-                    label = { Text("Check-in *") },
-                    placeholder = { Text("YYYY-MM-DD") },
-                    singleLine = true,
+                    onDateSelected = { checkIn = it },
+                    label = "Check-in *",
+                    isError = isCheckInError,
+                    initialDisplayedMonthMillis = PmsDateUtils.parseIsoDateToUtcMillis(checkOut),
+                    fieldTestTag = "booking_date_checkin_input",
+                    pickerButtonTestTag = "booking_date_checkin_picker_button",
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedTextField(
+                PmsDatePickerField(
                     value = checkOut,
-                    onValueChange = { checkOut = it },
-                    label = { Text("Check-out *") },
-                    placeholder = { Text("YYYY-MM-DD") },
-                    singleLine = true,
+                    onDateSelected = { checkOut = it },
+                    label = "Check-out *",
+                    isError = isCheckOutError,
+                    initialDisplayedMonthMillis = PmsDateUtils.parseIsoDateToUtcMillis(checkIn),
+                    fieldTestTag = "booking_date_checkout_input",
+                    pickerButtonTestTag = "booking_date_checkout_picker_button",
                     modifier = Modifier.weight(1f)
+                )
+            }
+            if (dateRangeError != null) {
+                Text(
+                    text = dateRangeError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("booking_date_error_text")
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -829,6 +919,123 @@ fun ConnectionStatusSheet(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PmsDatePickerField(
+    value: String,
+    onDateSelected: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    placeholder: String = "YYYY-MM-DD",
+    isError: Boolean = false,
+    allowClear: Boolean = false,
+    initialDisplayedMonthMillis: Long? = null,
+    fieldTestTag: String? = null,
+    pickerButtonTestTag: String? = null
+) {
+    var showDatePicker by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+
+    LaunchedEffect(interactionSource) {
+        interactionSource.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Release) {
+                showDatePicker = true
+            }
+        }
+    }
+
+    OutlinedTextField(
+        value = value,
+        onValueChange = {},
+        readOnly = true,
+        label = { Text(label) },
+        placeholder = { Text(placeholder) },
+        singleLine = true,
+        isError = isError,
+        interactionSource = interactionSource,
+        trailingIcon = {
+            IconButton(
+                onClick = { showDatePicker = true },
+                modifier = if (pickerButtonTestTag != null) {
+                    Modifier.testTag(pickerButtonTestTag)
+                } else {
+                    Modifier
+                }
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CalendarMonth,
+                    contentDescription = stringResource(R.string.cd_select_date)
+                )
+            }
+        },
+        modifier = if (fieldTestTag != null) {
+            modifier.testTag(fieldTestTag)
+        } else {
+            modifier
+        }
+    )
+
+    if (showDatePicker) {
+        val initialSelectedMillis = remember(value) {
+            PmsDateUtils.parseIsoDateToUtcMillis(value)
+        }
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = initialSelectedMillis,
+            initialDisplayedMonthMillis = initialSelectedMillis ?: initialDisplayedMonthMillis
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { millis ->
+                            onDateSelected(PmsDateUtils.formatUtcMillisToIsoDate(millis))
+                        }
+                        showDatePicker = false
+                    },
+                    enabled = datePickerState.selectedDateMillis != null,
+                    modifier = Modifier.testTag("date_picker_confirm_button")
+                ) {
+                    Text("OK")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (allowClear && value.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                onDateSelected("")
+                                showDatePicker = false
+                            },
+                            modifier = Modifier.testTag("date_picker_clear_button")
+                        ) {
+                            Text("Clear")
+                        }
+                    }
+                    TextButton(
+                        onClick = { showDatePicker = false },
+                        modifier = Modifier.testTag("date_picker_cancel_button")
+                    ) {
+                        Text("Cancel")
+                    }
+                }
+            },
+            modifier = Modifier.testTag("pms_date_picker_dialog")
+        ) {
+            DatePicker(
+                state = datePickerState,
+                title = {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(start = 24.dp, end = 12.dp, top = 16.dp)
+                    )
+                }
+            )
         }
     }
 }

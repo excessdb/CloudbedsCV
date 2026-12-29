@@ -1,5 +1,7 @@
 package com.example.data.model
 
+import com.example.data.PmsDateUtils
+
 data class PropertySummary(
     val propertyId: String,
     val propertyName: String,
@@ -165,7 +167,7 @@ data class BookingDraft(
             (guestEmail.isNotBlank() || guestPhone.isNotBlank())
 
     val isDatesComplete: Boolean
-        get() = checkInDate.isNotBlank() && checkOutDate.isNotBlank()
+        get() = PmsDateUtils.isValidStayRange(checkInDate, checkOutDate)
 
     val isRoomTypeSelected: Boolean
         get() = roomTypeId.isNotBlank()
@@ -189,8 +191,21 @@ data class BookingDraft(
         if (guestFirstName.isBlank()) missing += "Guest first name"
         if (guestLastName.isBlank()) missing += "Guest last name"
         if (guestEmail.isBlank() && guestPhone.isBlank()) missing += "Guest email or phone"
-        if (checkInDate.isBlank()) missing += "Check-in date (YYYY-MM-DD)"
-        if (checkOutDate.isBlank()) missing += "Check-out date (YYYY-MM-DD)"
+        val checkInValid = PmsDateUtils.isValidIsoDate(checkInDate)
+        val checkOutValid = PmsDateUtils.isValidIsoDate(checkOutDate)
+        if (checkInDate.isBlank()) {
+            missing += "Check-in date (YYYY-MM-DD)"
+        } else if (!checkInValid) {
+            missing += "Valid check-in date (YYYY-MM-DD)"
+        }
+        if (checkOutDate.isBlank()) {
+            missing += "Check-out date (YYYY-MM-DD)"
+        } else if (!checkOutValid) {
+            missing += "Valid check-out date (YYYY-MM-DD)"
+        }
+        if (checkInValid && checkOutValid && !PmsDateUtils.isValidStayRange(checkInDate, checkOutDate)) {
+            missing += "Check-out date must be after check-in date"
+        }
         if (roomTypeId.isBlank()) missing += "Room type"
         return missing
     }
