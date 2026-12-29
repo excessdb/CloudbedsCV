@@ -1,12 +1,15 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
@@ -26,12 +29,15 @@ import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 import com.example.data.repository.CloudbedsRepository
+import com.example.ui.screens.LocalRecompositionTracker
 import com.example.ui.screens.PmsChatScreen
 import com.example.ui.theme.BedDeskTheme
 import com.example.viewmodel.PmsChatViewModel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -301,6 +307,122 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithText("Late checkout until 1 PM is $40.").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `typing in composer causes zero recompositions of top bar, dashboard, messages, context ribbon, and quick chips`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+        // Activate context ribbon so ActiveContextRibbon is also mounted and verified
+        viewModel.selectRatePlan(
+            RatePlan(
+                rateId = "RP-BAR",
+                name = "Best Available Rate"
+            )
+        )
+        val recompositionCounts = mutableMapOf<String, Int>()
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(
+                LocalRecompositionTracker provides { tag ->
+                    recompositionCounts[tag] = (recompositionCounts[tag] ?: 0) + 1
+                }
+            ) {
+                BedDeskTheme {
+                    PmsChatScreen(viewModel = viewModel)
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val initialTopBar = recompositionCounts["TopOperationsBar"] ?: 0
+        val initialDashboard = recompositionCounts["OperationsSummaryDashboard"] ?: 0
+        val initialMessages = recompositionCounts["ChatMessageRow"] ?: 0
+        val initialContextRibbon = recompositionCounts["ActiveContextRibbon"] ?: 0
+        val initialQuickChips = recompositionCounts["QuickActionChipsRow"] ?: 0
+        val initialComposer = recompositionCounts["ChatComposer"] ?: 0
+
+        assertTrue("Expected TopOperationsBar to compose initially", initialTopBar > 0)
+        assertTrue("Expected OperationsSummaryDashboard to compose initially", initialDashboard > 0)
+        assertTrue("Expected ChatMessageRow to compose initially", initialMessages > 0)
+        assertTrue("Expected ActiveContextRibbon to compose initially", initialContextRibbon > 0)
+        assertTrue("Expected QuickActionChipsRow to compose initially", initialQuickChips > 0)
+        assertTrue("Expected ChatComposer to compose initially", initialComposer > 0)
+
+        val uiStateBeforeTyping = viewModel.uiState.value
+
+        listOf("F", "i", "n", "d", " ", "L", "o", "p", "e", "z").forEach { ch ->
+            composeTestRule.onNodeWithTag("chat_input_field").performTextInput(ch)
+            composeTestRule.waitForIdle()
+        }
+
+        assertEquals("Find Lopez", viewModel.inputText.value)
+        assertSame(
+            "Typing must not copy or emit a new PmsChatUiState instance",
+            uiStateBeforeTyping,
+            viewModel.uiState.value
+        )
+
+        assertEquals(
+            "TopOperationsBar must not recompose on keystrokes",
+            initialTopBar,
+            recompositionCounts["TopOperationsBar"] ?: 0
+        )
+        assertEquals(
+            "OperationsSummaryDashboard must not recompose on keystrokes",
+            initialDashboard,
+            recompositionCounts["OperationsSummaryDashboard"] ?: 0
+        )
+        assertEquals(
+            "ChatMessageRow must not recompose on keystrokes",
+            initialMessages,
+            recompositionCounts["ChatMessageRow"] ?: 0
+        )
+        assertEquals(
+            "ActiveContextRibbon must not recompose on keystrokes",
+            initialContextRibbon,
+            recompositionCounts["ActiveContextRibbon"] ?: 0
+        )
+        assertEquals(
+            "QuickActionChipsRow must not recompose on keystrokes",
+            initialQuickChips,
+            recompositionCounts["QuickActionChipsRow"] ?: 0
+        )
+        assertTrue(
+            "ChatComposer should recompose when typing",
+            (recompositionCounts["ChatComposer"] ?: 0) > initialComposer
+        )
+    }
+
+    @Test
+    fun `ime send clears composer while override prompt preserves unsent draft text`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Type draft text, then trigger an override prompt without clearing the draft
+        composeTestRule.onNodeWithTag("chat_input_field").performTextInput("Unsent draft note")
+        composeTestRule.waitForIdle()
+        assertEquals("Unsent draft note", viewModel.inputText.value)
+
+        viewModel.sendUserMessage(overrideText = "Check property details")
+        composeTestRule.waitForIdle()
+
+        assertEquals("Unsent draft note", viewModel.inputText.value)
+        composeTestRule.onNodeWithTag("chat_input_field").assertTextContains("Unsent draft note")
+
+        // Submit the draft via IME Send action
+        composeTestRule.onNodeWithTag("chat_input_field").performImeAction()
+        composeTestRule.waitForIdle()
+
+        assertEquals("", viewModel.inputText.value)
+        composeTestRule.onNodeWithText("Unsent draft note").performScrollTo().assertIsDisplayed()
     }
 }
 

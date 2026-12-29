@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.DailyDashboardSummary
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
+import com.example.ui.screens.LocalRecompositionTracker
 import com.example.ui.theme.SageEmerald
 import java.util.Locale
 
@@ -64,6 +65,7 @@ fun OperationsSummaryDashboard(
     onOpenConnectionSheet: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    LocalRecompositionTracker.current?.invoke("OperationsSummaryDashboard")
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
