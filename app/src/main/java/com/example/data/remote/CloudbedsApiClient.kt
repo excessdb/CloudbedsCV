@@ -34,6 +34,9 @@ class CloudbedsApiClient(
     private val apiKeyProvider: () -> String = { resolveDefaultCloudbedsApiKey() }
 ) {
     companion object {
+        private val HTML_TAG_REGEX = Regex("<[^>]*>")
+        private val WHITESPACE_REGEX = Regex("\\s+")
+
         internal fun resolveDefaultCloudbedsApiKey(): String {
             val rawPrimary = BuildConfig.CLOUDBEDS_API_KEY.trim()
             val sanitizedPrimary = sanitizeApiKey(rawPrimary)
@@ -1183,8 +1186,8 @@ class CloudbedsApiClient(
             .ifBlank { obj.optNonNullString("roomTypeNameShort", "Room Type") }
         val rawDesc = obj.optNonNullString("roomTypeDescription")
             .ifBlank { obj.optNonNullString("description") }
-            .replace(Regex("<[^>]*>"), " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(HTML_TAG_REGEX, " ")
+            .replace(WHITESPACE_REGEX, " ")
             .trim()
         val featuresText = buildString {
             val featuresArr = obj.optJSONArray("roomTypeFeatures")

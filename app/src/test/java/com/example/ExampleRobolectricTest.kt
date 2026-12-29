@@ -25,13 +25,27 @@ import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
+import com.example.data.remote.CloudbedsApiClient
 import com.example.data.repository.CloudbedsRepository
 import com.example.ui.screens.PmsChatScreen
 import com.example.ui.theme.BedDeskTheme
 import com.example.viewmodel.PmsChatViewModel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -302,6 +316,160 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithText("Late checkout until 1 PM is $40.").performScrollTo().assertIsDisplayed()
     }
+
+    @Test
+    fun `CloudbedsApiClient getRoomTypes strips HTML tags and collapses whitespace`() = runBlocking {
+        val payload = """
+            {
+              "success": true,
+              "data": [
+                {
+                  "roomTypeID": "RT-HTML-1",
+                  "roomTypeName": "Oceanfront Suite",
+                  "roomTypeDescription": "<div><p>Bright   <b>King</b>   suite</p><br/><span>with\t\npanoramic   views.</span></div>",
+                  "maxGuests": 3,
+                  "roomsAvailable": 2,
+                  "roomRate": 325.0
+                }
+              ]
+            }
+        """.trimIndent()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(payload.toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_html_test_token" }
+        )
+
+        val result = apiClient.getRoomTypes(propertyId = "177810")
+        assertTrue(result.isSuccess)
+        val rooms = result.getOrThrow()
+        assertEquals(1, rooms.size)
+        assertEquals("Bright King suite with panoramic views.", rooms.first().description)
+    }
+
+    @Test
+    fun `general reply streams via streamingMessage and commits final message on completion`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val streamFlow = MutableSharedFlow<String>(replay = 0, extraBufferCapacity = 8)
+        val fakeAi = FakeAiOrchestrator(
+            nextPlan = BedDeskActionPlan(
+                intent = PmsIntent.GENERAL_REPLY,
+                assistantMessage = "Thinking..."
+            ),
+            customStreamProvider = { streamFlow }
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, fakeAi)
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val initialCount = viewModel.uiState.value.messages.size
+        composeTestRule.onNodeWithTag("chat_input_field").performTextInput("What is check-in time?")
+        composeTestRule.onNodeWithTag("send_message_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // While streaming, message is isolated in streamingMessage and not yet committed to messages
+        assertNotNull(viewModel.uiState.value.streamingMessage)
+        assertTrue(viewModel.uiState.value.streamingMessage!!.isStreaming)
+        assertEquals(initialCount + 1, viewModel.uiState.value.messages.size) // only user message added
+
+        assertTrue(streamFlow.tryEmit("Standard check-in starts at 3:00 PM."))
+        composeTestRule.waitForIdle()
+
+        assertEquals("Standard check-in starts at 3:00 PM.", viewModel.uiState.value.streamingMessage?.text)
+        composeTestRule.onNodeWithText("Standard check-in starts at 3:00 PM.").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `general reply commits final message and clears streamingMessage when flow completes`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val fakeAi = FakeAiOrchestrator(
+            nextPlan = BedDeskActionPlan(
+                intent = PmsIntent.GENERAL_REPLY,
+                assistantMessage = "Preparing..."
+            ),
+            customStreamProvider = {
+                flow {
+                    emit("Check-in")
+                    emit("Check-in is at 3 PM.")
+                }
+            }
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, fakeAi)
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("chat_input_field").performTextInput("Check-in time?")
+        composeTestRule.onNodeWithTag("send_message_button").performClick()
+        composeTestRule.waitForIdle()
+
+        assertNull(viewModel.uiState.value.streamingMessage)
+        val committed = viewModel.uiState.value.messages.last()
+        assertEquals("Check-in is at 3 PM.", committed.text)
+        assertFalse(committed.isStreaming)
+        composeTestRule.onNodeWithText("Check-in is at 3 PM.").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `general reply failure preserves partial text and clears streamingMessage`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val failGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val fakeAi = FakeAiOrchestrator(
+            nextPlan = BedDeskActionPlan(
+                intent = PmsIntent.GENERAL_REPLY,
+                assistantMessage = "Initial fallback"
+            ),
+            customStreamProvider = {
+                flow {
+                    emit("Partial streamed answer")
+                    failGate.await()
+                    throw IllegalStateException("Simulated stream interruption")
+                }
+            }
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, fakeAi)
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("chat_input_field").performTextInput("Tell me property policies")
+        composeTestRule.onNodeWithTag("send_message_button").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("Partial streamed answer", viewModel.uiState.value.streamingMessage?.text)
+        failGate.complete(Unit)
+        composeTestRule.waitForIdle()
+
+        assertNull(viewModel.uiState.value.streamingMessage)
+        val committed = viewModel.uiState.value.messages.last()
+        assertEquals("Partial streamed answer", committed.text)
+        assertFalse(committed.isStreaming)
+        composeTestRule.onNodeWithText("Partial streamed answer").performScrollTo().assertIsDisplayed()
+    }
 }
 
 private class FakeAiOrchestrator(
@@ -309,7 +477,8 @@ private class FakeAiOrchestrator(
         intent = PmsIntent.GENERAL_REPLY,
         assistantMessage = "Ready to assist."
     ),
-    private val planQueue: ArrayDeque<BedDeskActionPlan> = ArrayDeque()
+    private val planQueue: ArrayDeque<BedDeskActionPlan> = ArrayDeque(),
+    private val customStreamProvider: ((String) -> Flow<String>)? = null
 ) : BedDeskAiOrchestrator() {
     override suspend fun planManagerAction(
         userMessage: String,
@@ -323,7 +492,8 @@ private class FakeAiOrchestrator(
         if (planQueue.isNotEmpty()) planQueue.removeFirst() else nextPlan
     )
 
-    override fun streamConciseReply(prompt: String): Flow<String> = flowOf(nextPlan.assistantMessage)
+    override fun streamConciseReply(prompt: String): Flow<String> =
+        customStreamProvider?.invoke(prompt) ?: flowOf(nextPlan.assistantMessage)
 }
 
 private class FakeCloudbedsRepository(

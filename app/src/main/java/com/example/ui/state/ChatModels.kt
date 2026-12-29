@@ -98,5 +98,6 @@ data class PmsChatUiState(
     val cachedRatePlans: List<RatePlan> = emptyList(),
     val recentReservations: List<ReservationSummary> = emptyList(),
     val adminSettings: AdminAutomationSettings = AdminAutomationSettings(),
-    val activeSheet: ActiveSheet? = null
+    val activeSheet: ActiveSheet? = null,
+    val streamingMessage: ChatMessage? = null
 )

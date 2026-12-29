@@ -26,6 +26,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -624,17 +625,16 @@ class PmsChatViewModel(
             PmsIntent.GENERAL_REPLY -> {
                 val msgId = UUID.randomUUID().toString()
                 val timestamp = nowLabel()
+                val initialStreamingMessage = ChatMessage(
+                    id = msgId,
+                    sender = MessageSender.ASSISTANT,
+                    text = plan.assistantMessage,
+                    timestampLabel = timestamp,
+                    toolBadge = "Gemini 3.8 Flash",
+                    isStreaming = true
+                )
                 _uiState.update { state ->
-                    state.copy(
-                        messages = state.messages + ChatMessage(
-                            id = msgId,
-                            sender = MessageSender.ASSISTANT,
-                            text = plan.assistantMessage,
-                            timestampLabel = timestamp,
-                            toolBadge = "Gemini 3.8 Flash",
-                            isStreaming = true
-                        )
-                    )
+                    state.copy(streamingMessage = initialStreamingMessage)
                 }
                 try {
                     val adminSettings = _uiState.value.adminSettings
@@ -649,30 +649,42 @@ class PmsChatViewModel(
                         }
                         append("Provide a concise, helpful response tailored to Cloudbeds PMS operations.")
                     }
-                    aiOrchestrator.streamConciseReply(narrationPrompt).collect { partial ->
-                        _uiState.update { state ->
-                            state.copy(
-                                messages = state.messages.map {
-                                    if (it.id == msgId) it.copy(text = partial, isStreaming = true) else it
-                                }
-                            )
-                        }
-                    }
-                    _uiState.update { state ->
-                        state.copy(
-                            messages = state.messages.map {
-                                if (it.id == msgId) it.copy(isStreaming = false) else it
+                    aiOrchestrator.streamConciseReply(narrationPrompt)
+                        .conflate()
+                        .collect { partial ->
+                            _uiState.update { state ->
+                                val current = state.streamingMessage ?: initialStreamingMessage
+                                state.copy(
+                                    streamingMessage = current.copy(text = partial, isStreaming = true)
+                                )
                             }
+                        }
+                    _uiState.update { state ->
+                        val finished = (state.streamingMessage ?: initialStreamingMessage).copy(isStreaming = false)
+                        state.copy(
+                            messages = state.messages + finished,
+                            streamingMessage = null
                         )
                     }
                 } catch (e: CancellationException) {
+                    _uiState.update { state ->
+                        val partial = state.streamingMessage?.copy(isStreaming = false)
+                        if (partial != null) {
+                            state.copy(
+                                messages = state.messages + partial,
+                                streamingMessage = null
+                            )
+                        } else {
+                            state
+                        }
+                    }
                     throw e
                 } catch (e: Exception) {
                     _uiState.update { state ->
+                        val partial = (state.streamingMessage ?: initialStreamingMessage).copy(isStreaming = false)
                         state.copy(
-                            messages = state.messages.map {
-                                if (it.id == msgId) it.copy(isStreaming = false) else it
-                            }
+                            messages = state.messages + partial,
+                            streamingMessage = null
                         )
                     }
                 }

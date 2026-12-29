@@ -127,9 +127,11 @@ private fun PmsChatScreenContent(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
 
-    LaunchedEffect(uiState.messages.size) {
-        if (uiState.messages.size > 1) {
-            listState.animateScrollToItem(2 + uiState.messages.lastIndex)
+    val hasStreamingMessage = uiState.streamingMessage != null
+    LaunchedEffect(uiState.messages.size, hasStreamingMessage) {
+        val totalChatItems = uiState.messages.size + if (hasStreamingMessage) 1 else 0
+        if (totalChatItems > 1) {
+            listState.animateScrollToItem(2 + totalChatItems - 1)
         }
     }
 
@@ -252,6 +254,31 @@ private fun PmsChatScreenContent(
                             onConfirmCreateBooking = { viewModel.submitBookingDraft() },
                             onSelectRatePlan = { plan -> viewModel.selectRatePlan(plan) }
                         )
+                    }
+
+                    uiState.streamingMessage?.let { streamingMessage ->
+                        item(key = streamingMessage.id) {
+                            ChatMessageRow(
+                                message = streamingMessage,
+                                isProcessing = uiState.isProcessing,
+                                onCheckIn = { res -> viewModel.checkInReservation(res.reservationId) },
+                                onCheckOut = { res -> viewModel.checkOutReservation(res.reservationId) },
+                                onEditReservation = { res ->
+                                    viewModel.openSheet(ActiveSheet.EditReservation(res))
+                                },
+                                onPayReservation = { res ->
+                                    viewModel.openSheet(ActiveSheet.ProcessPayment(res))
+                                },
+                                onRefineSearch = { viewModel.openSheet(ActiveSheet.SearchReservations) },
+                                onSelectRoomType = { room -> viewModel.selectBookingRoomType(room) },
+                                onSelectBookingRatePlan = { plan -> viewModel.selectBookingRatePlan(plan) },
+                                onOpenBookingEditor = {
+                                    viewModel.openSheet(ActiveSheet.GuidedBookingEditor)
+                                },
+                                onConfirmCreateBooking = { viewModel.submitBookingDraft() },
+                                onSelectRatePlan = { plan -> viewModel.selectRatePlan(plan) }
+                            )
+                        }
                     }
 
                     if (uiState.isProcessing) {
