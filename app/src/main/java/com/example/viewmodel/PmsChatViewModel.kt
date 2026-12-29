@@ -23,24 +23,32 @@ import com.example.ui.state.ChatMessage
 import com.example.ui.state.MessageSender
 import com.example.ui.state.PmsChatUiState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "PmsChatViewModel"
 
 class PmsChatViewModel(
     private val repository: CloudbedsRepository = CloudbedsRepository(),
     private val aiOrchestrator: BedDeskAiOrchestrator = BedDeskAiOrchestrator(),
-    private val adminSettingsStore: AdminSettingsStore? = null
+    private val adminSettingsStore: AdminSettingsStore? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : ViewModel() {
+
+    private val hasLocalAdminSettingsEdit = AtomicBoolean(false)
+    private val isDashboardRefreshInFlight = AtomicBoolean(false)
 
     private val _uiState = MutableStateFlow(
         PmsChatUiState(
@@ -49,12 +57,22 @@ class PmsChatViewModel(
                 maskedApiKey = repository.maskedApiKey(),
                 overridePropertyId = repository.getOverridePropertyId()
             ),
-            adminSettings = adminSettingsStore?.load() ?: AdminAutomationSettings()
+            adminSettings = AdminAutomationSettings()
         )
     )
     val uiState: StateFlow<PmsChatUiState> = _uiState.asStateFlow()
 
     init {
+        if (adminSettingsStore != null) {
+            viewModelScope.launch {
+                val loaded = withContext(ioDispatcher) {
+                    adminSettingsStore.load()
+                }
+                if (!hasLocalAdminSettingsEdit.get()) {
+                    _uiState.update { it.copy(adminSettings = loaded) }
+                }
+            }
+        }
         appendAssistantMessage(
             text = "Welcome to BedDesk. I'm connected to Cloudbeds PMS and the Cloudbeds MCP hub. Ask me to search reservations, start a guided booking, review rate plans, check guests in/out, or post a payment.",
             toolBadge = "BedDesk Ready"
@@ -117,8 +135,13 @@ class PmsChatViewModel(
     }
 
     fun updateAdminSettings(updated: AdminAutomationSettings) {
-        adminSettingsStore?.save(updated)
+        hasLocalAdminSettingsEdit.set(true)
         _uiState.update { it.copy(adminSettings = updated) }
+        adminSettingsStore?.let { store ->
+            viewModelScope.launch(ioDispatcher) {
+                store.save(updated)
+            }
+        }
     }
 
     fun addKeywordRule(trigger: String, reply: String) {
@@ -172,10 +195,10 @@ class PmsChatViewModel(
     }
 
     fun refreshDashboard(postToChat: Boolean = false) {
-        if (_uiState.value.isDashboardLoading) return
+        if (!isDashboardRefreshInFlight.compareAndSet(false, true)) return
+        _uiState.update { it.copy(isDashboardLoading = true, dashboardError = null) }
         val today = currentPropertyDate()
         viewModelScope.launch {
-            _uiState.update { it.copy(isDashboardLoading = true, dashboardError = null) }
             try {
                 repository.getDailyDashboard(today).fold(
                     onSuccess = { summary ->
@@ -222,6 +245,11 @@ class PmsChatViewModel(
                 )
             } catch (e: CancellationException) {
                 throw e
+            } finally {
+                isDashboardRefreshInFlight.set(false)
+                if (_uiState.value.isDashboardLoading) {
+                    _uiState.update { it.copy(isDashboardLoading = false) }
+                }
             }
         }
     }

@@ -1,20 +1,41 @@
 package com.example
 
 import com.example.data.remote.CloudbedsApiClient
+import com.example.data.remote.CloudbedsMcpClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import okhttp3.Dispatcher
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import okio.BufferedSource
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.AbstractExecutorService
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -495,6 +516,193 @@ class CloudbedsApiClientTest {
             quote.substitutionNote.contains("2-bed", ignoreCase = true) &&
                 quote.substitutionNote.contains("Double Queen Suite")
         )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `HTTP 429 retry suspends on virtual time without sleeping threads`() = runTest {
+        val attempts = AtomicInteger(0)
+        val client = OkHttpClient.Builder()
+            .dispatcher(Dispatcher(directExecutorService()))
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                if (attempts.incrementAndGet() == 1) {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(429)
+                        .message("Too Many Requests")
+                        .header("Retry-After", "2")
+                        .body("""{"success":false,"message":"Rate limited"}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                } else {
+                    jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":{"propertyID":"500","propertyName":"Virtual Time Inn","propertyCurrency":"USD"}}"""
+                    )
+                }
+            })
+            .build()
+
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_virtual_time_key" },
+            ioDispatcher = testDispatcher
+        )
+
+        val wallStartMs = System.nanoTime() / 1_000_000L
+        val deferred = async { apiClient.getHotelDetails("500") }
+        runCurrent()
+        assertEquals(1, attempts.get())
+        assertTrue(!deferred.isCompleted)
+
+        advanceTimeBy(1499L)
+        runCurrent()
+        assertEquals(1, attempts.get())
+
+        advanceTimeBy(1L)
+        runCurrent()
+        val result = deferred.await()
+        val wallElapsedMs = (System.nanoTime() / 1_000_000L) - wallStartMs
+
+        assertTrue("Expected retry success, got ${result.exceptionOrNull()}", result.isSuccess)
+        assertEquals("Virtual Time Inn", result.getOrThrow().propertyName)
+        assertEquals(2, attempts.get())
+        assertEquals(1500L, testScheduler.currentTime)
+        assertTrue("Expected virtual-time completion without real sleep, took ${wallElapsedMs}ms", wallElapsedMs < 1000L)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `cancelling during HTTP 429 retry wait aborts immediately without issuing retry request`() = runTest {
+        val attempts = AtomicInteger(0)
+        val client = OkHttpClient.Builder()
+            .dispatcher(Dispatcher(directExecutorService()))
+            .addInterceptor(Interceptor { chain ->
+                attempts.incrementAndGet()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(429)
+                    .message("Too Many Requests")
+                    .header("Retry-After", "2")
+                    .body("""{"success":false,"message":"Rate limited"}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_cancel_429_key" },
+            ioDispatcher = testDispatcher
+        )
+
+        var caughtCancellation = false
+        val job = launch {
+            try {
+                apiClient.getHotelDetails("500")
+            } catch (e: CancellationException) {
+                caughtCancellation = true
+                throw e
+            }
+        }
+        runCurrent()
+        assertEquals(1, attempts.get())
+
+        advanceTimeBy(100L)
+        job.cancel()
+        advanceTimeBy(2000L)
+        runCurrent()
+
+        assertTrue("Expected CancellationException to propagate", caughtCancellation)
+        assertEquals("Retry request must not be issued after cancellation", 1, attempts.get())
+    }
+
+    @Test
+    fun `cancelling in-flight HTTP call cancels OkHttp call and closes late response body`() = runBlocking {
+        val requestStarted = CountDownLatch(1)
+        val callCanceledObserved = CountDownLatch(1)
+        val lateBodyClosed = AtomicBoolean(false)
+        val responseDelivered = CountDownLatch(1)
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                requestStarted.countDown()
+                val deadline = System.currentTimeMillis() + 3000L
+                while (!chain.call().isCanceled() && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(10L)
+                }
+                if (chain.call().isCanceled()) {
+                    callCanceledObserved.countDown()
+                }
+                val trackedBody = object : ResponseBody() {
+                    private val content = """{"success":true,"data":{"propertyID":"500","propertyName":"Late"}}"""
+                    override fun contentType() = "application/json".toMediaType()
+                    override fun contentLength() = content.length.toLong()
+                    override fun source(): BufferedSource = Buffer().writeUtf8(content)
+                    override fun close() {
+                        lateBodyClosed.set(true)
+                        responseDelivered.countDown()
+                    }
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(trackedBody)
+                    .build()
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_cancel_inflight_key" }
+        )
+
+        var caughtCancellation = false
+        val job = launch(Dispatchers.Default) {
+            try {
+                apiClient.getHotelDetails("500")
+            } catch (e: CancellationException) {
+                caughtCancellation = true
+                throw e
+            }
+        }
+
+        assertTrue("HTTP call did not start in time", requestStarted.await(2, TimeUnit.SECONDS))
+        job.cancel()
+        job.join()
+
+        assertTrue("Expected CancellationException", caughtCancellation)
+        assertTrue("Expected OkHttp Call.cancel() to be invoked", callCanceledObserved.await(2, TimeUnit.SECONDS))
+        assertTrue("Expected late response body to be closed safely", responseDelivered.await(2, TimeUnit.SECONDS))
+        assertTrue("Expected lateBodyClosed to be true", lateBodyClosed.get())
+    }
+
+    @Test
+    fun `CloudbedsMcpClient shares OkHttpClient connection pool and dispatcher with CloudbedsApiClient`() {
+        val apiClient = CloudbedsApiClient()
+        val mcpClient = CloudbedsMcpClient()
+
+        assertSame(apiClient.httpClientForTesting().connectionPool, mcpClient.httpClientForTesting().connectionPool)
+        assertSame(apiClient.httpClientForTesting().dispatcher, mcpClient.httpClientForTesting().dispatcher)
+    }
+
+    private fun directExecutorService() = object : AbstractExecutorService() {
+        private var shutdown = false
+        override fun shutdown() { shutdown = true }
+        override fun shutdownNow(): MutableList<Runnable> { shutdown = true; return mutableListOf() }
+        override fun isShutdown(): Boolean = shutdown
+        override fun isTerminated(): Boolean = shutdown
+        override fun awaitTermination(timeout: Long, unit: TimeUnit): Boolean = true
+        override fun execute(command: Runnable) { command.run() }
     }
 
     private fun jsonResponse(request: Request, code: Int, body: String): Response =
