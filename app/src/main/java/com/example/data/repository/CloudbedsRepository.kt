@@ -114,9 +114,11 @@ open class CloudbedsRepository(
             mcpReachable = mcpToolsResult.isSuccess,
             mcpStatusMessage = mcpToolsResult.fold(
                 onSuccess = { tools -> "Connected (${tools.size} MCP tools discovered)" },
-                onFailure = { err -> err.localizedMessage ?: "MCP endpoint unreachable" }
+                onFailure = { err -> err.localizedMessage ?: "MCP proxy unreachable" }
             ),
-            mcpTools = mcpToolsResult.getOrDefault(emptyList())
+            mcpTools = mcpToolsResult.getOrDefault(emptyList()),
+            proxyBaseUrl = apiClient.proxyEndpointLabel(),
+            mcpEndpointUrl = mcpClient.endpointUrl().ifBlank { "Proxy MCP endpoint not configured" }
         )
     }
 

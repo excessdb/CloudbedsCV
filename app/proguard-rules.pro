@@ -19,3 +19,9 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Preserve data models and Moshi adapters when release minification is enabled
+-keep class com.example.data.model.** { *; }
+-keep class com.example.ai.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

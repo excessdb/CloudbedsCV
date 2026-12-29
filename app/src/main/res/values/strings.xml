@@ -11,5 +11,5 @@
     <string name="cd_clear_context">Clear selected context</string>
     <string name="cd_close_sheet">Close panel</string>
     <string name="hint_chat_input">Ask BedDesk to search, book, check in, or bill…</string>
-    <string name="secrets_missing_banner">Cloudbeds API key not configured. Add CLOUDBEDS_API_KEY in the AI Studio Secrets panel to connect to your live property.</string>
+    <string name="secrets_missing_banner">PMS backend proxy or staff sign-in required. Configure PMS_PROXY_BASE_URL and sign in with an authorized staff account to connect to your live property.</string>
 </resources>

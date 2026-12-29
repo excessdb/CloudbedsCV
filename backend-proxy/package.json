@@ -1,0 +1,17 @@
+{
+  "name": "beddesk-cloudbeds-proxy",
+  "version": "1.0.0",
+  "description": "Authenticated backend proxy for Cloudbeds PMS API and MCP requests using Firebase Auth and App Check.",
+  "type": "module",
+  "main": "src/server.mjs",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/proxy.test.mjs"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

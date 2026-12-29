@@ -208,7 +208,9 @@ data class CloudbedsConnectionStatus(
     val overridePropertyId: String = "",
     val mcpReachable: Boolean = false,
     val mcpStatusMessage: String = "Not checked",
-    val mcpTools: List<McpToolInfo> = emptyList()
+    val mcpTools: List<McpToolInfo> = emptyList(),
+    val proxyBaseUrl: String = "",
+    val mcpEndpointUrl: String = ""
 )
 
 data class DailyDashboardSummary(

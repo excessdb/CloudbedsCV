@@ -1,6 +1,9 @@
 package com.example
 
 import com.example.data.remote.CloudbedsApiClient
+import com.example.data.remote.ProxyAuthException
+import com.example.data.remote.ProxyAuthProvider
+import com.example.data.remote.ProxyAuthTokens
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -10,22 +13,65 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class CloudbedsApiClientTest {
 
+    private class FakeProxyAuthProvider(
+        private val signedIn: Boolean = true,
+        private val email: String? = "staff@harborinn.example",
+        private val tokenGenerator: (Boolean) -> ProxyAuthTokens = { forceRefresh ->
+            ProxyAuthTokens(
+                idToken = if (forceRefresh) "firebase_id_token_refreshed" else "firebase_id_token_initial",
+                appCheckToken = if (forceRefresh) "app_check_token_refreshed" else "app_check_token_initial"
+            )
+        }
+    ) : ProxyAuthProvider {
+        var refreshCalls: Int = 0
+            private set
+
+        override fun isSignedIn(): Boolean = signedIn
+
+        override fun currentUserEmail(): String? = email
+
+        override suspend fun getAuthTokens(forceRefresh: Boolean): ProxyAuthTokens {
+            if (!signedIn) {
+                throw ProxyAuthException(
+                    message = "Staff sign-in required.",
+                    reason = ProxyAuthException.Reason.NOT_SIGNED_IN
+                )
+            }
+            if (forceRefresh) refreshCalls++
+            return tokenGenerator(forceRefresh)
+        }
+    }
+
+    private fun assertProxyHeadersAndNoApiKey(req: Request, expectedBearer: String, expectedAppCheck: String) {
+        assertNull("Client must never emit X-API-KEY", req.header("X-API-KEY"))
+        assertNull("Client must never emit x-api-key", req.header("x-api-key"))
+        assertEquals("Bearer $expectedBearer", req.header("Authorization"))
+        assertEquals(expectedAppCheck, req.header(CloudbedsApiClient.HEADER_APP_CHECK))
+        assertTrue(
+            "Expected request to target proxy host, got ${req.url}",
+            req.url.host == "proxy.beddesk.example"
+        )
+    }
+
     @Test
-    fun `getDailyDashboardSummary resolves propertyID via getHotels, falls back to v1_2 getDashboard, and tolerates empty reservations`() = runBlocking {
+    fun `getDailyDashboardSummary targets proxy with Firebase auth headers, never emits X-API-KEY, and falls back to v1_2`() = runBlocking {
         val requestedUrls = mutableListOf<String>()
         val client = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
                 val req = chain.request()
+                assertProxyHeadersAndNoApiKey(req, "firebase_id_token_initial", "app_check_token_initial")
                 val url = req.url.toString()
                 requestedUrls += url
                 when {
@@ -66,8 +112,8 @@ class CloudbedsApiClientTest {
 
         val apiClient = CloudbedsApiClient(
             httpClient = client,
-            baseUrl = "https://api.cloudbeds.com/api/v1.3",
-            apiKeyProvider = { "cbat_test_key_123456" }
+            baseUrl = "https://proxy.beddesk.example/api/v1.3",
+            authProvider = FakeProxyAuthProvider()
         )
 
         val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-17", propertyId = null)
@@ -81,44 +127,29 @@ class CloudbedsApiClientTest {
         assertEquals(2, summary.departuresCount)
         assertEquals(16, summary.inHouseCount)
         assertTrue(summary.upcomingCheckIns.isEmpty())
-        assertTrue(requestedUrls.any { it.contains("/api/v1.2/getDashboard") && it.contains("propertyID=31200") })
+        assertTrue(requestedUrls.any { it.contains("https://proxy.beddesk.example/api/v1.2/getDashboard") && it.contains("propertyID=31200") })
     }
 
     @Test
-    fun `getDailyDashboardSummary retries with Bearer token on 401 and computes occupancy when getDashboard is unavailable`() = runBlocking {
+    fun `HTTP 401 from proxy triggers automatic Firebase token refresh and retries once`() = runBlocking {
+        val authProvider = FakeProxyAuthProvider()
+        val seenAuthHeaders = mutableListOf<String>()
         val client = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
                 val req = chain.request()
-                val auth = req.header("Authorization")
-                if (auth != "Bearer cbat_oauth_token") {
-                    return@Interceptor jsonResponse(req, 401, """{"success":false,"message":"Unauthorized"}""")
+                assertNull(req.header("X-API-KEY"))
+                assertNull(req.header("x-api-key"))
+                val auth = req.header("Authorization").orEmpty()
+                seenAuthHeaders += auth
+                if (auth != "Bearer firebase_id_token_refreshed") {
+                    return@Interceptor jsonResponse(req, 401, """{"success":false,"message":"Expired Firebase ID token"}""")
                 }
                 val url = req.url.toString()
                 when {
                     url.contains("getDashboard") -> jsonResponse(
                         req,
-                        403,
-                        """{"success":false,"message":"Insufficient scope for getDashboard"}"""
-                    )
-                    url.contains("getRooms") -> jsonResponse(
-                        req,
                         200,
-                        """{"success":true,"data":[{"propertyID":"99","rooms":[{"roomID":"1"},{"roomID":"2"},{"roomID":"3"},{"roomID":"4"}]}]}"""
-                    )
-                    url.contains("checkInFrom=") -> jsonResponse(
-                        req,
-                        200,
-                        """{"success":true,"data":[{"reservationID":"R-10","guestFirstName":"Ava","guestLastName":"Chen","status":"confirmed","startDate":"2026-11-17","endDate":"2026-11-19","roomTypeName":"King"}]}"""
-                    )
-                    url.contains("status=checked_in") -> jsonResponse(
-                        req,
-                        200,
-                        """{"success":true,"data":[{"reservationID":"R-01","guestFirstName":"Noah","guestLastName":"Kim","status":"checked_in","startDate":"2026-11-16","endDate":"2026-11-18"},{"reservationID":"R-02","guestFirstName":"Zoe","guestLastName":"Ray","status":"checked_in","startDate":"2026-11-15","endDate":"2026-11-18"}]}"""
-                    )
-                    url.contains("checkOutFrom=") -> jsonResponse(
-                        req,
-                        200,
-                        """{"success":true,"data":[{"reservationID":"R-03","guestFirstName":"Ben","guestLastName":"Fox","status":"checked_in","startDate":"2026-11-14","endDate":"2026-11-17"}]}"""
+                        """{"success":true,"data":{"occupiedRooms":10,"totalRooms":20,"availableRooms":10,"occupancyRate":"50.0%","arrivalsToday":1,"departuresToday":1,"inHouseCount":10}}"""
                     )
                     else -> jsonResponse(req, 200, """{"success":true,"data":[]}""")
                 }
@@ -127,136 +158,127 @@ class CloudbedsApiClientTest {
 
         val apiClient = CloudbedsApiClient(
             httpClient = client,
-            baseUrl = "https://api.cloudbeds.com/api/v1.3",
-            apiKeyProvider = { "cbat_oauth_token" }
+            baseUrl = "https://proxy.beddesk.example/api/v1.3",
+            authProvider = authProvider
         )
 
         val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-17", propertyId = "99")
-        assertTrue("Expected fallback dashboard success, got ${result.exceptionOrNull()}", result.isSuccess)
-        val summary = result.getOrThrow()
-        assertEquals(2, summary.occupiedRooms)
-        assertEquals(4, summary.totalRooms)
-        assertEquals(2, summary.availableRooms)
-        assertEquals(50.0f, summary.occupancyPercent, 0.01f)
-        assertEquals(1, summary.arrivalsCount)
-        assertEquals(1, summary.departuresCount)
-        assertEquals(1, summary.upcomingCheckIns.size)
-        assertEquals("R-10", summary.upcomingCheckIns.first().reservationId)
+        assertTrue("Expected success after token refresh, got ${result.exceptionOrNull()}", result.isSuccess)
+        assertEquals(50.0f, result.getOrThrow().occupancyPercent, 0.01f)
+        assertTrue("Expected at least one forced refresh call", authProvider.refreshCalls >= 1)
+        assertEquals("Bearer firebase_id_token_initial", seenAuthHeaders.first())
+        assertEquals("Bearer firebase_id_token_refreshed", seenAuthHeaders[1])
     }
 
     @Test
-    fun `getDailyDashboardSummary surfaces explicit getDashboard error when credentials are rejected`() = runBlocking {
-        val client = OkHttpClient.Builder()
-            .addInterceptor(Interceptor { chain ->
-                jsonResponse(chain.request(), 401, """{"success":false,"message":"Invalid API key"}""")
-            })
-            .build()
-
-        val apiClient = CloudbedsApiClient(
-            httpClient = client,
-            baseUrl = "https://api.cloudbeds.com/api/v1.3",
-            apiKeyProvider = { "bad_key" }
-        )
-
-        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-17", propertyId = "99")
-        assertTrue(result.isFailure)
-        val msg = result.exceptionOrNull()?.message.orEmpty()
-        assertTrue("Expected getDashboard HTTP 401 detail, got: $msg", msg.contains("getDashboard") && msg.contains("401"))
-    }
-
-    @Test
-    fun `getDailyDashboardSummary falls back to hotels_cloudbeds_com and retries getReservations without includeGuestsDetails`() = runBlocking {
+    fun `persistent HTTP 401 stops early after one forced token refresh`() = runBlocking {
+        var callCount = 0
+        val authProvider = FakeProxyAuthProvider()
         val client = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
                 val req = chain.request()
-                val url = req.url.toString()
-                when {
-                    url.startsWith("https://api.cloudbeds.com") -> jsonResponse(
-                        req,
-                        404,
-                        """{"success":false,"message":"Not found on api host"}"""
-                    )
-                    url.contains("getHotelDetails") -> jsonResponse(
-                        req,
-                        200,
-                        """{"success":true,"data":{"propertyID":"777","propertyName":"Coastal Lodge"}}"""
-                    )
-                    url.contains("getDashboard") -> jsonResponse(
-                        req,
-                        404,
-                        """{"success":false,"message":"Dashboard endpoint disabled"}"""
-                    )
-                    url.contains("getRooms") -> jsonResponse(
-                        req,
-                        200,
-                        """{"success":true,"data":[{"propertyID":"777","rooms":[{"roomID":"1"},{"roomID":"2"}]}]}"""
-                    )
-                    url.contains("getReservations") && url.contains("includeGuestsDetails=true") -> jsonResponse(
-                        req,
-                        400,
-                        """{"success":false,"message":"Invalid parameter includeGuestsDetails"}"""
-                    )
-                    url.contains("getReservations") && url.contains("checkInFrom=") -> jsonResponse(
-                        req,
-                        200,
-                        """{"success":true,"data":[{"reservationID":"R-200","guestName":"Sam Taylor","status":"confirmed","startDate":"2026-11-18","endDate":"2026-11-20"}]}"""
-                    )
-                    url.contains("getReservations") -> jsonResponse(
-                        req,
-                        200,
-                        """{"success":true,"data":[]}"""
-                    )
-                    else -> jsonResponse(req, 404, """{"success":false,"message":"Unhandled $url"}""")
-                }
-            })
-            .build()
-
-        val apiClient = CloudbedsApiClient(
-            httpClient = client,
-            apiKeyProvider = { "cbat_valid_test_token" }
-        )
-
-        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-18", propertyId = null)
-        assertTrue("Expected success via hotels.cloudbeds.com fallback, got ${result.exceptionOrNull()}", result.isSuccess)
-        val summary = result.getOrThrow()
-        assertEquals(2, summary.totalRooms)
-        assertEquals(1, summary.arrivalsCount)
-        assertEquals("R-200", summary.upcomingCheckIns.first().reservationId)
-    }
-
-    @Test
-    fun `getDailyDashboardSummary stops early on 401 without hammering all fallback hosts`() = runBlocking {
-        var callCount = 0
-        val client = OkHttpClient.Builder()
-            .addInterceptor(Interceptor { chain ->
+                assertNull(req.header("X-API-KEY"))
+                assertNull(req.header("x-api-key"))
                 callCount++
-                jsonResponse(chain.request(), 401, """{"success":false,"message":"Invalid API token"}""")
+                jsonResponse(req, 401, """{"success":false,"message":"Invalid Firebase ID token"}""")
             })
             .build()
 
         val apiClient = CloudbedsApiClient(
             httpClient = client,
-            baseUrl = "https://api.cloudbeds.com/api/v1.3",
-            apiKeyProvider = { "cbat_bad_token_value" }
+            baseUrl = "https://proxy.beddesk.example/api/v1.3",
+            authProvider = authProvider
         )
 
         val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-19", propertyId = "99")
         assertTrue(result.isFailure)
         val msg = result.exceptionOrNull()?.message.orEmpty()
-        assertTrue("Expected HTTP 401 message, got $msg", msg.contains("401") && msg.contains("Invalid API token"))
-        // Should try Bearer then x-api-key once on getDashboard and immediately abort further endpoints
+        assertTrue("Expected HTTP 401 message, got $msg", msg.contains("401") && msg.contains("Invalid Firebase ID token"))
+        assertEquals(1, authProvider.refreshCalls)
         assertEquals(2, callCount)
     }
 
     @Test
-    fun `getDailyDashboardSummary handles HTTP 429 Retry-After and non-JSON HTML responses cleanly`() = runBlocking {
+    fun `HTTP 403 property authorization failure surfaces clear terminal error without retrying`() = runBlocking {
+        var callCount = 0
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                callCount++
+                jsonResponse(
+                    chain.request(),
+                    403,
+                    """{"success":false,"error":"property_access_denied","message":"Staff account is not authorized to access propertyID 999."}"""
+                )
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://proxy.beddesk.example/api/v1.3",
+            authProvider = FakeProxyAuthProvider()
+        )
+
+        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-20", propertyId = "999")
+        assertTrue(result.isFailure)
+        val msg = result.exceptionOrNull()?.message.orEmpty()
+        assertTrue("Expected 403 property access denial message, got: $msg", msg.contains("403") && msg.contains("authorized"))
+        assertEquals(1, callCount)
+    }
+
+    @Test
+    fun `unreachable proxy returns ProxyAuthException with PROXY_UNREACHABLE`() = runBlocking {
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { throw IOException("Connection refused") })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://proxy.beddesk.example/api/v1.3",
+            authProvider = FakeProxyAuthProvider()
+        )
+
+        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-20", propertyId = "99")
+        assertTrue(result.isFailure)
+        val err = result.exceptionOrNull()
+        assertTrue("Expected ProxyAuthException, got $err", err is ProxyAuthException)
+        assertEquals(ProxyAuthException.Reason.PROXY_UNREACHABLE, (err as ProxyAuthException).reason)
+    }
+
+    @Test
+    fun `signed out staff user fails cleanly without issuing network requests`() = runBlocking {
+        var networkCalls = 0
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                networkCalls++
+                jsonResponse(chain.request(), 200, """{"success":true,"data":{}}""")
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://proxy.beddesk.example/api/v1.3",
+            authProvider = FakeProxyAuthProvider(signedIn = false, email = null)
+        )
+
+        assertEquals(false, apiClient.isApiKeyConfigured())
+        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-20", propertyId = "99")
+        assertTrue(result.isFailure)
+        val err = result.exceptionOrNull()
+        assertTrue(err is ProxyAuthException)
+        assertEquals(ProxyAuthException.Reason.NOT_SIGNED_IN, (err as ProxyAuthException).reason)
+        assertEquals(0, networkCalls)
+    }
+
+    @Test
+    fun `getDailyDashboardSummary handles HTTP 429 Retry-After cleanly`() = runBlocking {
         var dashboardHits = 0
         val client = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
                 val req = chain.request()
+                assertProxyHeadersAndNoApiKey(req, "firebase_id_token_initial", "app_check_token_initial")
                 val url = req.url.toString()
                 when {
-                    url.startsWith("https://api.cloudbeds.com") && url.contains("getDashboard") -> {
+                    url.contains("getDashboard") -> {
                         dashboardHits++
                         if (dashboardHits == 1) {
                             Response.Builder()
@@ -275,7 +297,6 @@ class CloudbedsApiClientTest {
                             )
                         }
                     }
-                    url.startsWith("https://hotels.cloudbeds.com") -> htmlResponse(req, 200, "<html><body>Login</body></html>")
                     else -> jsonResponse(req, 200, """{"success":true,"data":[]}""")
                 }
             })
@@ -283,84 +304,13 @@ class CloudbedsApiClientTest {
 
         val apiClient = CloudbedsApiClient(
             httpClient = client,
-            apiKeyProvider = { "\"Bearer cbat_wrapped_token\"" }
+            baseUrl = "https://proxy.beddesk.example/api/v1.3",
+            authProvider = FakeProxyAuthProvider()
         )
 
-        assertEquals("cbat_wrapped_token", CloudbedsApiClient.sanitizeApiKey("\"Bearer cbat_wrapped_token\""))
         val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-19", propertyId = "55")
         assertTrue("Expected 429 retry recovery success, got ${result.exceptionOrNull()}", result.isSuccess)
         assertEquals(50.0f, result.getOrThrow().occupancyPercent, 0.01f)
-    }
-
-    @Test
-    fun `HTTP 200 access_token property rejection retries x-api-key once and stops cleanly with guidance`() = runBlocking {
-        var callCount = 0
-        val seenHeaders = mutableListOf<String>()
-        val client = OkHttpClient.Builder()
-            .addInterceptor(Interceptor { chain ->
-                val req = chain.request()
-                callCount++
-                seenHeaders += if (req.header("Authorization") != null) "Bearer" else "x-api-key"
-                jsonResponse(
-                    req,
-                    200,
-                    """{"success":false,"message":"User associated with access_token does not have access to provided (or any) properties"}"""
-                )
-            })
-            .build()
-
-        val apiClient = CloudbedsApiClient(
-            httpClient = client,
-            apiKeyProvider = { "cbat_no_property_access" }
-        )
-
-        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-20", propertyId = null)
-        assertTrue(result.isFailure)
-        val msg = result.exceptionOrNull()?.message.orEmpty()
-        assertTrue("Expected property access message, got: $msg", msg.contains("does not have access to provided (or any) properties"))
-        assertTrue("Expected actionable guidance, got: $msg", msg.contains("API Credentials"))
-        // Should try Bearer then x-api-key once on getHotels and immediately abort
-        assertEquals(listOf("Bearer", "x-api-key"), seenHeaders)
-        assertEquals(2, callCount)
-    }
-
-    @Test
-    fun `HTTP 200 access_token rejection on Bearer succeeds when x-api-key works`() = runBlocking {
-        val client = OkHttpClient.Builder()
-            .addInterceptor(Interceptor { chain ->
-                val req = chain.request()
-                if (req.header("x-api-key") != "cbat_key_header_only") {
-                    return@Interceptor jsonResponse(
-                        req,
-                        200,
-                        """{"success":false,"message":"User associated with access_token does not have access to provided (or any) properties"}"""
-                    )
-                }
-                val url = req.url.toString()
-                when {
-                    url.contains("getHotels") -> jsonResponse(
-                        req,
-                        200,
-                        """{"success":true,"data":[{"propertyID":"500","propertyName":"Summit Inn","propertyCurrency":"USD","propertyTimezone":"UTC"}]}"""
-                    )
-                    url.contains("getDashboard") -> jsonResponse(
-                        req,
-                        200,
-                        """{"success":true,"data":{"occupiedRooms":12,"totalRooms":20,"availableRooms":8,"percentageOccupied":60.0,"arrivalsToday":4,"departuresToday":2,"inHouseCount":12}}"""
-                    )
-                    else -> jsonResponse(req, 200, """{"success":true,"data":[]}""")
-                }
-            })
-            .build()
-
-        val apiClient = CloudbedsApiClient(
-            httpClient = client,
-            apiKeyProvider = { "cbat_key_header_only" }
-        )
-
-        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-20", propertyId = null)
-        assertTrue("Expected x-api-key fallback success, got ${result.exceptionOrNull()}", result.isSuccess)
-        assertEquals(60.0f, result.getOrThrow().occupancyPercent, 0.01f)
     }
 
     @Test
@@ -370,6 +320,7 @@ class CloudbedsApiClientTest {
         val client = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
                 val req = chain.request()
+                assertProxyHeadersAndNoApiKey(req, "firebase_id_token_initial", "app_check_token_initial")
                 capturedStart = req.url.queryParameter("startDate")
                 capturedEnd = req.url.queryParameter("endDate")
                 if (capturedStart.isNullOrBlank() || capturedEnd.isNullOrBlank()) {
@@ -405,7 +356,8 @@ class CloudbedsApiClientTest {
 
         val apiClient = CloudbedsApiClient(
             httpClient = client,
-            apiKeyProvider = { "cbat_valid_rates_token" }
+            baseUrl = "https://proxy.beddesk.example/api/v1.3",
+            authProvider = FakeProxyAuthProvider()
         )
 
         val result = apiClient.getRatePlans(propertyId = "500", startDate = null, endDate = null)
@@ -429,6 +381,7 @@ class CloudbedsApiClientTest {
         val client = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
                 val req = chain.request()
+                assertProxyHeadersAndNoApiKey(req, "firebase_id_token_initial", "app_check_token_initial")
                 capturedStart = req.url.queryParameter("startDate")
                 capturedEnd = req.url.queryParameter("endDate")
                 jsonResponse(req, 200, """{"success":true,"data":[]}""")
@@ -437,7 +390,8 @@ class CloudbedsApiClientTest {
 
         val apiClient = CloudbedsApiClient(
             httpClient = client,
-            apiKeyProvider = { "cbat_valid_rates_token" }
+            baseUrl = "https://proxy.beddesk.example/api/v1.3",
+            authProvider = FakeProxyAuthProvider()
         )
 
         val result = apiClient.getRatePlans(propertyId = "500", startDate = "2026-11-22", endDate = "2026-11-22")
@@ -504,14 +458,5 @@ class CloudbedsApiClientTest {
             .code(code)
             .message(if (code in 200..299) "OK" else "Error")
             .body(body.toResponseBody("application/json".toMediaType()))
-            .build()
-
-    private fun htmlResponse(request: Request, code: Int, body: String): Response =
-        Response.Builder()
-            .request(request)
-            .protocol(Protocol.HTTP_1_1)
-            .code(code)
-            .message("OK")
-            .body(body.toResponseBody("text/html".toMediaType()))
             .build()
 }

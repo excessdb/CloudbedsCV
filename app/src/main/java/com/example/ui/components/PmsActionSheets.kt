@@ -692,7 +692,7 @@ fun ConnectionStatusSheet(
                 }
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
-                        text = if (status.apiKeyConfigured) "Cloudbeds API Key Active" else "Cloudbeds API Key Needed",
+                        text = if (status.apiKeyConfigured) "Authenticated PMS Proxy Active" else "Staff Sign-In & Proxy Required",
                         style = MaterialTheme.typography.titleSmall,
                         color = if (status.apiKeyConfigured) {
                             MaterialTheme.colorScheme.tertiary
@@ -703,9 +703,9 @@ fun ConnectionStatusSheet(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = if (status.apiKeyConfigured) {
-                            "Key loaded via BuildConfig (${status.maskedApiKey})"
+                            "${status.maskedApiKey} · ${status.proxyBaseUrl.ifBlank { "Authenticated backend proxy" }}"
                         } else {
-                            "Set CLOUDBEDS_API_KEY in the AI Studio Secrets panel and rebuild to authenticate live Cloudbeds requests."
+                            "Configure PMS_PROXY_BASE_URL and sign in with an authorized staff account to authenticate live Cloudbeds requests."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = fgColor
@@ -775,9 +775,9 @@ fun ConnectionStatusSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Cloudbeds MCP Server", style = MaterialTheme.typography.titleSmall)
+                    Text("Cloudbeds MCP Proxy", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        text = "https://developers.cloudbeds.com/mcp",
+                        text = status.mcpEndpointUrl.ifBlank { "Authenticated backend proxy /mcp" },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

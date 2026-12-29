@@ -147,7 +147,7 @@ fun OperationsSummaryDashboard(
                                     .clickable(onClick = onOpenConnectionSheet)
                             ) {
                                 Text(
-                                    text = "Add CLOUDBEDS_API_KEY in the AI Studio Secrets panel and rebuild to display live occupancy rates and today's upcoming check-ins.",
+                                    text = "Configure PMS_PROXY_BASE_URL and sign in with an authorized staff account to display live occupancy rates and today's upcoming check-ins.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(12.dp)
