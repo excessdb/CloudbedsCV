@@ -40,6 +40,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -62,6 +67,8 @@ import com.example.ui.theme.SageEmeraldContainer
 import com.example.ui.theme.TerracottaContainer
 import com.example.ui.theme.TerracottaRed
 import java.util.Locale
+
+private const val INITIAL_ATTACHMENT_VISIBLE_COUNT = 5
 
 @Composable
 fun ReservationsListAttachmentCard(
@@ -136,8 +143,16 @@ fun ReservationsListAttachmentCard(
                     }
                 }
             } else {
+                var expanded by rememberSaveable { mutableStateOf(false) }
+                val hasMore = reservations.size > INITIAL_ATTACHMENT_VISIBLE_COUNT
+                val visibleReservations = if (expanded || !hasMore) {
+                    reservations
+                } else {
+                    reservations.take(INITIAL_ATTACHMENT_VISIBLE_COUNT)
+                }
+
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    reservations.forEach { reservation ->
+                    visibleReservations.forEach { reservation ->
                         ReservationCard(
                             reservation = reservation,
                             onCheckIn = { onCheckIn(reservation) },
@@ -145,6 +160,23 @@ fun ReservationsListAttachmentCard(
                             onEdit = { onEdit(reservation) },
                             onPay = { onPay(reservation) }
                         )
+                    }
+                    if (hasMore) {
+                        val remaining = reservations.size - INITIAL_ATTACHMENT_VISIBLE_COUNT
+                        OutlinedButton(
+                            onClick = { expanded = !expanded },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("reservations_toggle_expand_button")
+                        ) {
+                            Text(
+                                if (expanded) {
+                                    "Show fewer reservations"
+                                } else {
+                                    "Show all ${reservations.size} reservations ($remaining more)"
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -404,14 +436,20 @@ fun GuidedBookingAttachmentCard(
     onOpenDetailsEditor: () -> Unit,
     onConfirmCreate: () -> Unit
 ) {
-    val nights = draft.quotedNights.takeIf { it > 0 }
-        ?: PmsDateUtils.calculateNights(draft.checkInDate, draft.checkOutDate)
-    val guestFullName = listOf(draft.guestFirstName, draft.guestLastName)
-        .filter { it.isNotBlank() }
-        .joinToString(" ")
-    val guestContact = listOf(draft.guestEmail, draft.guestPhone)
-        .filter { it.isNotBlank() }
-        .joinToString(" • ")
+    val nights = remember(draft.quotedNights, draft.checkInDate, draft.checkOutDate) {
+        draft.quotedNights.takeIf { it > 0 }
+            ?: PmsDateUtils.calculateNights(draft.checkInDate, draft.checkOutDate)
+    }
+    val guestFullName = remember(draft.guestFirstName, draft.guestLastName) {
+        listOf(draft.guestFirstName, draft.guestLastName)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+    }
+    val guestContact = remember(draft.guestEmail, draft.guestPhone) {
+        listOf(draft.guestEmail, draft.guestPhone)
+            .filter { it.isNotBlank() }
+            .joinToString(" • ")
+    }
 
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -756,8 +794,16 @@ fun RatePlansListAttachmentCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
+                var expanded by rememberSaveable { mutableStateOf(false) }
+                val hasMore = ratePlans.size > INITIAL_ATTACHMENT_VISIBLE_COUNT
+                val visibleRatePlans = if (expanded || !hasMore) {
+                    ratePlans
+                } else {
+                    ratePlans.take(INITIAL_ATTACHMENT_VISIBLE_COUNT)
+                }
+
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ratePlans.forEach { plan ->
+                    visibleRatePlans.forEach { plan ->
                         val isSelected = selectedRateId == plan.rateId
                         Surface(
                             shape = MaterialTheme.shapes.small,
@@ -819,21 +865,23 @@ fun RatePlansListAttachmentCard(
                                     )
                                 }
 
-                                val details = buildList {
-                                    if (plan.roomTypeName.isNotBlank()) add("Room: ${plan.roomTypeName}")
-                                    plan.baseRate?.let { add("Base: ${formatMoney(it, plan.currency)}") }
-                                    if (plan.isDerived) {
-                                        add("Derived${if (plan.derivedRule.isNotBlank()) " (${plan.derivedRule})" else ""}")
-                                    }
-                                    if (plan.mealPlan.isNotBlank()) add("Meal: ${plan.mealPlan}")
-                                    if (plan.cancellationPolicy.isNotBlank()) add("Cancel: ${plan.cancellationPolicy}")
-                                    plan.minLos?.let { add("Min LOS: ${it}n") }
-                                    plan.maxLos?.let { add("Max LOS: ${it}n") }
+                                val detailsText = remember(plan) {
+                                    buildList {
+                                        if (plan.roomTypeName.isNotBlank()) add("Room: ${plan.roomTypeName}")
+                                        plan.baseRate?.let { add("Base: ${formatMoney(it, plan.currency)}") }
+                                        if (plan.isDerived) {
+                                            add("Derived${if (plan.derivedRule.isNotBlank()) " (${plan.derivedRule})" else ""}")
+                                        }
+                                        if (plan.mealPlan.isNotBlank()) add("Meal: ${plan.mealPlan}")
+                                        if (plan.cancellationPolicy.isNotBlank()) add("Cancel: ${plan.cancellationPolicy}")
+                                        plan.minLos?.let { add("Min LOS: ${it}n") }
+                                        plan.maxLos?.let { add("Max LOS: ${it}n") }
+                                    }.joinToString(" • ")
                                 }
-                                if (details.isNotEmpty()) {
+                                if (detailsText.isNotEmpty()) {
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Text(
-                                        text = details.joinToString(" • "),
+                                        text = detailsText,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
@@ -861,6 +909,23 @@ fun RatePlansListAttachmentCard(
                                     }
                                 }
                             }
+                        }
+                    }
+                    if (hasMore) {
+                        val remaining = ratePlans.size - INITIAL_ATTACHMENT_VISIBLE_COUNT
+                        OutlinedButton(
+                            onClick = { expanded = !expanded },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("rate_plans_toggle_expand_button")
+                        ) {
+                            Text(
+                                if (expanded) {
+                                    "Show fewer rate plans"
+                                } else {
+                                    "Show all ${ratePlans.size} rate plans ($remaining more)"
+                                }
+                            )
                         }
                     }
                 }

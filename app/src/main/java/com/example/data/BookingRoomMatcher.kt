@@ -25,6 +25,25 @@ data class RoomQuoteMatch(
 
 object PmsDateUtils {
     private const val ISO_PATTERN = "yyyy-MM-dd"
+    private val utcTimeZone: TimeZone = TimeZone.getTimeZone("UTC")
+
+    private val utcIsoFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
+                isLenient = false
+                timeZone = utcTimeZone
+            }
+    }
+
+    private val localIsoFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat(ISO_PATTERN, Locale.US)
+    }
+
+    private val weekdayFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat("EEEE", Locale.US)
+    }
 
     fun todayIso(timezoneId: String? = null, now: Date = Date()): String {
         val fmt = isoFormatter(timezoneId)
@@ -33,19 +52,16 @@ object PmsDateUtils {
 
     fun todayWithWeekday(timezoneId: String? = null, now: Date = Date()): String {
         val dateStr = todayIso(timezoneId, now)
-        val dayFmt = SimpleDateFormat("EEEE", Locale.US).apply {
-            resolveTimeZone(timezoneId)?.let { timeZone = it }
+        val dayFmt = requireNotNull(weekdayFormatter.get()).apply {
+            timeZone = resolveTimeZone(timezoneId) ?: TimeZone.getDefault()
         }
         return "$dateStr (${dayFmt.format(now)})"
     }
 
     fun addDaysIso(isoDate: String, days: Int): String {
-        val fmt = SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
-            isLenient = false
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
+        val fmt = requireNotNull(utcIsoFormatter.get())
         val parsed = runCatching { fmt.parse(isoDate.trim()) }.getOrNull() ?: Date()
-        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+        val cal = Calendar.getInstance(utcTimeZone).apply {
             time = parsed
             add(Calendar.DAY_OF_MONTH, days)
         }
@@ -54,10 +70,7 @@ object PmsDateUtils {
 
     fun calculateNights(startDate: String, endDate: String): Int {
         if (startDate.isBlank() || endDate.isBlank()) return 0
-        val fmt = SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
-            isLenient = false
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
+        val fmt = requireNotNull(utcIsoFormatter.get())
         val start = runCatching { fmt.parse(startDate.trim()) }.getOrNull() ?: return 0
         val end = runCatching { fmt.parse(endDate.trim()) }.getOrNull() ?: return 0
         val diffMillis = end.time - start.time
@@ -75,8 +88,8 @@ object PmsDateUtils {
     }
 
     private fun isoFormatter(timezoneId: String?): SimpleDateFormat =
-        SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
-            resolveTimeZone(timezoneId)?.let { timeZone = it }
+        requireNotNull(localIsoFormatter.get()).apply {
+            timeZone = resolveTimeZone(timezoneId) ?: TimeZone.getDefault()
         }
 
     private fun resolveTimeZone(timezoneId: String?): TimeZone? {

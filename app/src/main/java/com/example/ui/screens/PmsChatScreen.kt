@@ -56,6 +56,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -77,6 +78,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.data.model.AdminSettingsStore
+import com.example.data.model.RatePlan
+import com.example.data.model.ReservationSummary
+import com.example.data.model.RoomTypeInfo
 import com.example.ui.components.AdminSettingsSheet
 import com.example.ui.components.ConnectionStatusSheet
 import com.example.ui.components.DashboardContent
@@ -94,6 +98,7 @@ import com.example.ui.components.SimpleInfoAttachmentCard
 import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
+import com.example.ui.state.LocalRecompositionTracker
 import com.example.ui.state.MessageSender
 import com.example.ui.theme.AmberStatus
 import com.example.ui.theme.AmberStatusContainer
@@ -124,8 +129,38 @@ fun PmsChatScreen(
 private fun PmsChatScreenContent(
     viewModel: PmsChatViewModel
 ) {
+    LocalRecompositionTracker.current?.let { track ->
+        SideEffect { track("PmsChatScreenContent") }
+    }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
+
+    val backgroundColor = MaterialTheme.colorScheme.background
+    val surfaceContainerLowColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val backgroundBrush = remember(backgroundColor, surfaceContainerLowColor) {
+        Brush.verticalGradient(
+            colors = listOf(
+                backgroundColor,
+                surfaceContainerLowColor.copy(alpha = 0.5f),
+                backgroundColor
+            )
+        )
+    }
+
+    val onCheckIn = remember(viewModel) { { res: ReservationSummary -> viewModel.checkInReservation(res.reservationId) } }
+    val onCheckOut = remember(viewModel) { { res: ReservationSummary -> viewModel.checkOutReservation(res.reservationId) } }
+    val onEditReservation = remember(viewModel) {
+        { res: ReservationSummary -> viewModel.openSheet(ActiveSheet.EditReservation(res)) }
+    }
+    val onPayReservation = remember(viewModel) {
+        { res: ReservationSummary -> viewModel.openSheet(ActiveSheet.ProcessPayment(res)) }
+    }
+    val onRefineSearch = remember(viewModel) { { viewModel.openSheet(ActiveSheet.SearchReservations) } }
+    val onSelectRoomType = remember(viewModel) { { room: RoomTypeInfo -> viewModel.selectBookingRoomType(room) } }
+    val onSelectBookingRatePlan = remember(viewModel) { { plan: RatePlan -> viewModel.selectBookingRatePlan(plan) } }
+    val onOpenBookingEditor = remember(viewModel) { { viewModel.openSheet(ActiveSheet.GuidedBookingEditor) } }
+    val onConfirmCreateBooking = remember(viewModel) { { viewModel.submitBookingDraft() } }
+    val onSelectRatePlan = remember(viewModel) { { plan: RatePlan -> viewModel.selectRatePlan(plan) } }
 
     LaunchedEffect(uiState.messages.size) {
         if (uiState.messages.size > 1) {
@@ -141,15 +176,7 @@ private fun PmsChatScreenContent(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.background,
-                            MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.5f),
-                            MaterialTheme.colorScheme.background
-                        )
-                    )
-                ),
+                .background(backgroundBrush),
             contentAlignment = Alignment.TopCenter
         ) {
             Column(
@@ -234,23 +261,21 @@ private fun PmsChatScreenContent(
                     items(uiState.messages, key = { it.id }) { message ->
                         ChatMessageRow(
                             message = message,
-                            isProcessing = uiState.isProcessing,
-                            onCheckIn = { res -> viewModel.checkInReservation(res.reservationId) },
-                            onCheckOut = { res -> viewModel.checkOutReservation(res.reservationId) },
-                            onEditReservation = { res ->
-                                viewModel.openSheet(ActiveSheet.EditReservation(res))
+                            isProcessing = if (message.attachment is ChatAttachment.GuidedBookingCard) {
+                                uiState.isProcessing
+                            } else {
+                                false
                             },
-                            onPayReservation = { res ->
-                                viewModel.openSheet(ActiveSheet.ProcessPayment(res))
-                            },
-                            onRefineSearch = { viewModel.openSheet(ActiveSheet.SearchReservations) },
-                            onSelectRoomType = { room -> viewModel.selectBookingRoomType(room) },
-                            onSelectBookingRatePlan = { plan -> viewModel.selectBookingRatePlan(plan) },
-                            onOpenBookingEditor = {
-                                viewModel.openSheet(ActiveSheet.GuidedBookingEditor)
-                            },
-                            onConfirmCreateBooking = { viewModel.submitBookingDraft() },
-                            onSelectRatePlan = { plan -> viewModel.selectRatePlan(plan) }
+                            onCheckIn = onCheckIn,
+                            onCheckOut = onCheckOut,
+                            onEditReservation = onEditReservation,
+                            onPayReservation = onPayReservation,
+                            onRefineSearch = onRefineSearch,
+                            onSelectRoomType = onSelectRoomType,
+                            onSelectBookingRatePlan = onSelectBookingRatePlan,
+                            onOpenBookingEditor = onOpenBookingEditor,
+                            onConfirmCreateBooking = onConfirmCreateBooking,
+                            onSelectRatePlan = onSelectRatePlan
                         )
                     }
 
@@ -287,142 +312,10 @@ private fun PmsChatScreenContent(
                 }
 
                 // Bottom Composer & Quick Actions
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 3.dp,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .imePadding()
-                ) {
-                    Column(modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AssistChip(
-                                onClick = { viewModel.refreshDashboard(postToChat = true) },
-                                label = { Text("Dashboard") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Dashboard,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("quick_dashboard_chip")
-                            )
-                            AssistChip(
-                                onClick = { viewModel.openSheet(ActiveSheet.SearchReservations) },
-                                label = { Text("Search") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Search,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("quick_search_chip")
-                            )
-                            AssistChip(
-                                onClick = { viewModel.startGuidedBooking() },
-                                label = { Text("New Booking") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.AddCircleOutline,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("quick_new_booking_chip")
-                            )
-                            AssistChip(
-                                onClick = { viewModel.loadRatePlans() },
-                                label = { Text("Rate Plans") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.PriceChange,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("quick_rate_plans_chip")
-                            )
-                            AssistChip(
-                                onClick = {
-                                    viewModel.openSheet(
-                                        ActiveSheet.ProcessPayment(
-                                            uiState.recentReservations.firstOrNull()
-                                        )
-                                    )
-                                },
-                                label = { Text("Payment") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Payments,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("quick_payment_chip")
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = uiState.inputText,
-                                onValueChange = { viewModel.updateInputText(it) },
-                                placeholder = {
-                                    Text(
-                                        text = stringResource(R.string.hint_chat_input),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                maxLines = 4,
-                                shape = RoundedCornerShape(24.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                    unfocusedBorderColor = MaterialTheme.colorScheme.outline
-                                ),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                keyboardActions = KeyboardActions(
-                                    onSend = { viewModel.sendUserMessage() }
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("chat_input_field")
-                            )
-                            FilledIconButton(
-                                onClick = { viewModel.sendUserMessage() },
-                                enabled = uiState.inputText.isNotBlank() && !uiState.isProcessing,
-                                colors = IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary
-                                ),
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("send_message_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = stringResource(R.string.cd_send_message)
-                                )
-                            }
-                        }
-                    }
-                }
+                ChatComposerBar(
+                    viewModel = viewModel,
+                    isProcessing = uiState.isProcessing
+                )
             }
         }
     }
@@ -508,6 +401,151 @@ private fun PmsChatScreenContent(
         }
 
         null -> Unit
+    }
+}
+
+@Composable
+private fun ChatComposerBar(
+    viewModel: PmsChatViewModel,
+    isProcessing: Boolean
+) {
+    val inputText by viewModel.inputText.collectAsStateWithLifecycle()
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 3.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .imePadding()
+    ) {
+        Column(modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AssistChip(
+                    onClick = { viewModel.refreshDashboard(postToChat = true) },
+                    label = { Text("Dashboard") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Dashboard,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    modifier = Modifier.testTag("quick_dashboard_chip")
+                )
+                AssistChip(
+                    onClick = { viewModel.openSheet(ActiveSheet.SearchReservations) },
+                    label = { Text("Search") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    modifier = Modifier.testTag("quick_search_chip")
+                )
+                AssistChip(
+                    onClick = { viewModel.startGuidedBooking() },
+                    label = { Text("New Booking") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.AddCircleOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    modifier = Modifier.testTag("quick_new_booking_chip")
+                )
+                AssistChip(
+                    onClick = { viewModel.loadRatePlans() },
+                    label = { Text("Rate Plans") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.PriceChange,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    modifier = Modifier.testTag("quick_rate_plans_chip")
+                )
+                AssistChip(
+                    onClick = {
+                        viewModel.openSheet(
+                            ActiveSheet.ProcessPayment(
+                                viewModel.uiState.value.recentReservations.firstOrNull()
+                            )
+                        )
+                    },
+                    label = { Text("Payment") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Payments,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    modifier = Modifier.testTag("quick_payment_chip")
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = { viewModel.updateInputText(it) },
+                    placeholder = {
+                        Text(
+                            text = stringResource(R.string.hint_chat_input),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    maxLines = 4,
+                    shape = RoundedCornerShape(24.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outline
+                    ),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = { viewModel.sendUserMessage() }
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("chat_input_field")
+                )
+                FilledIconButton(
+                    onClick = { viewModel.sendUserMessage() },
+                    enabled = inputText.isNotBlank() && !isProcessing,
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primary
+                    ),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("send_message_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = stringResource(R.string.cd_send_message)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -789,6 +827,9 @@ private fun ChatMessageRow(
     onConfirmCreateBooking: () -> Unit,
     onSelectRatePlan: (com.example.data.model.RatePlan) -> Unit
 ) {
+    LocalRecompositionTracker.current?.let { track ->
+        SideEffect { track("ChatMessageRow") }
+    }
     val isUser = message.sender == MessageSender.USER
     Column(
         modifier = Modifier.fillMaxWidth(),

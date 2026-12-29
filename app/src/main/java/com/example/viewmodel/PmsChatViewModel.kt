@@ -32,9 +32,15 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 
 private const val TAG = "PmsChatViewModel"
+
+private val timeLabelFormatter = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat =
+        SimpleDateFormat("HH:mm", Locale.US)
+}
 
 class PmsChatViewModel(
     private val repository: CloudbedsRepository = CloudbedsRepository(),
@@ -54,6 +60,9 @@ class PmsChatViewModel(
     )
     val uiState: StateFlow<PmsChatUiState> = _uiState.asStateFlow()
 
+    private val _inputText = MutableStateFlow("")
+    val inputText: StateFlow<String> = _inputText.asStateFlow()
+
     init {
         appendAssistantMessage(
             text = "Welcome to BedDesk. I'm connected to Cloudbeds PMS and the Cloudbeds MCP hub. Ask me to search reservations, start a guided booking, review rate plans, check guests in/out, or post a payment.",
@@ -66,7 +75,7 @@ class PmsChatViewModel(
     }
 
     fun updateInputText(text: String) {
-        _uiState.update { it.copy(inputText = text) }
+        _inputText.value = text
     }
 
     fun openSheet(sheet: ActiveSheet) {
@@ -227,14 +236,14 @@ class PmsChatViewModel(
     }
 
     fun sendUserMessage(overrideText: String? = null) {
-        val text = (overrideText ?: _uiState.value.inputText).trim()
+        val text = (overrideText ?: _inputText.value).trim()
         if (text.isBlank() || _uiState.value.isProcessing) return
 
+        if (overrideText == null) {
+            _inputText.value = ""
+        }
         _uiState.update { state ->
-            state.copy(
-                inputText = if (overrideText == null) "" else state.inputText,
-                isProcessing = true
-            )
+            state.copy(isProcessing = true)
         }
 
         appendUserMessage(text)
@@ -1411,6 +1420,9 @@ class PmsChatViewModel(
     private fun nextPropertyDate(isoDate: String): String =
         PmsDateUtils.addDaysIso(isoDate, 1)
 
-    private fun nowLabel(): String =
-        SimpleDateFormat("HH:mm", Locale.US).format(Date())
+    private fun nowLabel(): String {
+        val fmt = requireNotNull(timeLabelFormatter.get())
+        fmt.timeZone = TimeZone.getDefault()
+        return fmt.format(Date())
+    }
 }
