@@ -216,21 +216,36 @@ class CloudbedsApiClient(
                 )
             }
 
-            // 4. Fetch currently checked-in / in-house count if arrivals didn't fail terminally
+            val occupiedCountFromDash = dashboardJson.optIntCompat(
+                "roomsOccupied",
+                "occupiedRooms",
+                "occupied",
+                "inHouseCount",
+                "inHouse"
+            )
+            val inHouseCountFromDash = dashboardJson.optIntCompat(
+                "inHouse",
+                "inHouseCount",
+                "inHouseGuests",
+                "stayoversToday"
+            )
+            val needsInHouseFallback = occupiedCountFromDash == null || inHouseCountFromDash == null
+
+            // 4. Fetch currently checked-in / in-house count only when dashboard omits occupancy/in-house counts and earlier calls didn't fail terminally
             val arrivalsErr = todayArrivalsResult.exceptionOrNull()
             val arrivalsHardFailure = arrivalsErr is CloudbedsHttpException &&
                 (arrivalsErr.isTerminal || arrivalsErr.httpCode == 401 || arrivalsErr.httpCode == 429)
-            val inHouseResult = if (dashHardFailure || arrivalsHardFailure) {
-                Result.failure(arrivalsErr ?: dashErr!!)
-            } else {
-                getReservations(
+            val inHouseResult = when {
+                dashHardFailure || arrivalsHardFailure -> Result.failure(arrivalsErr ?: dashErr!!)
+                !needsInHouseFallback -> Result.success(emptyList())
+                else -> getReservations(
                     filter = ReservationSearchFilter(status = "checked_in"),
                     propertyId = effectivePropertyId
                 )
             }
 
             // Surface root failure only if getDashboard failed AND fallback reservation endpoints also failed
-            if (dashboardResult.isFailure && todayArrivalsResult.isFailure && inHouseResult.isFailure) {
+            if (dashboardResult.isFailure && todayArrivalsResult.isFailure && (!needsInHouseFallback || inHouseResult.isFailure)) {
                 val primaryMsg = dashboardResult.exceptionOrNull()?.message.orEmpty()
                 val arrivalsMsg = todayArrivalsResult.exceptionOrNull()?.message.orEmpty()
                 val propMsg = propAttempt?.exceptionOrNull()?.message.orEmpty()
@@ -248,13 +263,7 @@ class CloudbedsApiClient(
             val todayArrivals = todayArrivalsResult.getOrDefault(emptyList())
             val inHouseReservations = inHouseResult.getOrDefault(emptyList())
 
-            val occupiedFromDash = dashboardJson.optIntCompat(
-                "roomsOccupied",
-                "occupiedRooms",
-                "occupied",
-                "inHouseCount",
-                "inHouse"
-            ) ?: inHouseReservations.size
+            val occupiedFromDash = occupiedCountFromDash ?: inHouseReservations.size
 
             val totalRooms = dashboardJson.optIntCompat("totalRooms", "roomsTotal")
                 ?.takeIf { it > 0 }
@@ -321,12 +330,7 @@ class CloudbedsApiClient(
                 it.status != ReservationStatus.CANCELED && it.status != ReservationStatus.NO_SHOW
             }
 
-            val inHouseCount = dashboardJson.optIntCompat(
-                "inHouse",
-                "inHouseCount",
-                "inHouseGuests",
-                "stayoversToday"
-            ) ?: inHouseReservations.size
+            val inHouseCount = inHouseCountFromDash ?: inHouseReservations.size
 
             DailyDashboardSummary(
                 dateLabel = todayDate,
@@ -471,7 +475,8 @@ class CloudbedsApiClient(
 
     suspend fun getReservations(
         filter: ReservationSearchFilter,
-        propertyId: String? = null
+        propertyId: String? = null,
+        includeGuestsDetails: Boolean = false
     ): Result<List<ReservationSummary>> = withContext(Dispatchers.IO) {
         runCatching {
             // If exact reservationID is specified, try getReservation first for complete folio data
@@ -495,18 +500,12 @@ class CloudbedsApiClient(
                 if (filter.checkOutTo.isNotBlank()) put("checkOutTo", filter.checkOutTo.trim())
                 if (filter.status.isNotBlank()) put("status", filter.status.trim())
                 if (filter.reservationId.isNotBlank()) put("reservationID", filter.reservationId.trim())
+                if (includeGuestsDetails) put("includeGuestsDetails", "true")
                 put("pageNumber", "1")
                 put("pageSize", "50")
             }
 
-            val json = runCatching {
-                getJson("getReservations", baseParams + ("includeGuestsDetails" to "true"), allowEmptyResultError = true)
-            }.getOrElse { err ->
-                if (err is CloudbedsHttpException && (err.isTerminal || err.httpCode in setOf(401, 403, 429))) {
-                    throw err
-                }
-                getJson("getReservations", baseParams, allowEmptyResultError = true)
-            }
+            val json = getJson("getReservations", baseParams, allowEmptyResultError = true)
             val dataArray = json.optJSONArray("data") ?: JSONArray()
             val all = buildList {
                 for (i in 0 until dataArray.length()) {
