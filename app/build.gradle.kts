@@ -161,15 +161,29 @@ tasks.register("verifyNoCloudbedsSecrets") {
   group = "verification"
   description = "Verifies that Cloudbeds credentials are never compiled into BuildConfig.java or built APKs."
   dependsOn("generateDebugBuildConfig")
+  val buildConfigDirProvider = layout.buildDirectory.dir("generated/source/buildConfig")
+  val apkDirProvider = layout.buildDirectory.dir("outputs/apk")
+  val canaryProvider = providers.environmentVariable("CLOUDBEDS_SECRET_CANARY")
   doLast {
+    fun containsBytes(haystack: ByteArray, needle: ByteArray): Boolean {
+      if (needle.isEmpty() || haystack.size < needle.size) return false
+      outer@ for (i in 0..(haystack.size - needle.size)) {
+        for (j in needle.indices) {
+          if (haystack[i + j] != needle[j]) continue@outer
+        }
+        return true
+      }
+      return false
+    }
+
     val forbiddenKeys = listOf(
       "CLOUDBEDS_API_KEY",
       "CLOUDBEDS_CLIENT_ID",
       "CLOUDBEDS_CLIENT_SECRET"
     )
-    val canary = System.getenv("CLOUDBEDS_SECRET_CANARY")?.takeIf { it.isNotBlank() }
+    val canary = canaryProvider.orNull?.takeIf { it.isNotBlank() }
 
-    val buildConfigDir = layout.buildDirectory.dir("generated/source/buildConfig").get().asFile
+    val buildConfigDir = buildConfigDirProvider.get().asFile
     val buildConfigFiles = buildConfigDir.walkTopDown().filter { it.isFile && it.name == "BuildConfig.java" }.toList()
     if (buildConfigFiles.isEmpty()) {
       throw GradleException("No generated BuildConfig.java found under $buildConfigDir")
@@ -188,7 +202,7 @@ tasks.register("verifyNoCloudbedsSecrets") {
     }
 
     if (canary != null) {
-      val apkDir = layout.buildDirectory.dir("outputs/apk").get().asFile
+      val apkDir = apkDirProvider.get().asFile
       if (apkDir.exists()) {
         val canaryBytes = canary.toByteArray(Charsets.UTF_8)
         apkDir.walkTopDown().filter { it.isFile && it.extension == "apk" }.forEach { apk ->
@@ -208,15 +222,4 @@ tasks.register("verifyNoCloudbedsSecrets") {
     }
     logger.lifecycle("Verified: no Cloudbeds secrets present in BuildConfig or APK.")
   }
-}
-
-fun containsBytes(haystack: ByteArray, needle: ByteArray): Boolean {
-  if (needle.isEmpty() || haystack.size < needle.size) return false
-  outer@ for (i in 0..(haystack.size - needle.size)) {
-    for (j in needle.indices) {
-      if (haystack[i + j] != needle[j]) continue@outer
-    }
-    return true
-  }
-  return false
 }
