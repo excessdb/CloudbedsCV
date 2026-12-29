@@ -53,7 +53,7 @@ data class KeywordCommandRule(
 data class AdminAutomationSettings(
     val automationsEnabled: Boolean = true,
     val roomSubstitutionPolicy: RoomSubstitutionPolicy = RoomSubstitutionPolicy.QUOTE_HIGHER_PRICED,
-    val autoBookExactMatches: Boolean = true,
+    val autoBookExactMatches: Boolean = false,
     val assistantTone: AssistantTone = AssistantTone.PROFESSIONAL,
     val autoTranslateEnabled: Boolean = false,
     val preferredLanguage: String = "English",
@@ -110,7 +110,7 @@ class AdminSettingsStore(context: Context?) {
             AdminAutomationSettings(
                 automationsEnabled = json.optBoolean("automationsEnabled", true),
                 roomSubstitutionPolicy = RoomSubstitutionPolicy.fromName(json.optString("roomSubstitutionPolicy")),
-                autoBookExactMatches = json.optBoolean("autoBookExactMatches", true),
+                autoBookExactMatches = json.optBoolean("autoBookExactMatches", false),
                 assistantTone = AssistantTone.fromName(json.optString("assistantTone")),
                 autoTranslateEnabled = json.optBoolean("autoTranslateEnabled", false),
                 preferredLanguage = json.optString("preferredLanguage", "English").ifBlank { "English" },
