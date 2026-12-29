@@ -76,10 +76,13 @@ open class CloudbedsRepository(
             return apiClient.getDailyDashboardSummary(todayDate, null)
         }
         val explicitId = manualPropertyId?.takeIf { it.isNotBlank() }
+        if (explicitId != null) {
+            return apiClient.getDailyDashboardSummary(todayDate, explicitId)
+        }
         val propResult = resolvePropertyDetails(forceRefresh = false)
-        val propId = explicitId ?: propResult.getOrNull()?.propertyId?.takeIf { it.isNotBlank() }
+        val propId = propResult.getOrNull()?.propertyId?.takeIf { it.isNotBlank() }
         val dashResult = apiClient.getDailyDashboardSummary(todayDate, propId)
-        if (dashResult.isFailure && propResult.isFailure && explicitId == null) {
+        if (dashResult.isFailure && propResult.isFailure) {
             val dashMsg = dashResult.exceptionOrNull()?.message.orEmpty()
             val propMsg = propResult.exceptionOrNull()?.message.orEmpty()
             val dashRoot = dashMsg.substringAfter(":", dashMsg).trim()
