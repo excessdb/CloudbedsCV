@@ -176,6 +176,183 @@ class ExampleUnitTest {
     }
 
     @Test
+    fun `BookingRoomMatcher matches rate plans by id, name, and generic fallback while ignoring inactive plans`() {
+        val rooms = listOf(
+            com.example.data.model.RoomTypeInfo("RT-1", "Ocean King", maxGuests = 2, roomsAvailable = 2, defaultRate = null),
+            com.example.data.model.RoomTypeInfo("RT-2", "Garden Queen", maxGuests = 2, roomsAvailable = 2, defaultRate = null),
+            com.example.data.model.RoomTypeInfo("RT-3", "City Studio", maxGuests = 2, roomsAvailable = 2, defaultRate = null)
+        )
+        val plans = listOf(
+            com.example.data.model.RatePlan(
+                rateId = "RP-INACTIVE",
+                name = "Inactive Cheap",
+                roomTypeId = "RT-1",
+                baseRate = 50.0,
+                isDerived = false,
+                isActive = false
+            ),
+            com.example.data.model.RatePlan(
+                rateId = "RP-ID-MATCH",
+                name = "Ocean Direct",
+                roomTypeId = "rt-1",
+                baseRate = 210.0,
+                isDerived = false,
+                isActive = true
+            ),
+            com.example.data.model.RatePlan(
+                rateId = "RP-NAME-MATCH",
+                name = "Garden Promo",
+                roomTypeId = "OTHER-ID",
+                roomTypeName = "garden queen",
+                baseRate = 175.0,
+                isDerived = false,
+                isActive = true
+            ),
+            com.example.data.model.RatePlan(
+                rateId = "RP-GENERIC",
+                name = "Property Generic",
+                roomTypeId = "",
+                roomTypeName = "",
+                baseRate = 150.0,
+                isDerived = false,
+                isActive = true
+            )
+        )
+
+        val oceanQuote = com.example.data.BookingRoomMatcher.matchAndQuote(
+            roomTypes = rooms,
+            ratePlans = plans,
+            adults = 2,
+            explicitRoomTypeQuery = "RT-1"
+        )!!
+        assertEquals("RP-ID-MATCH", oceanQuote.ratePlan?.rateId)
+        assertEquals(210.0, oceanQuote.nightlyRate ?: 0.0, 0.01)
+
+        val gardenQuote = com.example.data.BookingRoomMatcher.matchAndQuote(
+            roomTypes = rooms,
+            ratePlans = plans,
+            adults = 2,
+            explicitRoomTypeQuery = "RT-2"
+        )!!
+        assertEquals("RP-NAME-MATCH", gardenQuote.ratePlan?.rateId)
+        assertEquals(175.0, gardenQuote.nightlyRate ?: 0.0, 0.01)
+
+        val studioQuote = com.example.data.BookingRoomMatcher.matchAndQuote(
+            roomTypes = rooms,
+            ratePlans = plans,
+            adults = 2,
+            explicitRoomTypeQuery = "RT-3"
+        )!!
+        assertEquals("RP-GENERIC", studioQuote.ratePlan?.rateId)
+        assertEquals(150.0, studioQuote.nightlyRate ?: 0.0, 0.01)
+    }
+
+    @Test
+    fun `BookingRoomMatcher deduplicates plans matching both roomTypeId and roomTypeName`() {
+        val room = com.example.data.model.RoomTypeInfo(
+            roomTypeId = "RT-KING",
+            roomTypeName = "Deluxe King",
+            maxGuests = 2,
+            roomsAvailable = 3,
+            defaultRate = null
+        )
+        val dualMatchPlan = com.example.data.model.RatePlan(
+            rateId = "RP-DUAL",
+            name = "Best Available Rate",
+            publicName = "BAR",
+            roomTypeId = "RT-KING",
+            roomTypeName = "Deluxe King",
+            baseRate = 220.0,
+            isDerived = false,
+            isActive = true
+        )
+        val memberPlan = com.example.data.model.RatePlan(
+            rateId = "RP-MEMBER",
+            name = "Member Special",
+            publicName = "Member",
+            roomTypeId = "RT-KING",
+            roomTypeName = "Deluxe King",
+            baseRate = 195.0,
+            isDerived = true,
+            isActive = true
+        )
+
+        val defaultQuote = com.example.data.BookingRoomMatcher.matchAndQuote(
+            roomTypes = listOf(room),
+            ratePlans = listOf(dualMatchPlan, memberPlan),
+            adults = 2
+        )!!
+        assertEquals("RP-DUAL", defaultQuote.ratePlan?.rateId)
+
+        val explicitQuote = com.example.data.BookingRoomMatcher.matchAndQuote(
+            roomTypes = listOf(room),
+            ratePlans = listOf(dualMatchPlan, memberPlan),
+            adults = 2,
+            explicitRatePlanQuery = "Member"
+        )!!
+        assertEquals("RP-MEMBER", explicitQuote.ratePlan?.rateId)
+        assertEquals(195.0, explicitQuote.nightlyRate ?: 0.0, 0.01)
+
+        val unmatchedExplicitQuote = com.example.data.BookingRoomMatcher.matchAndQuote(
+            roomTypes = listOf(room),
+            ratePlans = listOf(dualMatchPlan, memberPlan),
+            adults = 2,
+            explicitRatePlanQuery = "NonExistentPlan"
+        )!!
+        assertEquals("RP-DUAL", unmatchedExplicitQuote.ratePlan?.rateId)
+    }
+
+    @Test
+    fun `BookingRoomMatcher preserves tie-breaking order across rate plans and candidate rooms`() {
+        val rooms = listOf(
+            com.example.data.model.RoomTypeInfo("RT-FIRST", "Deluxe King North", maxGuests = 2, description = "1 King Bed", roomsAvailable = 2, defaultRate = 200.0),
+            com.example.data.model.RoomTypeInfo("RT-SECOND", "Deluxe King South", maxGuests = 2, description = "1 King Bed", roomsAvailable = 2, defaultRate = 200.0)
+        )
+        val tiedPlans = listOf(
+            com.example.data.model.RatePlan(rateId = "RP-A", name = "Plan A", roomTypeId = "RT-FIRST", baseRate = 180.0, isDerived = false, isActive = true),
+            com.example.data.model.RatePlan(rateId = "RP-B", name = "Plan B", roomTypeId = "RT-FIRST", baseRate = 180.0, isDerived = false, isActive = true)
+        )
+
+        val defaultQuote = com.example.data.BookingRoomMatcher.matchAndQuote(
+            roomTypes = rooms,
+            ratePlans = tiedPlans,
+            adults = 2
+        )!!
+        assertEquals("RT-FIRST", defaultQuote.roomType.roomTypeId)
+        assertEquals("RP-A", defaultQuote.ratePlan?.rateId)
+
+        val preferredKingQuote = com.example.data.BookingRoomMatcher.matchAndQuote(
+            roomTypes = rooms,
+            ratePlans = tiedPlans,
+            adults = 2,
+            bedPreference = "1 king bed"
+        )!!
+        assertEquals("RT-FIRST", preferredKingQuote.roomType.roomTypeId)
+
+        val substitutionRooms = listOf(
+            com.example.data.model.RoomTypeInfo("RT-SUB-1", "Double Queen East", maxGuests = 4, description = "2 Queen Beds", roomsAvailable = 2, defaultRate = 260.0),
+            com.example.data.model.RoomTypeInfo("RT-SUB-2", "Double Queen West", maxGuests = 4, description = "2 Queen Beds", roomsAvailable = 2, defaultRate = 260.0)
+        )
+        val higherSub = com.example.data.BookingRoomMatcher.matchAndQuote(
+            roomTypes = substitutionRooms,
+            ratePlans = emptyList(),
+            adults = 2,
+            bedPreference = "1 bed",
+            substitutionPolicy = com.example.data.model.RoomSubstitutionPolicy.QUOTE_HIGHER_PRICED
+        )!!
+        assertEquals("RT-SUB-1", higherSub.roomType.roomTypeId)
+
+        val lowestSub = com.example.data.BookingRoomMatcher.matchAndQuote(
+            roomTypes = substitutionRooms,
+            ratePlans = emptyList(),
+            adults = 2,
+            bedPreference = "1 bed",
+            substitutionPolicy = com.example.data.model.RoomSubstitutionPolicy.QUOTE_LOWEST_AVAILABLE
+        )!!
+        assertEquals("RT-SUB-1", lowestSub.roomType.roomTypeId)
+    }
+
+    @Test
     fun `CloudbedsRepository defaults Property ID to 177810`() {
         val repo = com.example.data.repository.CloudbedsRepository()
         assertEquals("177810", repo.getOverridePropertyId())

@@ -3,6 +3,7 @@ package com.example
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -28,6 +29,7 @@ import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 import com.example.data.repository.CloudbedsRepository
+import com.example.ui.components.ProcessPaymentSheet
 import com.example.ui.screens.PmsChatScreen
 import com.example.ui.state.ActiveSheet
 import com.example.ui.theme.BedDeskTheme
@@ -36,6 +38,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -244,7 +247,7 @@ class ActionSheetsRobolectricTest {
         composeTestRule.onNodeWithTag("edit_rate_amount_input").performTextInput("245.00")
         composeTestRule.onNodeWithTag("edit_rate_min_los_input").performScrollTo().performTextInput("2")
         composeTestRule.onNodeWithTag("edit_rate_max_los_input").performScrollTo().performTextInput("5")
-        composeTestRule.onNodeWithTag("edit_rate_stop_sell_switch").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("edit_rate_stop_sell_on").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("submit_rate_plan_update_button").performScrollTo().assertIsEnabled()
@@ -256,6 +259,68 @@ class ActionSheetsRobolectricTest {
         assertEquals(2, repo.lastUpdatedMinLos)
         assertEquals(5, repo.lastUpdatedMaxLos)
         assertEquals(true, repo.lastUpdatedStopSell)
+    }
+
+    @Test
+    fun `rate plan editor sends only entered fields with an inclusive end date`() {
+        val repo = RecordingCloudbedsRepository()
+        val viewModel = PmsChatViewModel(repo, ActionSheetsStubAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        viewModel.openSheet(
+            ActiveSheet.EditRatePlan(
+                RatePlan(rateId = "RP-BAR", name = "Best Available Rate", baseRate = 189.0, minLos = 2, maxLos = 7)
+            )
+        )
+        composeTestRule.waitForIdle()
+
+        // Nothing is pre-filled, so there is nothing to send yet
+        composeTestRule.onNodeWithTag("submit_rate_plan_update_button").performScrollTo().assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("edit_rate_preset_tomorrow").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("edit_rate_amount_input").performScrollTo().performTextInput("199")
+        composeTestRule.onNodeWithTag("submit_rate_plan_update_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(199.0, repo.lastUpdatedRateAmount ?: 0.0, 0.01)
+        assertNull(repo.lastUpdatedMinLos)
+        assertNull(repo.lastUpdatedMaxLos)
+        assertNull(repo.lastUpdatedStopSell)
+        // A one night selection starts and ends on the same date in Cloudbeds
+        assertNotNull(repo.lastUpdatedStartDate)
+        assertEquals(repo.lastUpdatedStartDate, repo.lastUpdatedEndDate)
+    }
+
+    @Test
+    fun `switching to a guest with no balance clears the previous guest's amount`() {
+        val owing = ReservationSummary(reservationId = "111", guestName = "Ana Ruiz", balanceDue = 420.0)
+        val paidUp = ReservationSummary(reservationId = "222", guestName = "Ben Ode", balanceDue = 0.0)
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                ProcessPaymentSheet(
+                    reservation = null,
+                    recentReservations = listOf(owing, paidUp),
+                    onDismiss = {},
+                    onSubmitPayment = { _, _, _, _, _ -> }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("payment_reservation_option_111").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("payment_amount_input").performScrollTo().assertTextContains("420.00")
+        composeTestRule.onNodeWithTag("payment_change_reservation_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("payment_reservation_option_222").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("420.00").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("submit_payment_button").performScrollTo().assertIsNotEnabled()
     }
 
     @Test
@@ -382,6 +447,8 @@ private class RecordingCloudbedsRepository(
     var lastPaymentAmount: Double? = null
     var lastCreatedDraft: BookingDraft? = null
     var lastUpdatedRateId: String? = null
+    var lastUpdatedStartDate: String? = null
+    var lastUpdatedEndDate: String? = null
     var lastUpdatedRateAmount: Double? = null
     var lastUpdatedMinLos: Int? = null
     var lastUpdatedMaxLos: Int? = null
@@ -522,6 +589,8 @@ private class RecordingCloudbedsRepository(
         stopSell: Boolean?
     ): Result<String> {
         lastUpdatedRateId = rateId
+        lastUpdatedStartDate = startDate
+        lastUpdatedEndDate = endDate
         lastUpdatedRateAmount = rateAmount
         lastUpdatedMinLos = minLos
         lastUpdatedMaxLos = maxLos

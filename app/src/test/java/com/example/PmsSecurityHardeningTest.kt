@@ -186,6 +186,31 @@ class PmsSecurityHardeningTest {
     }
 
     @Test
+    fun `failed rate change retry keeps stay limits and stop sell and asks for confirmation`() {
+        val repo = RecordingFakeCloudbedsRepository().apply { failNextRateUpdate = true }
+        val vm = PmsChatViewModel(
+            repo,
+            StubAiOrchestrator(BedDeskActionPlan(intent = PmsIntent.UPDATE_RATE_PLAN, assistantMessage = ""))
+        )
+
+        vm.updateRatePlan("RP-BAR", "2026-12-01", "2026-12-05", 249.0, 2, 5, true)
+        val retry = vm.uiState.value.messages
+            .mapNotNull { (it.attachment as? ChatAttachment.ErrorNotice)?.retryAction }
+            .last()
+        vm.retryErrorAction(retry)
+
+        assertEquals(1, repo.writeCallCount)
+        val pending = vm.uiState.value.pendingAction as PendingPmsAction.UpdateRatePlan
+        assertEquals(2, pending.minLos)
+        assertEquals(5, pending.maxLos)
+        assertEquals(true, pending.stopSell)
+
+        vm.confirmPendingAction(pending.actionId)
+        assertEquals(2, repo.writeCallCount)
+        assertEquals(listOf(Triple(2, 5, true), Triple(2, 5, true)), repo.rateLimits)
+    }
+
+    @Test
     fun `PROCESS_PAYMENT intent stages PendingPmsAction and executes only after confirmPendingAction`() {
         val repo = RecordingFakeCloudbedsRepository()
         val ai = StubAiOrchestrator(
@@ -485,6 +510,8 @@ private class StubAiOrchestrator(
 private class RecordingFakeCloudbedsRepository : CloudbedsRepository() {
     val writeCalls = mutableListOf<String>()
     val mcpCalls = mutableListOf<String>()
+    val rateLimits = mutableListOf<Triple<Int?, Int?, Boolean?>>()
+    var failNextRateUpdate = false
     val writeCallCount: Int get() = writeCalls.size
 
     private val reservations = listOf(
@@ -621,6 +648,11 @@ private class RecordingFakeCloudbedsRepository : CloudbedsRepository() {
         stopSell: Boolean?
     ): Result<String> {
         writeCalls += "updateRatePlan:$rateId:$startDate..$endDate:$rateAmount"
+        rateLimits += Triple(minLos, maxLos, stopSell)
+        if (failNextRateUpdate) {
+            failNextRateUpdate = false
+            return Result.failure(IllegalStateException("Network timeout"))
+        }
         return Result.success("Updated")
     }
 
