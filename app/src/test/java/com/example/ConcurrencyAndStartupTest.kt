@@ -298,7 +298,6 @@ class ConcurrencyAndStartupTest {
             val loadCalls = AtomicInteger(0)
             val persisted = AdminAutomationSettings(
                 assistantTone = AssistantTone.EXECUTIVE_CONCISE,
-                preferredLanguage = "Spanish",
                 propertyKnowledgeSource = "Persisted policy"
             )
             val store = object : AdminSettingsStore(null) {
@@ -328,7 +327,6 @@ class ConcurrencyAndStartupTest {
             // User edits settings before async disk load finishes
             val userEdit = AdminAutomationSettings(
                 assistantTone = AssistantTone.WARM_HOSPITALITY,
-                preferredLanguage = "French",
                 propertyKnowledgeSource = "Fresh user edit"
             )
             viewModel.updateAdminSettings(userEdit)

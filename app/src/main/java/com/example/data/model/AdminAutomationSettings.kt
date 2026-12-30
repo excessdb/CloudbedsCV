@@ -2,7 +2,6 @@ package com.example.data.model
 
 import android.content.Context
 import androidx.core.content.edit
-import org.json.JSONArray
 import org.json.JSONObject
 
 enum class RoomSubstitutionPolicy(val label: String, val description: String) {
@@ -56,19 +55,14 @@ data class AdminAutomationSettings(
     val roomSubstitutionPolicy: RoomSubstitutionPolicy = RoomSubstitutionPolicy.QUOTE_HIGHER_PRICED,
     val autoBookExactMatches: Boolean = true,
     val assistantTone: AssistantTone = AssistantTone.PROFESSIONAL,
-    val autoTranslateEnabled: Boolean = false,
-    val preferredLanguage: String = "English",
-    val propertyKnowledgeSource: String = "",
-    val sentimentEscalationEnabled: Boolean = true,
-    val keywordRules: List<KeywordCommandRule> = defaultKeywordRules()
+    val propertyKnowledgeSource: String = ""
 ) {
     companion object {
+        const val MAX_POLICY_NOTES_LENGTH = 500
         const val ACTION_DASHBOARD = "ACTION:DASHBOARD"
         const val ACTION_RATES = "ACTION:RATES"
         const val ACTION_ARRIVALS = "ACTION:ARRIVALS"
         const val ACTION_BOOK = "ACTION:BOOK"
-
-        val supportedLanguages = listOf("English", "Spanish", "French", "German", "Portuguese", "Japanese")
 
         fun defaultKeywordRules(): List<KeywordCommandRule> = listOf(
             KeywordCommandRule("/today", ACTION_DASHBOARD, isBuiltIn = true),
@@ -89,65 +83,30 @@ open class AdminSettingsStore(context: Context?) {
         val raw = prefs?.getString(KEY_SETTINGS_JSON, null) ?: return AdminAutomationSettings()
         return runCatching {
             val json = JSONObject(raw)
-            val rulesArray = json.optJSONArray("keywordRules")
-            val rules = if (rulesArray != null) {
-                buildList {
-                    for (i in 0 until rulesArray.length()) {
-                        val item = rulesArray.optJSONObject(i) ?: continue
-                        val trigger = item.optString("trigger", "").trim()
-                        val reply = item.optString("replyOrAction", "").trim()
-                        if (trigger.isNotBlank() && reply.isNotBlank()) {
-                            add(
-                                KeywordCommandRule(
-                                    trigger = trigger,
-                                    replyOrAction = reply,
-                                    isBuiltIn = item.optBoolean("isBuiltIn", false)
-                                )
-                            )
-                        }
-                    }
-                }.ifEmpty { AdminAutomationSettings.defaultKeywordRules() }
-            } else {
-                AdminAutomationSettings.defaultKeywordRules()
-            }
-
+            // Legacy keys (autoTranslateEnabled, preferredLanguage, sentimentEscalationEnabled,
+            // keywordRules) are intentionally ignored so older SharedPreferences payloads load safely.
             AdminAutomationSettings(
                 automationsEnabled = json.optBoolean("automationsEnabled", true),
                 roomSubstitutionPolicy = RoomSubstitutionPolicy.fromName(json.optString("roomSubstitutionPolicy")),
                 autoBookExactMatches = json.optBoolean("autoBookExactMatches", true),
                 assistantTone = AssistantTone.fromName(json.optString("assistantTone")),
-                autoTranslateEnabled = json.optBoolean("autoTranslateEnabled", false),
-                preferredLanguage = json.optString("preferredLanguage", "English").ifBlank { "English" },
-                propertyKnowledgeSource = json.optString("propertyKnowledgeSource", ""),
-                sentimentEscalationEnabled = json.optBoolean("sentimentEscalationEnabled", true),
-                keywordRules = rules
+                propertyKnowledgeSource = json.optString("propertyKnowledgeSource", "")
+                    .take(AdminAutomationSettings.MAX_POLICY_NOTES_LENGTH)
             )
         }.getOrElse { AdminAutomationSettings() }
     }
 
     fun save(settings: AdminAutomationSettings) {
         val sharedPrefs = prefs ?: return
-        val rulesArray = JSONArray().apply {
-            settings.keywordRules.forEach { rule ->
-                put(
-                    JSONObject().apply {
-                        put("trigger", rule.trigger)
-                        put("replyOrAction", rule.replyOrAction)
-                        put("isBuiltIn", rule.isBuiltIn)
-                    }
-                )
-            }
-        }
         val json = JSONObject().apply {
             put("automationsEnabled", settings.automationsEnabled)
             put("roomSubstitutionPolicy", settings.roomSubstitutionPolicy.name)
             put("autoBookExactMatches", settings.autoBookExactMatches)
             put("assistantTone", settings.assistantTone.name)
-            put("autoTranslateEnabled", settings.autoTranslateEnabled)
-            put("preferredLanguage", settings.preferredLanguage)
-            put("propertyKnowledgeSource", settings.propertyKnowledgeSource)
-            put("sentimentEscalationEnabled", settings.sentimentEscalationEnabled)
-            put("keywordRules", rulesArray)
+            put(
+                "propertyKnowledgeSource",
+                settings.propertyKnowledgeSource.take(AdminAutomationSettings.MAX_POLICY_NOTES_LENGTH)
+            )
         }
         sharedPrefs.edit {
             putString(KEY_SETTINGS_JSON, json.toString())
