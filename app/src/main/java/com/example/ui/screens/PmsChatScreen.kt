@@ -20,19 +20,18 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Hub
@@ -40,6 +39,7 @@ import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PriceChange
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
@@ -57,7 +57,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +70,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,6 +86,7 @@ import com.example.ui.components.AdminSettingsSheet
 import com.example.ui.components.ConnectionStatusSheet
 import com.example.ui.components.DashboardContent
 import com.example.ui.components.EditReservationSheet
+import com.example.ui.components.FolioDetailSheet
 import com.example.ui.components.GuidedBookingAttachmentCard
 import com.example.ui.components.GuidedBookingEditorSheet
 import com.example.ui.components.OperationsSummaryDashboard
@@ -91,13 +97,13 @@ import com.example.ui.components.ReservationCard
 import com.example.ui.components.ReservationsListAttachmentCard
 import com.example.ui.components.SearchReservationsSheet
 import com.example.ui.components.SimpleInfoAttachmentCard
+import com.example.ui.components.chatMessageBubbleSemantics
+import com.example.ui.components.formatAssistantReplyAnnouncement
+import com.example.ui.components.politeLiveRegion
 import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
 import com.example.ui.state.MessageSender
-import com.example.ui.theme.AmberStatus
-import com.example.ui.theme.AmberStatusContainer
-import com.example.ui.theme.SageEmerald
 import com.example.viewmodel.PmsChatViewModel
 
 @Composable
@@ -126,11 +132,53 @@ private fun PmsChatScreenContent(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
-
-    LaunchedEffect(uiState.messages.size) {
-        if (uiState.messages.size > 1) {
-            listState.animateScrollToItem(2 + uiState.messages.lastIndex)
+    val latestAssistantMessage = remember(uiState.messages) {
+        uiState.messages.lastOrNull {
+            it.sender == MessageSender.ASSISTANT && !it.isStreaming && it.text.isNotBlank()
         }
+    }
+    val initialAssistantMessageId = remember { latestAssistantMessage?.id }
+    var announcedAssistantMessageId by remember { mutableStateOf<String?>(null) }
+    var latestAssistantAnnouncement by remember { mutableStateOf("") }
+
+    LaunchedEffect(latestAssistantMessage?.id) {
+        val message = latestAssistantMessage ?: return@LaunchedEffect
+        if (message.id != initialAssistantMessageId && message.id != announcedAssistantMessageId) {
+            announcedAssistantMessageId = message.id
+            latestAssistantAnnouncement = formatAssistantReplyAnnouncement(
+                text = message.text,
+                toolBadge = message.toolBadge
+            )
+        }
+    }
+
+    val lastMessage = uiState.messages.lastOrNull()
+    val lastMessageTextLength = lastMessage?.text?.length ?: 0
+    val isLastMessageStreaming = lastMessage?.isStreaming == true
+    var previousMessageCount by remember { mutableIntStateOf(uiState.messages.size) }
+    var previousIsProcessing by remember { mutableStateOf(uiState.isProcessing) }
+
+    LaunchedEffect(uiState.messages.size, lastMessageTextLength, uiState.isProcessing) {
+        val messageCountChanged = uiState.messages.size != previousMessageCount
+        val processingStarted = uiState.isProcessing && !previousIsProcessing
+        previousMessageCount = uiState.messages.size
+        previousIsProcessing = uiState.isProcessing
+
+        val shouldAutoScroll = uiState.isProcessing || uiState.messages.size > 1
+        if (!shouldAutoScroll) return@LaunchedEffect
+
+        val totalItemsCount = listState.layoutInfo.totalItemsCount
+        if (totalItemsCount <= 0) return@LaunchedEffect
+
+        val targetIndex = totalItemsCount - 1
+        val isStreamingOrIdleUpdate = !messageCountChanged && !processingStarted
+        if (isStreamingOrIdleUpdate) {
+            if (!isLastMessageStreaming) return@LaunchedEffect
+            val lastVisibleIndex = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            if (lastVisibleIndex < targetIndex - 1) return@LaunchedEffect
+        }
+
+        listState.animateScrollToItem(targetIndex)
     }
 
     Scaffold(
@@ -185,7 +233,7 @@ private fun PmsChatScreenContent(
                             Icon(
                                 imageVector = Icons.Default.WarningAmber,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
@@ -197,12 +245,24 @@ private fun PmsChatScreenContent(
                     }
                 }
 
+                // Dedicated polite live-region host for new assistant replies outside LazyColumn
+                Box(
+                    modifier = Modifier
+                        .size(0.dp)
+                        .testTag("assistant_reply_live_region")
+                        .politeLiveRegion()
+                        .semantics {
+                            contentDescription = latestAssistantAnnouncement
+                        }
+                )
+
                 // Chat stream
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .testTag("chat_message_list"),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -243,7 +303,19 @@ private fun PmsChatScreenContent(
                             onPayReservation = { res ->
                                 viewModel.openSheet(ActiveSheet.ProcessPayment(res))
                             },
+                            onViewFolio = { res ->
+                                viewModel.openFolioSheet(res)
+                            },
+                            onRetryRefreshBalance = { receipt ->
+                                viewModel.retryRefreshBalanceForReceipt(
+                                    reservationId = receipt.reservationId,
+                                    transactionId = receipt.transactionId
+                                )
+                            },
                             onRefineSearch = { viewModel.openSheet(ActiveSheet.SearchReservations) },
+                            onLoadMoreReservations = { messageId ->
+                                viewModel.loadMoreReservations(messageId)
+                            },
                             onSelectRoomType = { room -> viewModel.selectBookingRoomType(room) },
                             onSelectBookingRatePlan = { plan -> viewModel.selectBookingRatePlan(plan) },
                             onOpenBookingEditor = {
@@ -259,7 +331,10 @@ private fun PmsChatScreenContent(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(vertical = 4.dp)
+                                modifier = Modifier
+                                    .padding(vertical = 4.dp)
+                                    .politeLiveRegion(mergeDescendants = true)
+                                    .testTag("processing_indicator")
                             ) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
@@ -290,7 +365,7 @@ private fun PmsChatScreenContent(
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     tonalElevation = 3.dp,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
@@ -487,6 +562,19 @@ private fun PmsChatScreenContent(
             )
         }
 
+        is ActiveSheet.ViewFolio -> {
+            val folioState = uiState.folioState
+                ?: com.example.ui.state.FolioSheetState(reservation = sheet.reservation)
+            FolioDetailSheet(
+                folioState = folioState,
+                onDismiss = { viewModel.closeSheet() },
+                onRetry = { viewModel.retryLoadFolio() },
+                onPay = { res ->
+                    viewModel.openSheet(ActiveSheet.ProcessPayment(res))
+                }
+            )
+        }
+
         ActiveSheet.ConnectionStatus -> {
             ConnectionStatusSheet(
                 status = uiState.connectionStatus,
@@ -555,26 +643,54 @@ private fun TopOperationsBar(
                             )
                         }
                     }
+                    val apiStatusLabel = stringResource(
+                        if (apiConfigured) R.string.api_status_ready else R.string.api_status_missing
+                    )
+                    val connectionModeLabel = stringResource(
+                        if (mcpReachable) R.string.connection_mode_mcp_live else R.string.connection_mode_cloudbeds_api
+                    )
+                    val connectionStatusDescription = stringResource(
+                        R.string.cd_connection_status_summary,
+                        propertyName,
+                        apiStatusLabel,
+                        connectionModeLabel
+                    )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
                             .clickable(onClick = onConnectionClick)
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = connectionStatusDescription
+                            }
                             .padding(vertical = 2.dp)
                             .testTag("connection_status_button")
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(if (apiConfigured) SageEmerald else AmberStatus)
+                        Icon(
+                            imageVector = if (apiConfigured) Icons.Default.CheckCircle else Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = if (apiConfigured) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.secondary
+                            },
+                            modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = "$propertyName • ${if (mcpReachable) "MCP Live" else "Cloudbeds API"}",
+                            text = apiStatusLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = "• $propertyName • $connectionModeLabel",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                     }
                 }
@@ -618,7 +734,7 @@ private fun TopOperationsBar(
                     }
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
 }
@@ -630,7 +746,7 @@ private fun ConciergeHeroBanner(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 1.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -775,14 +891,17 @@ private fun ActiveContextRibbon(
 }
 
 @Composable
-private fun ChatMessageRow(
+internal fun ChatMessageRow(
     message: ChatMessage,
     isProcessing: Boolean,
     onCheckIn: (com.example.data.model.ReservationSummary) -> Unit,
     onCheckOut: (com.example.data.model.ReservationSummary) -> Unit,
     onEditReservation: (com.example.data.model.ReservationSummary) -> Unit,
     onPayReservation: (com.example.data.model.ReservationSummary) -> Unit,
+    onViewFolio: (com.example.data.model.ReservationSummary) -> Unit,
+    onRetryRefreshBalance: (com.example.data.model.PaymentReceipt) -> Unit,
     onRefineSearch: () -> Unit,
+    onLoadMoreReservations: (String) -> Unit,
     onSelectRoomType: (com.example.data.model.RoomTypeInfo) -> Unit,
     onSelectBookingRatePlan: (com.example.data.model.RatePlan) -> Unit,
     onOpenBookingEditor: () -> Unit,
@@ -805,8 +924,11 @@ private fun ChatMessageRow(
             } else {
                 MaterialTheme.colorScheme.surface
             },
-            border = if (isUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            modifier = Modifier.widthIn(max = 620.dp)
+            border = if (isUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .widthIn(max = 620.dp)
+                .chatMessageBubbleSemantics(message.sender)
+                .testTag("chat_message_bubble_${message.id}")
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 if (!isUser && !message.toolBadge.isNullOrBlank()) {
@@ -847,6 +969,14 @@ private fun ChatMessageRow(
                         color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.75f),
                         modifier = Modifier.align(Alignment.End)
                     )
+                } else if (message.toolBadge.isNullOrBlank() && message.timestampLabel.isNotBlank()) {
+                    Spacer(
+                        modifier = Modifier
+                            .size(0.dp)
+                            .semantics {
+                                contentDescription = message.timestampLabel
+                            }
+                    )
                 }
             }
         }
@@ -862,7 +992,16 @@ private fun ChatMessageRow(
                         onCheckOut = onCheckOut,
                         onEdit = onEditReservation,
                         onPay = onPayReservation,
-                        onRefineSearch = onRefineSearch
+                        onViewFolio = onViewFolio,
+                        onRefineSearch = onRefineSearch,
+                        totalCount = attachment.totalCount,
+                        scannedCount = attachment.scannedCount,
+                        pageNumber = attachment.pageNumber,
+                        hasMorePages = attachment.hasMorePages,
+                        isLoadingMore = attachment.isLoadingMore,
+                        isLocalFilterFallback = attachment.isLocalFilterFallback,
+                        loadMoreError = attachment.loadMoreError,
+                        onLoadMore = { onLoadMoreReservations(message.id) }
                     )
                 }
 
@@ -872,7 +1011,8 @@ private fun ChatMessageRow(
                         onCheckIn = { onCheckIn(attachment.reservation) },
                         onCheckOut = { onCheckOut(attachment.reservation) },
                         onEdit = { onEditReservation(attachment.reservation) },
-                        onPay = { onPayReservation(attachment.reservation) }
+                        onPay = { onPayReservation(attachment.reservation) },
+                        onViewFolio = { onViewFolio(attachment.reservation) }
                     )
                 }
 
@@ -898,14 +1038,17 @@ private fun ChatMessageRow(
                 }
 
                 is ChatAttachment.PaymentReceiptCard -> {
-                    PaymentReceiptAttachmentCard(receipt = attachment.receipt)
+                    PaymentReceiptAttachmentCard(
+                        receipt = attachment.receipt,
+                        onRetryRefreshBalance = onRetryRefreshBalance
+                    )
                 }
 
                 is ChatAttachment.DashboardSummaryCard -> {
                     Surface(
                         shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         tonalElevation = 1.dp,
                         modifier = Modifier
                             .fillMaxWidth()
