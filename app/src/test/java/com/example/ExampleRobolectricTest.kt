@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import androidx.activity.ComponentDialog
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -8,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.BedDeskActionPlan
@@ -22,6 +24,7 @@ import com.example.data.model.PaymentReceipt
 import com.example.data.model.PropertySummary
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
+import com.example.data.model.ReservationSearchPage
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
@@ -29,14 +32,19 @@ import com.example.data.repository.CloudbedsRepository
 import com.example.ui.screens.PmsChatScreen
 import com.example.ui.theme.BedDeskTheme
 import com.example.viewmodel.PmsChatViewModel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.take
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w411dp-h915dp")
@@ -98,6 +106,33 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithTag("reservations_list_card").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("reservation_card_RES-101").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `search reservations action sheet dismisses cleanly on back press`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("quick_search_chip").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("search_guest_name_input").assertIsDisplayed()
+
+        val sheetDialog = ShadowDialog.getLatestDialog() as ComponentDialog
+        composeTestRule.runOnUiThread {
+            sheetDialog.onBackPressedDispatcher.onBackPressed()
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("search_guest_name_input").assertDoesNotExist()
+        assertNull(viewModel.uiState.value.activeSheet)
     }
 
     @Test
@@ -302,6 +337,176 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithText("Late checkout until 1 PM is $40.").performScrollTo().assertIsDisplayed()
     }
+
+    @Test
+    fun `processing indicator auto-scrolls chat list to last item`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val planGate = CompletableDeferred<Unit>()
+        val fakeAi = FakeAiOrchestrator(
+            planGate = planGate,
+            nextPlan = BedDeskActionPlan(
+                intent = PmsIntent.GENERAL_REPLY,
+                assistantMessage = "All set."
+            )
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, fakeAi)
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Initial welcome view with one message stays at the top
+        composeTestRule.onNodeWithText("Cloudbeds Operations Desk").assertIsDisplayed()
+
+        // Send a multi-line prompt while the AI planner is suspended so processing_indicator mounts below the fold
+        val prompt = (1..12).joinToString("\n") { "Check room status item $it for today's shift." }
+        composeTestRule.onNodeWithTag("chat_input_field").performTextInput(prompt)
+        composeTestRule.onNodeWithTag("send_message_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // processing_indicator should be scrolled into view automatically without performScrollTo()
+        composeTestRule.onNodeWithTag("processing_indicator").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Cloudbeds Operations Desk").assertDoesNotExist()
+
+        planGate.complete(Unit)
+        composeTestRule.waitForIdle()
+    }
+
+    @Test
+    fun `streaming reply updates auto-scroll to bottom and respect manual scroll away`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val streamChunks = MutableSharedFlow<String>(extraBufferCapacity = 8)
+        val fakeAi = FakeAiOrchestrator(
+            nextPlan = BedDeskActionPlan(
+                intent = PmsIntent.GENERAL_REPLY,
+                assistantMessage = "Starting live summary..."
+            ),
+            customStreamFlow = streamChunks.take(3)
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, fakeAi)
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("chat_input_field").performTextInput("Give me a detailed shift briefing")
+        composeTestRule.onNodeWithTag("send_message_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // Emit growing multi-line streaming chunks without changing messages.size
+        val chunk1 = (1..10).joinToString("\n") { "Briefing line $it: Room 10$it ready for arrival." }
+        streamChunks.tryEmit(chunk1)
+        composeTestRule.waitForIdle()
+
+        val chunk2 = chunk1 + "\n" + (11..20).joinToString("\n") { "Briefing line $it: VIP amenity scheduled." }
+        streamChunks.tryEmit(chunk2)
+        composeTestRule.waitForIdle()
+
+        // The list should stay scrolled to the bottom item (processing_indicator) automatically
+        composeTestRule.onNodeWithTag("processing_indicator").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Cloudbeds Operations Desk").assertDoesNotExist()
+
+        // Scroll away to the top of the list and emit another streaming chunk
+        composeTestRule.onNodeWithTag("chat_message_list").performScrollToIndex(0)
+        composeTestRule.waitForIdle()
+
+        val chunk3 = chunk2 + "\nFinal shift note: Night audit begins at 11 PM."
+        streamChunks.tryEmit(chunk3)
+        composeTestRule.waitForIdle()
+
+        // Auto-scroll should skip while scrolled away, keeping the top hero banner visible
+        composeTestRule.onNodeWithText("Cloudbeds Operations Desk").assertIsDisplayed()
+    }
+
+    @Test
+    fun `reservations card shows loaded and total counts, loads page 2 in place, and warns on partial fallback scan`() {
+        val page1 = ReservationSearchPage(
+            reservations = listOf(
+                ReservationSummary(
+                    reservationId = "RES-201",
+                    guestName = "Clara Oswald",
+                    status = ReservationStatus.CONFIRMED,
+                    checkInDate = "2026-12-01",
+                    checkOutDate = "2026-12-03"
+                )
+            ),
+            pageNumber = 1,
+            pageSize = 1,
+            pageCount = 1,
+            totalCount = 2,
+            isLocalFilterFallback = false
+        )
+        val page2 = ReservationSearchPage(
+            reservations = listOf(
+                ReservationSummary(
+                    reservationId = "RES-202",
+                    guestName = "River Song",
+                    status = ReservationStatus.CONFIRMED,
+                    checkInDate = "2026-12-02",
+                    checkOutDate = "2026-12-04"
+                )
+            ),
+            pageNumber = 2,
+            pageSize = 1,
+            pageCount = 1,
+            totalCount = 2,
+            isLocalFilterFallback = false
+        )
+        val fallbackEmptyPage = ReservationSearchPage(
+            reservations = emptyList(),
+            pageNumber = 1,
+            pageSize = 50,
+            pageCount = 50,
+            totalCount = 150,
+            isLocalFilterFallback = true
+        )
+
+        val fakeRepo = FakeCloudbedsRepository(
+            customSearchPageHandler = { filter, pageNumber, _ ->
+                if (filter.guestName == "MissingGuest") {
+                    Result.success(fallbackEmptyPage)
+                } else {
+                    Result.success(if (pageNumber == 1) page1 else page2)
+                }
+            }
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Broad paginated search
+        viewModel.searchReservations(ReservationSearchFilter(status = "confirmed"))
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("RESERVATION RESULTS (1 OF 2)").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("reservation_card_RES-201").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("load_more_reservations_button").performScrollTo().assertIsEnabled()
+
+        // Tap Load More to append page 2 in place
+        composeTestRule.onNodeWithTag("load_more_reservations_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("reservation_card_RES-202").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("RESERVATION RESULTS (2)").performScrollTo().assertIsDisplayed()
+
+        // 2. Fallback zero-match partial scan shows warning + Load More
+        viewModel.searchReservations(ReservationSearchFilter(guestName = "MissingGuest"))
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("reservations_partial_scan_warning").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("load_more_reservations_button").performScrollTo().assertIsEnabled()
+    }
 }
 
 private class FakeAiOrchestrator(
@@ -309,7 +514,9 @@ private class FakeAiOrchestrator(
         intent = PmsIntent.GENERAL_REPLY,
         assistantMessage = "Ready to assist."
     ),
-    private val planQueue: ArrayDeque<BedDeskActionPlan> = ArrayDeque()
+    private val planQueue: ArrayDeque<BedDeskActionPlan> = ArrayDeque(),
+    private val planGate: CompletableDeferred<Unit>? = null,
+    private val customStreamFlow: Flow<String>? = null
 ) : BedDeskAiOrchestrator() {
     override suspend fun planManagerAction(
         userMessage: String,
@@ -319,15 +526,20 @@ private class FakeAiOrchestrator(
         activeDraft: BookingDraft?,
         recentReservations: List<ReservationSummary>,
         adminSettings: AdminAutomationSettings
-    ): Result<BedDeskActionPlan> = Result.success(
-        if (planQueue.isNotEmpty()) planQueue.removeFirst() else nextPlan
-    )
+    ): Result<BedDeskActionPlan> {
+        planGate?.await()
+        return Result.success(
+            if (planQueue.isNotEmpty()) planQueue.removeFirst() else nextPlan
+        )
+    }
 
-    override fun streamConciseReply(prompt: String): Flow<String> = flowOf(nextPlan.assistantMessage)
+    override fun streamConciseReply(prompt: String): Flow<String> =
+        customStreamFlow ?: flowOf(nextPlan.assistantMessage)
 }
 
 private class FakeCloudbedsRepository(
-    customRoomTypes: List<RoomTypeInfo>? = null
+    customRoomTypes: List<RoomTypeInfo>? = null,
+    private val customSearchPageHandler: (suspend (ReservationSearchFilter, Int, Int) -> Result<ReservationSearchPage>)? = null
 ) : CloudbedsRepository() {
     val reservations = mutableListOf(
         ReservationSummary(
@@ -418,6 +630,26 @@ private class FakeCloudbedsRepository(
                 (filter.reservationId.isBlank() || res.reservationId.contains(filter.reservationId, ignoreCase = true))
         }
         return Result.success(filtered)
+    }
+
+    override suspend fun searchReservationsPage(
+        filter: ReservationSearchFilter,
+        pageNumber: Int,
+        pageSize: Int
+    ): Result<ReservationSearchPage> {
+        customSearchPageHandler?.let { handler ->
+            return handler(filter, pageNumber, pageSize)
+        }
+        return searchReservations(filter).map { list ->
+            ReservationSearchPage(
+                reservations = list,
+                pageNumber = pageNumber,
+                pageSize = pageSize,
+                pageCount = list.size,
+                totalCount = list.size,
+                isLocalFilterFallback = false
+            )
+        }
     }
 
     override suspend fun getReservationDetails(reservationId: String): Result<ReservationSummary> {
