@@ -36,8 +36,6 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Dashboard
-import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PriceChange
 import androidx.compose.material.icons.filled.Search
@@ -56,42 +54,45 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.data.model.AdminSettingsStore
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
+import com.example.ui.components.AccessibleOutlinedTextField
 import com.example.ui.components.AdminSettingsSheet
 import com.example.ui.components.ConnectionStatusSheet
 import com.example.ui.components.DashboardContent
@@ -127,18 +128,11 @@ fun PmsChatScreen(
     viewModel: PmsChatViewModel? = null
 ) {
     val context = LocalContext.current.applicationContext
-    val resolvedViewModel: PmsChatViewModel = viewModel ?: viewModel(
-        factory = remember(context) {
-            object : ViewModelProvider.Factory {
-                @Suppress("UNCHECKED_CAST")
-                override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    return PmsChatViewModel(
-                        adminSettingsStore = AdminSettingsStore(context)
-                    ) as T
-                }
-            }
-        }
-    )
+    val resolvedViewModel: PmsChatViewModel = viewModel ?: viewModel {
+        PmsChatViewModel(
+            adminSettingsStore = AdminSettingsStore(context)
+        )
+    }
     PmsChatScreenContent(viewModel = resolvedViewModel)
 }
 
@@ -147,7 +141,11 @@ private fun PmsChatScreenContent(
     viewModel: PmsChatViewModel
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val streamingReplyState by viewModel.streamingReplyState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
+    var isHeroBannerDismissed by rememberSaveable { mutableStateOf(false) }
+    val hasUserSentMessage = uiState.messages.any { it.sender == MessageSender.USER }
+    val showHeroBanner = !isHeroBannerDismissed && !hasUserSentMessage
     val latestAssistantMessage = remember(uiState.messages) {
         uiState.messages.lastOrNull {
             it.sender == MessageSender.ASSISTANT && !it.isStreaming && it.text.isNotBlank()
@@ -169,7 +167,11 @@ private fun PmsChatScreenContent(
     }
 
     val lastMessage = uiState.messages.lastOrNull()
-    val lastMessageTextLength = lastMessage?.text?.length ?: 0
+    val lastMessageTextLength = if (lastMessage != null && lastMessage.id == streamingReplyState.messageId) {
+        streamingReplyState.text.length
+    } else {
+        lastMessage?.text?.length ?: 0
+    }
     val isLastMessageStreaming = lastMessage?.isStreaming == true
     var previousMessageCount by remember { mutableIntStateOf(uiState.messages.size) }
     var previousIsProcessing by remember { mutableStateOf(uiState.isProcessing) }
@@ -227,8 +229,6 @@ private fun PmsChatScreenContent(
                         ?: "Cloudbeds PMS",
                     apiConfigured = uiState.connectionStatus.apiKeyConfigured,
                     mcpReachable = uiState.connectionStatus.mcpReachable,
-                    onSearchClick = { viewModel.openSheet(ActiveSheet.SearchReservations) },
-                    onRatePlansClick = { viewModel.loadRatePlans() },
                     onConnectionClick = { viewModel.openSheet(ActiveSheet.ConnectionStatus) },
                     onAdminSettingsClick = { viewModel.openSheet(ActiveSheet.AdminSettings) }
                 )
@@ -282,10 +282,13 @@ private fun PmsChatScreenContent(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    item(key = "hero_welcome") {
-                        ConciergeHeroBanner(
-                            onPromptClick = { prompt -> viewModel.sendUserMessage(prompt) }
-                        )
+                    if (showHeroBanner) {
+                        item(key = "hero_welcome") {
+                            ConciergeHeroBanner(
+                                onPromptClick = { prompt -> viewModel.sendUserMessage(prompt) },
+                                onDismiss = { isHeroBannerDismissed = true }
+                            )
+                        }
                     }
 
                     item(key = "operations_dashboard") {
@@ -308,8 +311,13 @@ private fun PmsChatScreenContent(
                     }
 
                     items(uiState.messages, key = { it.id }) { message ->
+                        val displayMessage = if (message.id == streamingReplyState.messageId) {
+                            message.copy(text = streamingReplyState.text)
+                        } else {
+                            message
+                        }
                         ChatMessageRow(
-                            message = message,
+                            message = displayMessage,
                             isProcessing = uiState.isProcessing,
                             onCheckIn = { res -> viewModel.requestCheckInConfirmation(res) },
                             onCheckOut = { res -> viewModel.requestCheckOutConfirmation(res) },
@@ -388,6 +396,38 @@ private fun PmsChatScreenContent(
                         .imePadding()
                 ) {
                     Column(modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)) {
+                        val quickActions = listOf(
+                            QuickActionChipItem(
+                                label = "Search",
+                                icon = Icons.Default.Search,
+                                testTag = "quick_search_chip",
+                                onClick = { viewModel.openSheet(ActiveSheet.SearchReservations) }
+                            ),
+                            QuickActionChipItem(
+                                label = "New Booking",
+                                icon = Icons.Default.AddCircleOutline,
+                                testTag = "quick_new_booking_chip",
+                                onClick = { viewModel.startGuidedBooking() }
+                            ),
+                            QuickActionChipItem(
+                                label = "Rate Plans",
+                                icon = Icons.Default.PriceChange,
+                                testTag = "quick_rate_plans_chip",
+                                onClick = { viewModel.loadRatePlans() }
+                            ),
+                            QuickActionChipItem(
+                                label = "Payment",
+                                icon = Icons.Default.Payments,
+                                testTag = "quick_payment_chip",
+                                onClick = {
+                                    viewModel.openSheet(
+                                        ActiveSheet.ProcessPayment(
+                                            uiState.recentReservations.firstOrNull()
+                                        )
+                                    )
+                                }
+                            )
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -395,72 +435,20 @@ private fun PmsChatScreenContent(
                                 .padding(horizontal = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            AssistChip(
-                                onClick = { viewModel.refreshDashboard(postToChat = true) },
-                                label = { Text("Dashboard") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Dashboard,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("quick_dashboard_chip")
-                            )
-                            AssistChip(
-                                onClick = { viewModel.openSheet(ActiveSheet.SearchReservations) },
-                                label = { Text("Search") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Search,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("quick_search_chip")
-                            )
-                            AssistChip(
-                                onClick = { viewModel.startGuidedBooking() },
-                                label = { Text("New Booking") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.AddCircleOutline,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("quick_new_booking_chip")
-                            )
-                            AssistChip(
-                                onClick = { viewModel.loadRatePlans() },
-                                label = { Text("Rate Plans") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.PriceChange,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("quick_rate_plans_chip")
-                            )
-                            AssistChip(
-                                onClick = {
-                                    viewModel.openSheet(
-                                        ActiveSheet.ProcessPayment(
-                                            uiState.recentReservations.firstOrNull()
+                            quickActions.forEach { action ->
+                                AssistChip(
+                                    onClick = action.onClick,
+                                    label = { Text(action.label) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = action.icon,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
                                         )
-                                    )
-                                },
-                                label = { Text("Payment") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Payments,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("quick_payment_chip")
-                            )
+                                    },
+                                    modifier = Modifier.testTag(action.testTag)
+                                )
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(6.dp))
@@ -472,16 +460,12 @@ private fun PmsChatScreenContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedTextField(
+                            AccessibleOutlinedTextField(
                                 value = uiState.inputText,
                                 onValueChange = { viewModel.updateInputText(it) },
-                                placeholder = {
-                                    Text(
-                                        text = stringResource(R.string.hint_chat_input),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
+                                label = stringResource(R.string.label_chat_input),
+                                placeholder = stringResource(R.string.hint_chat_input),
+                                placeholderMaxLines = 1,
                                 maxLines = 4,
                                 shape = RoundedCornerShape(24.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
@@ -620,8 +604,6 @@ private fun PmsChatScreenContent(
                 settings = uiState.adminSettings,
                 onDismiss = { viewModel.closeSheet() },
                 onUpdateSettings = { updated -> viewModel.updateAdminSettings(updated) },
-                onAddKeywordRule = { trigger, reply -> viewModel.addKeywordRule(trigger, reply) },
-                onRemoveKeywordRule = { trigger -> viewModel.removeKeywordRule(trigger) },
                 onResetDefaults = { viewModel.resetAdminSettings() }
             )
         }
@@ -830,8 +812,6 @@ private fun TopOperationsBar(
     propertyName: String,
     apiConfigured: Boolean,
     mcpReachable: Boolean,
-    onSearchClick: () -> Unit,
-    onRatePlansClick: () -> Unit,
     onConnectionClick: () -> Unit,
     onAdminSettingsClick: () -> Unit
 ) {
@@ -885,7 +865,11 @@ private fun TopOperationsBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
-                            .clickable(onClick = onConnectionClick)
+                            .clickable(
+                                role = Role.Button,
+                                onClick = onConnectionClick
+                            )
+                            .minimumInteractiveComponentSize()
                             .semantics(mergeDescendants = true) {
                                 contentDescription = connectionStatusDescription
                             }
@@ -921,43 +905,29 @@ private fun TopOperationsBar(
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = onSearchClick,
-                        modifier = Modifier.testTag("topbar_search_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = stringResource(R.string.cd_search_reservations)
-                        )
-                    }
-                    IconButton(
-                        onClick = onRatePlansClick,
-                        modifier = Modifier.testTag("topbar_rates_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PriceChange,
-                            contentDescription = stringResource(R.string.cd_rate_plans)
-                        )
-                    }
-                    IconButton(
-                        onClick = onConnectionClick,
-                        modifier = Modifier.testTag("topbar_mcp_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Hub,
-                            contentDescription = stringResource(R.string.cd_mcp_status)
-                        )
-                    }
-                    IconButton(
-                        onClick = onAdminSettingsClick,
-                        modifier = Modifier.testTag("topbar_admin_settings_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = stringResource(R.string.cd_admin_settings)
-                        )
-                    }
+                Spacer(modifier = Modifier.width(12.dp))
+
+                OutlinedButton(
+                    onClick = onAdminSettingsClick,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.primary
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("topbar_admin_settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.labelLarge
+                    )
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -967,19 +937,22 @@ private fun TopOperationsBar(
 
 @Composable
 private fun ConciergeHeroBanner(
-    onPromptClick: (String) -> Unit
+    onPromptClick: (String) -> Unit,
+    onDismiss: () -> Unit
 ) {
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("concierge_hero_banner")
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_concierge_emblem),
@@ -1002,6 +975,17 @@ private fun ConciergeHeroBanner(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("hero_banner_dismiss_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = stringResource(R.string.cd_dismiss_welcome_banner),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(12.dp))
             Row(
@@ -1012,8 +996,6 @@ private fun ConciergeHeroBanner(
             ) {
                 listOf(
                     "Show confirmed arrivals today",
-                    "View all rate plans",
-                    "Create a new reservation",
                     "Check property details"
                 ).forEach { prompt ->
                     Surface(
@@ -1056,61 +1038,84 @@ private fun ActiveContextRibbon(
             verticalAlignment = Alignment.CenterVertically
         ) {
             selectedRatePlanName?.let { name ->
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
-                    ) {
-                        Text(
-                            text = "Rate Plan: $name",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        IconButton(
-                            onClick = onClearRatePlan,
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = stringResource(R.string.cd_clear_context),
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
-                }
+                DismissibleContextPill(
+                    label = "Rate Plan: $name",
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    dismissContentDescription = stringResource(R.string.cd_clear_rate_plan),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+                    fontWeight = FontWeight.SemiBold,
+                    onDismiss = onClearRatePlan
+                )
             }
 
             bookingDraftSteps?.let { steps ->
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.clickable(onClick = onOpenBookingEditor)
+                DismissibleContextPill(
+                    label = "Booking Draft ($steps/4)",
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    dismissContentDescription = stringResource(R.string.cd_clear_booking_draft),
+                    textColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    onClick = onOpenBookingEditor,
+                    onDismiss = onClearBooking
+                )
+            }
+        }
+    }
+}
+
+private data class QuickActionChipItem(
+    val label: String,
+    val icon: ImageVector,
+    val testTag: String,
+    val onClick: () -> Unit
+)
+
+@Composable
+private fun DismissibleContextPill(
+    label: String,
+    containerColor: Color,
+    dismissContentDescription: String,
+    onDismiss: () -> Unit,
+    border: BorderStroke? = null,
+    textColor: Color = Color.Unspecified,
+    fontWeight: FontWeight? = null,
+    onClick: (() -> Unit)? = null
+) {
+    val labelContent: @Composable () -> Unit = {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = textColor,
+            fontWeight = fontWeight
+        )
+    }
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = containerColor,
+        border = border
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = if (onClick == null) 12.dp else 0.dp, end = 4.dp)
+        ) {
+            if (onClick == null) {
+                labelContent()
+            } else {
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .clickable(role = Role.Button, onClick = onClick)
+                        .minimumInteractiveComponentSize()
+                        .padding(start = 12.dp, end = 4.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
-                    ) {
-                        Text(
-                            text = "Booking Draft ($steps/4)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        IconButton(
-                            onClick = onClearBooking,
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = stringResource(R.string.cd_clear_context),
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
+                    labelContent()
                 }
+            }
+            IconButton(onClick = onDismiss) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = dismissContentDescription,
+                    modifier = Modifier.size(14.dp)
+                )
             }
         }
     }

@@ -20,6 +20,7 @@ import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationSearchPage
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
+import com.example.data.model.RoomSubstitutionPolicy
 import com.example.data.model.RoomTypeInfo
 import com.example.data.repository.CloudbedsRepository
 import com.example.ui.state.ActiveSheet
@@ -32,8 +33,10 @@ import com.example.ui.state.PmsChatUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,6 +51,12 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "PmsChatViewModel"
+private const val STREAM_FLUSH_INTERVAL_MS = 50L
+
+data class StreamingReplyState(
+    val messageId: String? = null,
+    val text: String = ""
+)
 
 class PmsChatViewModel(
     private val repository: CloudbedsRepository = CloudbedsRepository(),
@@ -57,6 +66,7 @@ class PmsChatViewModel(
 ) : ViewModel() {
 
     private val hasLocalAdminSettingsEdit = AtomicBoolean(false)
+    private val isDashboardRefreshInFlight = AtomicBoolean(false)
 
     private val _uiState = MutableStateFlow(
         PmsChatUiState(
@@ -69,6 +79,9 @@ class PmsChatViewModel(
         )
     )
     val uiState: StateFlow<PmsChatUiState> = _uiState.asStateFlow()
+
+    private val _streamingReplyState = MutableStateFlow(StreamingReplyState())
+    val streamingReplyState: StateFlow<StreamingReplyState> = _streamingReplyState.asStateFlow()
 
     init {
         loadSavedAdminSettings()
@@ -223,38 +236,16 @@ class PmsChatViewModel(
 
     fun updateAdminSettings(updated: AdminAutomationSettings) {
         hasLocalAdminSettingsEdit.set(true)
-        adminSettingsStore?.save(updated)
-        _uiState.update { it.copy(adminSettings = updated) }
-    }
-
-    fun addKeywordRule(trigger: String, reply: String) {
-        val cleanTrigger = trigger.trim()
-        val cleanReply = reply.trim()
-        if (cleanTrigger.isBlank() || cleanReply.isBlank()) return
-        val current = _uiState.value.adminSettings
-        val filtered = current.keywordRules.filterNot {
-            it.trigger.equals(cleanTrigger, ignoreCase = true)
+        val sanitized = updated.copy(
+            propertyKnowledgeSource = updated.propertyKnowledgeSource
+                .take(AdminAutomationSettings.MAX_POLICY_NOTES_LENGTH)
+        )
+        _uiState.update { it.copy(adminSettings = sanitized) }
+        adminSettingsStore?.let { store ->
+            viewModelScope.launch(ioDispatcher) {
+                store.save(sanitized)
+            }
         }
-        updateAdminSettings(
-            current.copy(
-                keywordRules = filtered + KeywordCommandRule(
-                    trigger = cleanTrigger,
-                    replyOrAction = cleanReply,
-                    isBuiltIn = false
-                )
-            )
-        )
-    }
-
-    fun removeKeywordRule(trigger: String) {
-        val current = _uiState.value.adminSettings
-        updateAdminSettings(
-            current.copy(
-                keywordRules = current.keywordRules.filterNot {
-                    !it.isBuiltIn && it.trigger.equals(trigger, ignoreCase = true)
-                }
-            )
-        )
     }
 
     fun resetAdminSettings() {
@@ -278,19 +269,27 @@ class PmsChatViewModel(
     }
 
     fun refreshDashboard(postToChat: Boolean = false) {
-        if (_uiState.value.isDashboardLoading) return
+        if (!isDashboardRefreshInFlight.compareAndSet(false, true)) return
+        _uiState.update { it.copy(isDashboardLoading = true, dashboardError = null) }
         val today = currentPropertyDate()
         viewModelScope.launch {
-            fetchDailyDashboard(
-                today = today,
-                manageLoadingFlag = true,
-                fallbackToCachedProperty = true,
-                expandDashboard = false,
-                postToChat = postToChat,
-                summaryTextBuilder = { summary ->
-                    "Daily occupancy is ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} (${summary.occupiedRooms}/${summary.totalRooms} rooms) with ${summary.arrivalsCount} arrivals today."
+            try {
+                fetchDailyDashboard(
+                    today = today,
+                    manageLoadingFlag = true,
+                    fallbackToCachedProperty = true,
+                    expandDashboard = false,
+                    postToChat = postToChat,
+                    summaryTextBuilder = { summary ->
+                        "Daily occupancy is ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} (${summary.occupiedRooms}/${summary.totalRooms} rooms) with ${summary.arrivalsCount} arrivals today."
+                    }
+                )
+            } finally {
+                isDashboardRefreshInFlight.set(false)
+                if (_uiState.value.isDashboardLoading) {
+                    _uiState.update { it.copy(isDashboardLoading = false) }
                 }
-            )
+            }
         }
     }
 
@@ -358,13 +357,11 @@ class PmsChatViewModel(
                 val current = _uiState.value
                 val adminSettings = current.adminSettings
 
-                // 1. Intercept configured Keyword & Quick Command automations first
-                if (adminSettings.automationsEnabled) {
-                    val matchedRule = findMatchingKeywordRule(text, adminSettings.keywordRules)
-                    if (matchedRule != null) {
-                        executeKeywordRule(matchedRule)
-                        return@launch
-                    }
+                // 1. Handle explicit built-in manager slash commands regardless of automationsEnabled
+                val matchedCommand = findBuiltInSlashCommand(text)
+                if (matchedCommand != null) {
+                    executeBuiltInSlashCommand(matchedCommand)
+                    return@launch
                 }
 
                 val historyPairs = current.messages.takeLast(8).map {
@@ -382,20 +379,6 @@ class PmsChatViewModel(
 
                 planResult.fold(
                     onSuccess = { plan ->
-                        if (adminSettings.automationsEnabled &&
-                            adminSettings.sentimentEscalationEnabled &&
-                            (plan.sentiment.equals("negative", ignoreCase = true) ||
-                                plan.sentiment.equals("urgent", ignoreCase = true))
-                        ) {
-                            appendAssistantMessage(
-                                text = "Manager attention recommended — detected ${plan.sentiment.lowercase(Locale.US)} sentiment in this request.",
-                                toolBadge = "Sentiment Escalation",
-                                attachment = ChatAttachment.ErrorNotice(
-                                    title = "Escalation Alert (${plan.sentiment.replaceFirstChar { it.uppercase() }})",
-                                    message = "Review guest impact and consider a direct front-desk follow-up or service recovery gesture."
-                                )
-                            )
-                        }
                         executePlannedAction(plan, text)
                     },
                     onFailure = { error ->
@@ -426,23 +409,16 @@ class PmsChatViewModel(
         }
     }
 
-    private fun findMatchingKeywordRule(
-        userText: String,
-        rules: List<KeywordCommandRule>
-    ): KeywordCommandRule? {
+    private fun findBuiltInSlashCommand(userText: String): KeywordCommandRule? {
         val normalized = userText.trim().lowercase(Locale.US)
-        if (normalized.isBlank()) return null
-        return rules.firstOrNull { rule ->
+        if (!normalized.startsWith("/")) return null
+        return AdminAutomationSettings.defaultKeywordRules().firstOrNull { rule ->
             val trigger = rule.trigger.trim().lowercase(Locale.US)
-            if (trigger.startsWith("/")) {
-                normalized == trigger || normalized.startsWith("$trigger ")
-            } else {
-                normalized == trigger || normalized.contains(trigger)
-            }
+            normalized == trigger || normalized.startsWith("$trigger ")
         }
     }
 
-    private suspend fun executeKeywordRule(rule: KeywordCommandRule) {
+    private suspend fun executeBuiltInSlashCommand(rule: KeywordCommandRule) {
         when (rule.replyOrAction) {
             AdminAutomationSettings.ACTION_DASHBOARD -> {
                 executePlannedAction(
@@ -711,45 +687,78 @@ class PmsChatViewModel(
                         )
                     )
                 }
+                _streamingReplyState.value = StreamingReplyState(
+                    messageId = msgId,
+                    text = plan.assistantMessage
+                )
+                val buffer = StringBuilder()
+                val bufferLock = Any()
+
+                fun clearStreamingState() {
+                    _streamingReplyState.update { current ->
+                        if (current.messageId == msgId) StreamingReplyState() else current
+                    }
+                }
+
+                fun commitFinalText() {
+                    val finalText = synchronized(bufferLock) {
+                        if (buffer.isNotEmpty()) buffer.toString() else plan.assistantMessage
+                    }
+                    _uiState.update { state ->
+                        state.copy(
+                            messages = state.messages.map {
+                                if (it.id == msgId) it.copy(text = finalText, isStreaming = false) else it
+                            }
+                        )
+                    }
+                    clearStreamingState()
+                }
+
                 try {
                     val adminSettings = _uiState.value.adminSettings
                     val narrationPrompt = buildString {
                         appendLine("Manager asked: $originalUserText")
                         appendLine("Tone: ${adminSettings.assistantTone.label} (${adminSettings.assistantTone.guidance})")
-                        if (adminSettings.automationsEnabled && adminSettings.autoTranslateEnabled) {
-                            appendLine("Respond in ${adminSettings.preferredLanguage}.")
-                        }
                         if (adminSettings.propertyKnowledgeSource.isNotBlank()) {
-                            appendLine("Property knowledge/policies: ${adminSettings.propertyKnowledgeSource.take(500)}")
+                            appendLine("Property knowledge/policies: ${adminSettings.propertyKnowledgeSource.take(AdminAutomationSettings.MAX_POLICY_NOTES_LENGTH)}")
                         }
                         append("Provide a concise, helpful response tailored to Cloudbeds PMS operations.")
                     }
-                    aiOrchestrator.streamConciseReply(narrationPrompt).collect { partial ->
-                        _uiState.update { state ->
-                            state.copy(
-                                messages = state.messages.map {
-                                    if (it.id == msgId) it.copy(text = partial, isStreaming = true) else it
+                    coroutineScope {
+                        var flushJob: Job? = null
+                        try {
+                            aiOrchestrator.streamConciseReply(narrationPrompt).collect { delta ->
+                                if (delta.isEmpty()) return@collect
+                                synchronized(bufferLock) {
+                                    buffer.append(delta)
+                                    if (flushJob == null) {
+                                        flushJob = launch {
+                                            delay(STREAM_FLUSH_INTERVAL_MS)
+                                            val snapshot = synchronized(bufferLock) {
+                                                flushJob = null
+                                                buffer.toString()
+                                            }
+                                            _streamingReplyState.value = StreamingReplyState(
+                                                messageId = msgId,
+                                                text = snapshot
+                                            )
+                                        }
+                                    }
                                 }
-                            )
+                            }
+                        } finally {
+                            synchronized(bufferLock) {
+                                flushJob?.cancel()
+                                flushJob = null
+                            }
                         }
                     }
-                    _uiState.update { state ->
-                        state.copy(
-                            messages = state.messages.map {
-                                if (it.id == msgId) it.copy(isStreaming = false) else it
-                            }
-                        )
-                    }
+                    commitFinalText()
                 } catch (e: CancellationException) {
+                    clearStreamingState()
                     throw e
                 } catch (e: Exception) {
-                    _uiState.update { state ->
-                        state.copy(
-                            messages = state.messages.map {
-                                if (it.id == msgId) it.copy(isStreaming = false) else it
-                            }
-                        )
-                    }
+                    commitFinalText()
                 }
             }
         }
@@ -782,12 +791,11 @@ class PmsChatViewModel(
             (resolvedCheckIn != existingDraft.checkInDate || resolvedCheckOut != existingDraft.checkOutDate)
 
         // Fetch live availability & rate plans for the requested stay window
-        val effectiveRateStart = resolvedCheckIn.ifBlank { currentPropertyDate() }
-        val effectiveRateEnd = if (resolvedCheckOut.isNotBlank() && resolvedCheckOut > effectiveRateStart) {
-            resolvedCheckOut
-        } else {
-            nextPropertyDate(effectiveRateStart)
-        }
+        val (effectiveRateStart, effectiveRateEnd) = PmsDateUtils.normalizeIsoDateRange(
+            startDate = resolvedCheckIn,
+            endDate = resolvedCheckOut,
+            defaultStartDate = currentPropertyDate()
+        )
 
         val refreshRoomTypes = datesChanged || currentState.cachedRoomTypes.isEmpty()
         val refreshRatePlans = datesChanged || currentState.cachedRatePlans.isEmpty()
@@ -819,6 +827,11 @@ class PmsChatViewModel(
 
         val propertyCurrency = currentState.connectionStatus.property?.currencyCode?.ifBlank { "USD" } ?: "USD"
         val adminSettings = currentState.adminSettings
+        val effectiveSubstitutionPolicy = if (adminSettings.automationsEnabled) {
+            adminSettings.roomSubstitutionPolicy
+        } else {
+            RoomSubstitutionPolicy.NOTIFY_ONLY
+        }
         val quoteMatch = if (shouldMatchRoom && roomTypes.isNotEmpty() &&
             (resolvedCheckIn.isNotBlank() || resolvedBedPref.isNotBlank() || plan.draftRoomTypeName.isNotBlank())
         ) {
@@ -833,7 +846,7 @@ class PmsChatViewModel(
                 explicitRoomTypeQuery = plan.draftRoomTypeName,
                 explicitRatePlanQuery = plan.draftRatePlanName.ifBlank { existingDraft.ratePlanName },
                 fallbackCurrency = propertyCurrency,
-                substitutionPolicy = adminSettings.roomSubstitutionPolicy
+                substitutionPolicy = effectiveSubstitutionPolicy
             )
         } else {
             null
@@ -879,7 +892,8 @@ class PmsChatViewModel(
         _uiState.update { it.copy(activeBookingDraft = updatedDraft) }
 
         val newlySubstituted = quoteMatch?.isSubstitution == true && existingDraft.substitutionNote.isBlank()
-        val canAutoSubmit = plan.intent == PmsIntent.SUBMIT_NEW_RESERVATION &&
+        val canAutoSubmit = adminSettings.automationsEnabled &&
+            plan.intent == PmsIntent.SUBMIT_NEW_RESERVATION &&
             plan.readyToCreateBooking &&
             updatedDraft.isReadyToCreate &&
             !newlySubstituted &&
@@ -1182,12 +1196,11 @@ class PmsChatViewModel(
         appendUserMessage("New booking")
         viewModelScope.launch {
             try {
-                val effectiveStart = draft.checkInDate.ifBlank { currentPropertyDate() }
-                val effectiveEnd = if (draft.checkOutDate.isNotBlank() && draft.checkOutDate > effectiveStart) {
-                    draft.checkOutDate
-                } else {
-                    nextPropertyDate(effectiveStart)
-                }
+                val (effectiveStart, effectiveEnd) = PmsDateUtils.normalizeIsoDateRange(
+                    startDate = draft.checkInDate,
+                    endDate = draft.checkOutDate,
+                    defaultStartDate = currentPropertyDate()
+                )
                 loadGuidedBookingCatalog(
                     draft = draft,
                     roomTypesStartDate = draft.checkInDate.takeIf { it.isNotBlank() },
@@ -1340,13 +1353,11 @@ class PmsChatViewModel(
         startDate: String? = null,
         endDate: String? = null
     ) {
-        val effectiveStart = startDate?.trim()?.takeIf { it.isNotBlank() } ?: currentPropertyDate()
-        val candidateEnd = endDate?.trim()?.takeIf { it.isNotBlank() }
-        val effectiveEnd = if (candidateEnd != null && candidateEnd > effectiveStart) {
-            candidateEnd
-        } else {
-            nextPropertyDate(effectiveStart)
-        }
+        val (effectiveStart, effectiveEnd) = PmsDateUtils.normalizeIsoDateRange(
+            startDate = startDate,
+            endDate = endDate,
+            defaultStartDate = currentPropertyDate()
+        )
         repository.getRatePlans(
             startDate = effectiveStart,
             endDate = effectiveEnd
