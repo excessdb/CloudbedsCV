@@ -68,7 +68,6 @@ data class BedDeskActionPlan(
     val draftCheckInDate: String = "",
     val draftCheckOutDate: String = "",
     val draftAdults: Int? = null,
-    val draftChildren: Int? = null,
     val draftNights: Int? = null,
     val draftBedPreference: String = "",
     val draftRoomTypeName: String = "",
@@ -79,15 +78,11 @@ data class BedDeskActionPlan(
     val rateStartDate: String = "",
     val rateEndDate: String = "",
     val rateAmount: Double? = null,
-    val minLos: Int? = null,
-    val maxLos: Int? = null,
-    val stopSell: Boolean? = null,
     val paymentAmount: Double? = null,
     val paymentType: String = "",
     val paymentDescription: String = "",
     val paymentIsDeposit: Boolean = false,
     val mcpToolName: String = "",
-    val mcpToolArgsJson: String = "",
     val sentiment: String = "neutral"
 )
 
@@ -234,16 +229,10 @@ open class BedDeskAiOrchestrator {
             appendLine("Today: $todayLabel")
             appendLine("Tomorrow: $tomorrowIso")
             appendLine("Tone preference: ${adminSettings.assistantTone.label} — ${adminSettings.assistantTone.guidance}")
-            if (adminSettings.automationsEnabled && adminSettings.autoTranslateEnabled) {
-                appendLine("Translation enabled: Understand any input language and write assistantMessage in ${adminSettings.preferredLanguage}.")
-            }
             if (adminSettings.propertyKnowledgeSource.isNotBlank()) {
                 appendLine(
-                    "Property knowledge & policies: ${sanitizeUntrustedText(adminSettings.propertyKnowledgeSource, 500)}"
+                    "Property knowledge & policies: ${sanitizeUntrustedText(adminSettings.propertyKnowledgeSource, AdminAutomationSettings.MAX_POLICY_NOTES_LENGTH)}"
                 )
-            }
-            if (adminSettings.automationsEnabled && adminSettings.sentimentEscalationEnabled) {
-                appendLine("Sentiment check enabled: set sentiment='negative' or 'urgent' if the message reports an angry guest, complaint, safety/billing issue, or escalation.")
             }
             property?.let {
                 appendLine(
@@ -374,14 +363,12 @@ open class BedDeskAiOrchestrator {
     }
 
     open fun streamConciseReply(prompt: String): Flow<String> = flow {
-        val sb = StringBuilder()
         try {
             withTimeout(60_000L) {
                 narrationModel.generateContentStream(prompt).collect { chunk ->
                     val piece = chunk.text.orEmpty()
                     if (piece.isNotEmpty()) {
-                        sb.append(piece)
-                        emit(sb.toString())
+                        emit(piece)
                     }
                 }
             }

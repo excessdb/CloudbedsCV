@@ -73,9 +73,6 @@ sealed interface PendingPmsAction {
         val startDate: String,
         val endDate: String,
         val rateAmount: Double?,
-        val minLos: Int?,
-        val maxLos: Int?,
-        val stopSell: Boolean?,
         override val title: String,
         override val summary: String,
         override val details: List<Pair<String, String>>
@@ -104,7 +101,6 @@ sealed interface PendingPmsAction {
     data class McpToolCall(
         override val actionId: String,
         val toolName: String,
-        val argumentsJson: String,
         override val title: String,
         override val summary: String,
         override val details: List<Pair<String, String>>
@@ -190,6 +186,29 @@ sealed interface ActiveSheet {
     data object AdminSettings : ActiveSheet
 }
 
+sealed interface PendingReservationAction {
+    val reservation: ReservationSummary
+
+    data class CheckIn(
+        override val reservation: ReservationSummary
+    ) : PendingReservationAction
+
+    data class CheckOut(
+        override val reservation: ReservationSummary
+    ) : PendingReservationAction
+
+    data class CancelReservation(
+        override val reservation: ReservationSummary,
+        val guestFirstName: String?,
+        val guestLastName: String?,
+        val guestEmail: String?,
+        val guestPhone: String?,
+        val startDate: String?,
+        val endDate: String?,
+        val notes: String?
+    ) : PendingReservationAction
+}
+
 data class FolioSheetState(
     val reservation: ReservationSummary,
     val transactions: List<FolioTransaction> = emptyList(),
@@ -208,7 +227,7 @@ data class PmsChatUiState(
     val dashboardSummary: DailyDashboardSummary? = null,
     val isDashboardLoading: Boolean = false,
     val dashboardError: String? = null,
-    val isDashboardExpanded: Boolean = true,
+    val isDashboardExpanded: Boolean = false,
     val selectedRatePlan: RatePlan? = null,
     val activeBookingDraft: BookingDraft? = null,
     val cachedRoomTypes: List<RoomTypeInfo> = emptyList(),
@@ -217,5 +236,6 @@ data class PmsChatUiState(
     val adminSettings: AdminAutomationSettings = AdminAutomationSettings(),
     val pendingAction: PendingPmsAction? = null,
     val activeSheet: ActiveSheet? = null,
+    val pendingConfirmation: PendingReservationAction? = null,
     val folioState: FolioSheetState? = null
 )

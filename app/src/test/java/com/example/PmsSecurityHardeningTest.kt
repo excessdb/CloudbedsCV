@@ -263,8 +263,7 @@ class PmsSecurityHardeningTest {
             BedDeskActionPlan(
                 intent = PmsIntent.MCP_TOOL_CALL,
                 assistantMessage = "Calling custom MCP tool.",
-                mcpToolName = "cancel_reservation",
-                mcpToolArgsJson = """{"reservationID":"RES-101","api_key":"secret_val"}"""
+                mcpToolName = "cancel_reservation"
             )
         )
         val vm = PmsChatViewModel(repo, ai)
@@ -276,10 +275,7 @@ class PmsSecurityHardeningTest {
         val pending = vm.uiState.value.pendingAction as? PendingPmsAction.McpToolCall
         assertNotNull(pending)
         assertEquals("cancel_reservation", pending!!.toolName)
-        // Ensure sensitive keys are redacted in confirmation card display details
-        val argsDetail = pending.details.first { it.first == "Arguments" }.second
-        assertFalse("Secret value should be redacted in confirmation details", argsDetail.contains("secret_val"))
-        assertTrue(argsDetail.contains("[REDACTED]"))
+        assertTrue(pending.details.contains("Tool Name" to "cancel_reservation"))
 
         vm.confirmPendingAction(pending.actionId)
         assertEquals(listOf("mcp:cancel_reservation:confirmed=true"), repo.mcpCalls)
@@ -348,8 +344,7 @@ class PmsSecurityHardeningTest {
                     BedDeskActionPlan(
                         intent = PmsIntent.MCP_TOOL_CALL,
                         assistantMessage = "Searching docs.",
-                        mcpToolName = "search_docs",
-                        mcpToolArgsJson = """{"query":"getDashboard"}"""
+                        mcpToolName = "search_docs"
                     )
                 )
             )
@@ -620,10 +615,7 @@ private class RecordingFakeCloudbedsRepository : CloudbedsRepository() {
         rateId: String,
         startDate: String,
         endDate: String,
-        rateAmount: Double?,
-        minLos: Int?,
-        maxLos: Int?,
-        stopSell: Boolean?
+        rateAmount: Double?
     ): Result<String> {
         writeCalls += "updateRatePlan:$rateId:$startDate..$endDate:$rateAmount"
         return Result.success("Updated")
@@ -645,8 +637,7 @@ private class RecordingFakeCloudbedsRepository : CloudbedsRepository() {
                 currency = "USD",
                 paymentType = paymentType,
                 isDeposit = isDeposit,
-                note = description.orEmpty(),
-                statusMessage = "Posted"
+                note = description.orEmpty()
             )
         )
     }
