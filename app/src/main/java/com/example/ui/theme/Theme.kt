@@ -7,8 +7,67 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+
+@Immutable
+data class BedDeskExtendedColors(
+    val positive: Color,
+    val onPositive: Color,
+    val positiveContainer: Color,
+    val onPositiveContainer: Color,
+    val warning: Color,
+    val onWarning: Color,
+    val warningContainer: Color,
+    val onWarningContainer: Color,
+    val negative: Color,
+    val onNegative: Color,
+    val negativeContainer: Color,
+    val onNegativeContainer: Color
+)
+
+val LightBedDeskExtendedColors = BedDeskExtendedColors(
+    positive = LightPositive,
+    onPositive = LightOnPositive,
+    positiveContainer = LightPositiveContainer,
+    onPositiveContainer = LightOnPositiveContainer,
+    warning = LightWarning,
+    onWarning = LightOnWarning,
+    warningContainer = LightWarningContainer,
+    onWarningContainer = LightOnWarningContainer,
+    negative = LightNegative,
+    onNegative = LightOnNegative,
+    negativeContainer = LightNegativeContainer,
+    onNegativeContainer = LightOnNegativeContainer
+)
+
+val DarkBedDeskExtendedColors = BedDeskExtendedColors(
+    positive = DarkPositive,
+    onPositive = DarkOnPositive,
+    positiveContainer = DarkPositiveContainer,
+    onPositiveContainer = DarkOnPositiveContainer,
+    warning = DarkWarning,
+    onWarning = DarkOnWarning,
+    warningContainer = DarkWarningContainer,
+    onWarningContainer = DarkOnWarningContainer,
+    negative = DarkNegative,
+    onNegative = DarkOnNegative,
+    negativeContainer = DarkNegativeContainer,
+    onNegativeContainer = DarkOnNegativeContainer
+)
+
+val LocalBedDeskExtendedColors = staticCompositionLocalOf { LightBedDeskExtendedColors }
+
+object BedDeskTheme {
+    val extendedColors: BedDeskExtendedColors
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalBedDeskExtendedColors.current
+}
 
 internal val LightColorScheme = lightColorScheme(
     primary = SlateNavy,
@@ -82,10 +141,13 @@ fun BedDeskTheme(
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = BedDeskTypography,
-        shapes = BedDeskShapes,
-        content = content
-    )
+    val extendedColors = if (darkTheme) DarkBedDeskExtendedColors else LightBedDeskExtendedColors
+    CompositionLocalProvider(LocalBedDeskExtendedColors provides extendedColors) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = BedDeskTypography,
+            shapes = BedDeskShapes,
+            content = content
+        )
+    }
 }

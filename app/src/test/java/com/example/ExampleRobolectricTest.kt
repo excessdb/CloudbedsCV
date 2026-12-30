@@ -39,6 +39,7 @@ import com.example.data.model.AssistantTone
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
 import com.example.data.model.DailyDashboardSummary
+import com.example.data.model.KeywordCommandRule
 import com.example.data.model.McpToolInfo
 import com.example.data.model.PaymentReceipt
 import com.example.data.model.PropertySummary
@@ -55,14 +56,20 @@ import com.example.ui.components.GuidedBookingEditorSheet
 import com.example.ui.screens.PmsChatScreen
 import com.example.ui.theme.BedDeskTheme
 import com.example.viewmodel.PmsChatViewModel
+import com.example.viewmodel.StreamingReplyState
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.consumeAsFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -71,6 +78,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowLooper
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w411dp-h915dp")
@@ -365,6 +374,76 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `admin settings store persists and reloads settings round-trip`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = AdminSettingsStore(context)
+        val customSettings = AdminAutomationSettings(
+            automationsEnabled = false,
+            roomSubstitutionPolicy = RoomSubstitutionPolicy.QUOTE_LOWEST_AVAILABLE,
+            autoBookExactMatches = false,
+            assistantTone = AssistantTone.EXECUTIVE_CONCISE,
+            autoTranslateEnabled = true,
+            preferredLanguage = "Spanish",
+            propertyKnowledgeSource = "Pool closes at 10 PM.",
+            sentimentEscalationEnabled = false,
+            keywordRules = AdminAutomationSettings.defaultKeywordRules() + KeywordCommandRule(
+                trigger = "parking",
+                replyOrAction = "Valet parking is $35/night.",
+                isBuiltIn = false
+            )
+        )
+
+        store.save(customSettings)
+
+        val reloaded = AdminSettingsStore(context).load()
+        assertEquals(customSettings, reloaded)
+    }
+
+    @Test
+    fun `admin settings store handles null context safely and returns defaults`() {
+        val store = AdminSettingsStore(null)
+        val customSettings = AdminAutomationSettings(
+            automationsEnabled = false,
+            preferredLanguage = "French"
+        )
+
+        store.save(customSettings)
+
+        assertEquals(AdminAutomationSettings(), store.load())
+    }
+
+    @Test
+    fun `pms chat screen creates default viewModel using KTX factory and loads persisted admin settings`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = AdminSettingsStore(context)
+        store.save(
+            AdminAutomationSettings(
+                keywordRules = AdminAutomationSettings.defaultKeywordRules() + KeywordCommandRule(
+                    trigger = "wifi",
+                    replyOrAction = "Guest Wi-Fi network is BedDesk-Guest.",
+                    isBuiltIn = false
+                )
+            )
+        )
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen()
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("chat_input_field").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chat_input_field").performTextInput("What is the wifi password?")
+        composeTestRule.onNodeWithTag("send_message_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Guest Wi-Fi network is BedDesk-Guest.")
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    @Test
     fun `edit reservation sheet renders edit labels updates fields and dismisses`() {
         val reservation = ReservationSummary(
             reservationId = "RES-101",
@@ -477,7 +556,7 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithText("New Reservation Details").assertIsDisplayed()
         composeTestRule.onNodeWithText("First Name *").assertIsDisplayed()
         composeTestRule.onNodeWithText("Last Name *").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Guest Email *").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Guest Email").assertIsDisplayed()
         composeTestRule.onNodeWithText("Guest Phone").assertIsDisplayed()
         composeTestRule.onNodeWithText("Check-in *").assertIsDisplayed()
         composeTestRule.onNodeWithText("Check-out *").assertIsDisplayed()
@@ -486,7 +565,7 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithText("First Name *").performTextInput("Devon")
         composeTestRule.onNodeWithText("Last Name *").performTextInput("Brooks")
-        composeTestRule.onNodeWithText("Guest Email *").performTextInput("devon@example.com")
+        composeTestRule.onNodeWithText("Guest Email").performTextInput("devon@example.com")
         composeTestRule.onNodeWithText("Guest Phone").performTextInput("+1-555-0144")
         composeTestRule.onNodeWithText("Check-in *").performTextInput("2026-11-22")
         composeTestRule.onNodeWithText("Check-out *").performTextInput("2026-11-25")
@@ -575,25 +654,28 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("send_message_button").performClick()
         composeTestRule.waitForIdle()
 
-        // Emit growing multi-line streaming chunks without changing messages.size
-        val chunk1 = (1..10).joinToString("\n") { "Briefing line $it: Room 10$it ready for arrival." }
-        streamChunks.tryEmit(chunk1)
+        // Emit growing multi-line streaming delta chunks without changing messages.size
+        val delta1 = (1..10).joinToString("\n") { "Briefing line $it: Room 10$it ready for arrival." }
+        streamChunks.tryEmit(delta1)
+        ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS)
         composeTestRule.waitForIdle()
 
-        val chunk2 = chunk1 + "\n" + (11..20).joinToString("\n") { "Briefing line $it: VIP amenity scheduled." }
-        streamChunks.tryEmit(chunk2)
+        val delta2 = "\n" + (11..20).joinToString("\n") { "Briefing line $it: VIP amenity scheduled." }
+        streamChunks.tryEmit(delta2)
+        ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS)
         composeTestRule.waitForIdle()
 
         // The list should stay scrolled to the bottom item (processing_indicator) automatically
         composeTestRule.onNodeWithTag("processing_indicator").assertIsDisplayed()
         composeTestRule.onNodeWithText("Cloudbeds Operations Desk").assertDoesNotExist()
 
-        // Scroll away to the top of the list and emit another streaming chunk
+        // Scroll away to the top of the list and emit another streaming delta chunk
         composeTestRule.onNodeWithTag("chat_message_list").performScrollToIndex(0)
         composeTestRule.waitForIdle()
 
-        val chunk3 = chunk2 + "\nFinal shift note: Night audit begins at 11 PM."
-        streamChunks.tryEmit(chunk3)
+        val delta3 = "\nFinal shift note: Night audit begins at 11 PM."
+        streamChunks.tryEmit(delta3)
+        ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS)
         composeTestRule.waitForIdle()
 
         // Auto-scroll should skip while scrolled away, keeping the top hero banner visible
@@ -704,6 +786,188 @@ class ExampleRobolectricTest {
         clearRatePlanNode.performScrollTo().performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Rate Plan: Best Available Rate").assertDoesNotExist()
+    }
+
+    @Test
+    fun `general reply coalesces rapid delta chunks without per-chunk uiState list copies and commits final text`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val deltas = listOf("Occupancy ", "is ", "75% ", "with ", "5 rooms available.")
+        val fakeAi = FakeAiOrchestrator(
+            nextPlan = BedDeskActionPlan(
+                intent = PmsIntent.GENERAL_REPLY,
+                assistantMessage = "Checking occupancy…"
+            ),
+            streamDeltas = deltas
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, fakeAi)
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val messageListUpdates = mutableListOf<List<String>>()
+        val collectorJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch {
+            var lastMessagesRef: Any? = null
+            viewModel.uiState.collect { state ->
+                if (state.messages !== lastMessagesRef) {
+                    lastMessagesRef = state.messages
+                    messageListUpdates.add(state.messages.map { "${it.text}|${it.isStreaming}" })
+                }
+            }
+        }
+        messageListUpdates.clear()
+
+        composeTestRule.onNodeWithTag("chat_input_field").performTextInput("What is our occupancy today?")
+        composeTestRule.onNodeWithTag("send_message_button").performClick()
+        composeTestRule.waitForIdle()
+        collectorJob.cancel()
+
+        val finalMessage = viewModel.uiState.value.messages.last()
+        assertEquals("Occupancy is 75% with 5 rooms available.", finalMessage.text)
+        assertFalse(finalMessage.isStreaming)
+        assertEquals(StreamingReplyState(), viewModel.streamingReplyState.value)
+
+        // Expected message list mutations: user message, assistant placeholder (isStreaming=true), final commit (isStreaming=false)
+        assertEquals(3, messageListUpdates.size)
+        composeTestRule.onNodeWithText("Occupancy is 75% with 5 rooms available.")
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun `general reply throttles live updates in streamingReplyState and renders live text before final commit`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val deltaChannel = Channel<String>(Channel.UNLIMITED)
+        val fakeAi = FakeAiOrchestrator(
+            nextPlan = BedDeskActionPlan(
+                intent = PmsIntent.GENERAL_REPLY,
+                assistantMessage = "Drafting reply…"
+            ),
+            streamFlowProvider = { deltaChannel.consumeAsFlow() }
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, fakeAi)
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("chat_input_field").performTextInput("Summarize arrivals")
+        composeTestRule.onNodeWithTag("send_message_button").performClick()
+
+        // Wait until placeholder message is inserted and streaming starts
+        composeTestRule.waitUntil(timeoutMillis = 3_000) {
+            viewModel.streamingReplyState.value.messageId != null
+        }
+        val activeMsgId = viewModel.streamingReplyState.value.messageId
+        assertNotNull(activeMsgId)
+
+        // Emit rapid delta chunks; they should coalesce and stay buffered until the 50ms flush window elapses
+        deltaChannel.trySend("Two arrivals ")
+        deltaChannel.trySend("scheduled today.")
+        ShadowLooper.idleMainLooper()
+        assertEquals("Drafting reply…", viewModel.streamingReplyState.value.text)
+
+        // Advance Robolectric main looper by 50ms to trigger the throttled flush
+        ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS)
+        composeTestRule.waitForIdle()
+
+        assertEquals("Two arrivals scheduled today.", viewModel.streamingReplyState.value.text)
+        assertEquals(activeMsgId, viewModel.streamingReplyState.value.messageId)
+        assertTrue(viewModel.uiState.value.messages.last().isStreaming)
+        // uiState message text still holds placeholder until final commit
+        assertEquals("Drafting reply…", viewModel.uiState.value.messages.last().text)
+        // PmsChatScreen binds live streaming text from streamingReplyState
+        composeTestRule.onNodeWithText("Two arrivals scheduled today.")
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        // Send a trailing delta and close immediately (< 50ms) to verify trailing flush on completion
+        deltaChannel.trySend(" All rooms ready.")
+        deltaChannel.close()
+        ShadowLooper.idleMainLooper()
+        composeTestRule.waitForIdle()
+
+        val committed = viewModel.uiState.value.messages.last()
+        assertEquals("Two arrivals scheduled today. All rooms ready.", committed.text)
+        assertFalse(committed.isStreaming)
+        assertNull(viewModel.streamingReplyState.value.messageId)
+        composeTestRule.onNodeWithText("Two arrivals scheduled today. All rooms ready.")
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun `general reply stream error after partial chunks commits accumulated text and clears streaming state`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val fakeAi = FakeAiOrchestrator(
+            nextPlan = BedDeskActionPlan(
+                intent = PmsIntent.GENERAL_REPLY,
+                assistantMessage = "Initial fallback."
+            ),
+            streamFlowProvider = {
+                flow {
+                    emit("Partial ")
+                    emit("response")
+                    throw RuntimeException("Stream interrupted")
+                }
+            }
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, fakeAi)
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("chat_input_field").performTextInput("Check house status")
+        composeTestRule.onNodeWithTag("send_message_button").performClick()
+        composeTestRule.waitForIdle()
+
+        val finalMessage = viewModel.uiState.value.messages.last()
+        assertEquals("Partial response", finalMessage.text)
+        assertFalse(finalMessage.isStreaming)
+        assertEquals(StreamingReplyState(), viewModel.streamingReplyState.value)
+    }
+
+    @Test
+    fun `general reply stream error before any chunks preserves assistantMessage and clears streaming state`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val fakeAi = FakeAiOrchestrator(
+            nextPlan = BedDeskActionPlan(
+                intent = PmsIntent.GENERAL_REPLY,
+                assistantMessage = "Fallback assistant reply."
+            ),
+            streamFlowProvider = {
+                flow {
+                    throw RuntimeException("Timeout before first token")
+                }
+            }
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, fakeAi)
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("chat_input_field").performTextInput("Check house status")
+        composeTestRule.onNodeWithTag("send_message_button").performClick()
+        composeTestRule.waitForIdle()
+
+        val finalMessage = viewModel.uiState.value.messages.last()
+        assertEquals("Fallback assistant reply.", finalMessage.text)
+        assertFalse(finalMessage.isStreaming)
+        assertEquals(StreamingReplyState(), viewModel.streamingReplyState.value)
     }
 
     @Test
@@ -1074,7 +1338,9 @@ private class FakeAiOrchestrator(
     ),
     private val planQueue: ArrayDeque<BedDeskActionPlan> = ArrayDeque(),
     private val planGate: CompletableDeferred<Unit>? = null,
-    private val customStreamFlow: Flow<String>? = null
+    private val streamDeltas: List<String>? = null,
+    private val customStreamFlow: Flow<String>? = null,
+    private val streamFlowProvider: ((String) -> Flow<String>)? = null
 ) : BedDeskAiOrchestrator() {
     override suspend fun planManagerAction(
         userMessage: String,
@@ -1092,7 +1358,9 @@ private class FakeAiOrchestrator(
     }
 
     override fun streamConciseReply(prompt: String): Flow<String> =
-        customStreamFlow ?: flowOf(nextPlan.assistantMessage)
+        streamFlowProvider?.invoke(prompt)
+            ?: customStreamFlow
+            ?: (streamDeltas ?: listOf(nextPlan.assistantMessage)).asFlow()
 }
 
 private class FakeCloudbedsRepository(

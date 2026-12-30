@@ -53,6 +53,7 @@ import com.example.R
 import com.example.data.model.DailyDashboardSummary
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
+import com.example.ui.theme.BedDeskTheme
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -328,7 +329,7 @@ private fun OccupancyRingGauge(
 ) {
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
     val progressColor = when {
-        occupancyPercent >= 85f -> MaterialTheme.colorScheme.tertiary
+        occupancyPercent >= 85f -> BedDeskTheme.extendedColors.positive
         occupancyPercent >= 50f -> MaterialTheme.colorScheme.secondary
         else -> MaterialTheme.colorScheme.primary
     }
@@ -503,8 +504,8 @@ private fun UpcomingCheckInRow(
                 Button(
                     onClick = onCheckIn,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.tertiary,
-                        contentColor = MaterialTheme.colorScheme.onTertiary
+                        containerColor = BedDeskTheme.extendedColors.positive,
+                        contentColor = BedDeskTheme.extendedColors.onPositive
                     ),
                     modifier = Modifier.testTag("dashboard_checkin_btn_${reservation.reservationId}")
                 ) {
