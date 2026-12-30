@@ -3,6 +3,7 @@ package com.example.data.repository
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
 import com.example.data.model.DailyDashboardSummary
+import com.example.data.model.FolioTransaction
 import com.example.data.model.PaymentReceipt
 import com.example.data.model.PropertySummary
 import com.example.data.model.RatePlan
@@ -11,9 +12,19 @@ import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 import com.example.data.remote.CloudbedsApiClient
 import com.example.data.remote.CloudbedsMcpClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicLong
 
 open class CloudbedsRepository(
     private val apiClient: CloudbedsApiClient = CloudbedsApiClient(),
@@ -23,10 +34,23 @@ open class CloudbedsRepository(
         const val DEFAULT_PROPERTY_ID = "177810"
     }
 
+    private class InFlightLookup(
+        val key: String,
+        val deferred: Deferred<Result<PropertySummary>>,
+        var activeWaiters: Int = 0
+    )
+
+    @Volatile
     private var cachedProperty: PropertySummary? = null
+
+    @Volatile
     private var manualPropertyId: String? =
         CloudbedsApiClient.resolveOptionalPropertyId() ?: DEFAULT_PROPERTY_ID
+
+    private val propertyEpoch = AtomicLong(0L)
     private val propertyMutex = Mutex()
+    private val lookupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightLookups = mutableMapOf<String, InFlightLookup>()
 
     open fun isApiKeyConfigured(): Boolean = apiClient.isApiKeyConfigured()
 
@@ -38,28 +62,98 @@ open class CloudbedsRepository(
 
     open fun setOverridePropertyId(propertyId: String) {
         val cleaned = propertyId.trim().takeIf { it.isNotBlank() }
+        val previous = manualPropertyId
         manualPropertyId = cleaned
+        if (cleaned != previous) {
+            propertyEpoch.incrementAndGet()
+        }
         if (cleaned != cachedProperty?.propertyId) {
             cachedProperty = null
         }
     }
 
     private suspend fun resolvePropertyDetails(forceRefresh: Boolean = false): Result<PropertySummary> {
-        val targetId = manualPropertyId?.takeIf { it.isNotBlank() }
+        val fastTargetId = manualPropertyId?.takeIf { it.isNotBlank() }
         if (!forceRefresh) {
             cachedProperty?.takeIf {
-                it.propertyId.isNotBlank() && (targetId == null || it.propertyId == targetId)
+                it.propertyId.isNotBlank() && (fastTargetId == null || it.propertyId == fastTargetId)
             }?.let { return Result.success(it) }
         }
-        return propertyMutex.withLock {
+
+        val lookup = propertyMutex.withLock {
+            val targetId = manualPropertyId?.takeIf { it.isNotBlank() }
+            val startEpoch = propertyEpoch.get()
             if (!forceRefresh) {
                 cachedProperty?.takeIf {
                     it.propertyId.isNotBlank() && (targetId == null || it.propertyId == targetId)
-                }?.let { return@withLock Result.success(it) }
+                }?.let { return Result.success(it) }
             }
-            val result = apiClient.getHotelDetails(targetId ?: cachedProperty?.propertyId)
-            result.getOrNull()?.let { cachedProperty = it }
-            result
+
+            val lookupKey = targetId.orEmpty()
+            val existing = if (!forceRefresh) {
+                inFlightLookups[lookupKey]?.takeIf { it.deferred.isActive }
+            } else {
+                null
+            }
+
+            if (existing != null) {
+                existing.activeWaiters++
+                existing
+            } else {
+                val requestPropertyId = targetId ?: cachedProperty?.propertyId
+                lateinit var created: InFlightLookup
+                val deferred = lookupScope.async(start = CoroutineStart.LAZY) {
+                    var result: Result<PropertySummary>? = null
+                    try {
+                        val fetched = apiClient.getHotelDetails(requestPropertyId)
+                        result = fetched
+                        fetched
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Result.failure<PropertySummary>(t).also { result = it }
+                    } finally {
+                        withContext(NonCancellable) {
+                            propertyMutex.withLock {
+                                if (inFlightLookups[lookupKey] === created) {
+                                    inFlightLookups.remove(lookupKey)
+                                }
+                                result?.getOrNull()?.let { summary ->
+                                    val currentTargetId = manualPropertyId?.takeIf { it.isNotBlank() }
+                                    if (currentTargetId == targetId && propertyEpoch.get() == startEpoch) {
+                                        cachedProperty = summary
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                created = InFlightLookup(
+                    key = lookupKey,
+                    deferred = deferred,
+                    activeWaiters = 1
+                )
+                inFlightLookups[lookupKey] = created
+                deferred.start()
+                created
+            }
+        }
+
+        return try {
+            lookup.deferred.await()
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                propertyMutex.withLock {
+                    lookup.activeWaiters--
+                    if (lookup.activeWaiters <= 0) {
+                        if (inFlightLookups[lookup.key] === lookup) {
+                            inFlightLookups.remove(lookup.key)
+                        }
+                        lookup.deferred.cancel()
+                    }
+                }
+            }
+            throw e
         }
     }
 
@@ -80,19 +174,12 @@ open class CloudbedsRepository(
         val propId = explicitId ?: propResult.getOrNull()?.propertyId?.takeIf { it.isNotBlank() }
         val dashResult = apiClient.getDailyDashboardSummary(todayDate, propId)
         if (dashResult.isFailure && propResult.isFailure && explicitId == null) {
-            val dashMsg = dashResult.exceptionOrNull()?.message.orEmpty()
-            val propMsg = propResult.exceptionOrNull()?.message.orEmpty()
-            val dashRoot = dashMsg.substringAfter(":", dashMsg).trim()
-            val propRoot = propMsg.substringAfter(":", propMsg).trim()
-            val combined = if (dashMsg.isNotBlank() && (propRoot.equals(dashRoot, ignoreCase = true) || dashMsg.contains(propMsg))) {
-                dashMsg
-            } else {
-                listOfNotNull(
-                    dashMsg.takeIf { it.isNotBlank() },
-                    propMsg.takeIf { it.isNotBlank() }?.let { "property: $it" }
-                ).joinToString(" | ")
-            }
-            return Result.failure(IllegalStateException(combined.ifBlank { "Unable to sync Cloudbeds dashboard." }))
+            val combined = CloudbedsApiClient.combineDistinctErrorMessages(
+                null to dashResult.exceptionOrNull()?.message,
+                "property" to propResult.exceptionOrNull()?.message,
+                fallback = "Unable to sync Cloudbeds dashboard."
+            )
+            return Result.failure(IllegalStateException(combined))
         }
         return dashResult
     }
@@ -100,7 +187,7 @@ open class CloudbedsRepository(
     open suspend fun refreshConnectionStatus(): CloudbedsConnectionStatus {
         val keyConfigured = apiClient.isApiKeyConfigured()
         val property = if (keyConfigured) {
-            resolvePropertyDetails(forceRefresh = cachedProperty == null).getOrNull()
+            resolvePropertyDetails(forceRefresh = false).getOrNull()
         } else {
             null
         }
@@ -125,7 +212,20 @@ open class CloudbedsRepository(
     }
 
     open suspend fun searchReservations(filter: ReservationSearchFilter): Result<List<ReservationSummary>> {
-        return apiClient.getReservations(filter, resolvePropertyId())
+        return searchReservationsPage(filter, pageNumber = 1).map { it.reservations }
+    }
+
+    open suspend fun searchReservationsPage(
+        filter: ReservationSearchFilter,
+        pageNumber: Int = 1,
+        pageSize: Int = com.example.data.model.ReservationSearchPage.DEFAULT_PAGE_SIZE
+    ): Result<com.example.data.model.ReservationSearchPage> {
+        return apiClient.getReservationsPage(
+            filter = filter,
+            propertyId = resolvePropertyId(),
+            pageNumber = pageNumber,
+            pageSize = pageSize
+        )
     }
 
     open suspend fun getReservationDetails(reservationId: String): Result<ReservationSummary> {
@@ -180,19 +280,13 @@ open class CloudbedsRepository(
         rateId: String,
         startDate: String,
         endDate: String,
-        rateAmount: Double? = null,
-        minLos: Int? = null,
-        maxLos: Int? = null,
-        stopSell: Boolean? = null
+        rateAmount: Double? = null
     ): Result<String> {
         return apiClient.postRateUpdate(
             rateId = rateId,
             startDate = startDate,
             endDate = endDate,
             rateAmount = rateAmount,
-            minLos = minLos,
-            maxLos = maxLos,
-            stopSell = stopSell,
             propertyId = resolvePropertyId()
         )
     }
@@ -202,6 +296,10 @@ open class CloudbedsRepository(
         endDate: String? = null
     ): Result<List<RoomTypeInfo>> {
         return apiClient.getRoomTypes(resolvePropertyId(), startDate, endDate)
+    }
+
+    open suspend fun getTransactions(reservationId: String): Result<List<FolioTransaction>> {
+        return apiClient.getTransactions(reservationId, resolvePropertyId())
     }
 
     open suspend fun processPayment(

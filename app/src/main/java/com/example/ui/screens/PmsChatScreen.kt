@@ -26,18 +26,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PriceChange
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ButtonDefaults
@@ -71,6 +72,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,6 +88,7 @@ import com.example.ui.components.AdminSettingsSheet
 import com.example.ui.components.ConnectionStatusSheet
 import com.example.ui.components.DashboardContent
 import com.example.ui.components.EditReservationSheet
+import com.example.ui.components.FolioDetailSheet
 import com.example.ui.components.GuidedBookingAttachmentCard
 import com.example.ui.components.GuidedBookingEditorSheet
 import com.example.ui.components.OperationsSummaryDashboard
@@ -274,7 +278,19 @@ private fun PmsChatScreenContent(
                             onPayReservation = { res ->
                                 viewModel.openSheet(ActiveSheet.ProcessPayment(res))
                             },
+                            onViewFolio = { res ->
+                                viewModel.openFolioSheet(res)
+                            },
+                            onRetryRefreshBalance = { receipt ->
+                                viewModel.retryRefreshBalanceForReceipt(
+                                    reservationId = receipt.reservationId,
+                                    transactionId = receipt.transactionId
+                                )
+                            },
                             onRefineSearch = { viewModel.openSheet(ActiveSheet.SearchReservations) },
+                            onLoadMoreReservations = { messageId ->
+                                viewModel.loadMoreReservations(messageId)
+                            },
                             onSelectRoomType = { room -> viewModel.selectBookingRoomType(room) },
                             onSelectBookingRatePlan = { plan -> viewModel.selectBookingRatePlan(plan) },
                             onOpenBookingEditor = {
@@ -508,6 +524,19 @@ private fun PmsChatScreenContent(
             )
         }
 
+        is ActiveSheet.ViewFolio -> {
+            val folioState = uiState.folioState
+                ?: com.example.ui.state.FolioSheetState(reservation = sheet.reservation)
+            FolioDetailSheet(
+                folioState = folioState,
+                onDismiss = { viewModel.closeSheet() },
+                onRetry = { viewModel.retryLoadFolio() },
+                onPay = { res ->
+                    viewModel.openSheet(ActiveSheet.ProcessPayment(res))
+                }
+            )
+        }
+
         ActiveSheet.ConnectionStatus -> {
             ConnectionStatusSheet(
                 status = uiState.connectionStatus,
@@ -574,26 +603,50 @@ private fun TopOperationsBar(
                             )
                         }
                     }
+                    val apiStatusLabel = stringResource(
+                        if (apiConfigured) R.string.api_status_ready else R.string.api_status_missing
+                    )
+                    val connectionModeLabel = stringResource(
+                        if (mcpReachable) R.string.connection_mode_mcp_live else R.string.connection_mode_cloudbeds_api
+                    )
+                    val connectionStatusDescription = stringResource(
+                        R.string.cd_connection_status_summary,
+                        propertyName,
+                        apiStatusLabel,
+                        connectionModeLabel
+                    )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
                             .clickable(onClick = onConnectionClick)
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = connectionStatusDescription
+                            }
                             .padding(vertical = 2.dp)
                             .testTag("connection_status_button")
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(if (apiConfigured) SageEmerald else AmberStatus)
+                        Icon(
+                            imageVector = if (apiConfigured) Icons.Default.CheckCircle else Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = if (apiConfigured) SageEmerald else AmberStatus,
+                            modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = "$propertyName • ${if (mcpReachable) "MCP Live" else "Cloudbeds API"}",
+                            text = apiStatusLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = "• $propertyName • $connectionModeLabel",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                     }
                 }
@@ -801,7 +854,10 @@ private fun ChatMessageRow(
     onCheckOut: (com.example.data.model.ReservationSummary) -> Unit,
     onEditReservation: (com.example.data.model.ReservationSummary) -> Unit,
     onPayReservation: (com.example.data.model.ReservationSummary) -> Unit,
+    onViewFolio: (com.example.data.model.ReservationSummary) -> Unit,
+    onRetryRefreshBalance: (com.example.data.model.PaymentReceipt) -> Unit,
     onRefineSearch: () -> Unit,
+    onLoadMoreReservations: (String) -> Unit,
     onSelectRoomType: (com.example.data.model.RoomTypeInfo) -> Unit,
     onSelectBookingRatePlan: (com.example.data.model.RatePlan) -> Unit,
     onOpenBookingEditor: () -> Unit,
@@ -881,7 +937,16 @@ private fun ChatMessageRow(
                         onCheckOut = onCheckOut,
                         onEdit = onEditReservation,
                         onPay = onPayReservation,
-                        onRefineSearch = onRefineSearch
+                        onViewFolio = onViewFolio,
+                        onRefineSearch = onRefineSearch,
+                        totalCount = attachment.totalCount,
+                        scannedCount = attachment.scannedCount,
+                        pageNumber = attachment.pageNumber,
+                        hasMorePages = attachment.hasMorePages,
+                        isLoadingMore = attachment.isLoadingMore,
+                        isLocalFilterFallback = attachment.isLocalFilterFallback,
+                        loadMoreError = attachment.loadMoreError,
+                        onLoadMore = { onLoadMoreReservations(message.id) }
                     )
                 }
 
@@ -891,7 +956,8 @@ private fun ChatMessageRow(
                         onCheckIn = { onCheckIn(attachment.reservation) },
                         onCheckOut = { onCheckOut(attachment.reservation) },
                         onEdit = { onEditReservation(attachment.reservation) },
-                        onPay = { onPayReservation(attachment.reservation) }
+                        onPay = { onPayReservation(attachment.reservation) },
+                        onViewFolio = { onViewFolio(attachment.reservation) }
                     )
                 }
 
@@ -917,7 +983,10 @@ private fun ChatMessageRow(
                 }
 
                 is ChatAttachment.PaymentReceiptCard -> {
-                    PaymentReceiptAttachmentCard(receipt = attachment.receipt)
+                    PaymentReceiptAttachmentCard(
+                        receipt = attachment.receipt,
+                        onRetryRefreshBalance = onRetryRefreshBalance
+                    )
                 }
 
                 is ChatAttachment.DashboardSummaryCard -> {
