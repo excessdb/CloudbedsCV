@@ -202,7 +202,7 @@ class AccessibilitySemanticsRobolectricTest {
         composeTestRule.onNodeWithTag("send_message_button").performClick()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("chat_processing_indicator")
+        composeTestRule.onNodeWithTag("processing_indicator")
             .performScrollTo()
             .assertIsDisplayed()
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
