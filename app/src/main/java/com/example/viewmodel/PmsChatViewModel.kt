@@ -63,6 +63,7 @@ class PmsChatViewModel(
 ) : ViewModel() {
 
     private val hasLocalAdminSettingsEdit = AtomicBoolean(false)
+    private val isDashboardRefreshInFlight = AtomicBoolean(false)
 
     private val _uiState = MutableStateFlow(
         PmsChatUiState(
@@ -232,8 +233,12 @@ class PmsChatViewModel(
 
     fun updateAdminSettings(updated: AdminAutomationSettings) {
         hasLocalAdminSettingsEdit.set(true)
-        adminSettingsStore?.save(updated)
         _uiState.update { it.copy(adminSettings = updated) }
+        adminSettingsStore?.let { store ->
+            viewModelScope.launch(ioDispatcher) {
+                store.save(updated)
+            }
+        }
     }
 
     fun addKeywordRule(trigger: String, reply: String) {
@@ -287,19 +292,27 @@ class PmsChatViewModel(
     }
 
     fun refreshDashboard(postToChat: Boolean = false) {
-        if (_uiState.value.isDashboardLoading) return
+        if (!isDashboardRefreshInFlight.compareAndSet(false, true)) return
+        _uiState.update { it.copy(isDashboardLoading = true, dashboardError = null) }
         val today = currentPropertyDate()
         viewModelScope.launch {
-            fetchDailyDashboard(
-                today = today,
-                manageLoadingFlag = true,
-                fallbackToCachedProperty = true,
-                expandDashboard = false,
-                postToChat = postToChat,
-                summaryTextBuilder = { summary ->
-                    "Daily occupancy is ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} (${summary.occupiedRooms}/${summary.totalRooms} rooms) with ${summary.arrivalsCount} arrivals today."
+            try {
+                fetchDailyDashboard(
+                    today = today,
+                    manageLoadingFlag = true,
+                    fallbackToCachedProperty = true,
+                    expandDashboard = false,
+                    postToChat = postToChat,
+                    summaryTextBuilder = { summary ->
+                        "Daily occupancy is ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} (${summary.occupiedRooms}/${summary.totalRooms} rooms) with ${summary.arrivalsCount} arrivals today."
+                    }
+                )
+            } finally {
+                isDashboardRefreshInFlight.set(false)
+                if (_uiState.value.isDashboardLoading) {
+                    _uiState.update { it.copy(isDashboardLoading = false) }
                 }
-            )
+            }
         }
     }
 
