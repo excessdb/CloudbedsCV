@@ -19,6 +19,8 @@ import com.example.data.model.RoomTypeInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -153,94 +155,132 @@ class CloudbedsApiClient(
                 throw propErr
             }
 
-            // 1. Fetch Cloudbeds dashboard metrics (with optional no-date retry)
-            val dashboardResult = fetchDashboardJson(effectivePropertyId, todayDate)
-            val dashboardJson = dashboardResult.getOrNull()
-
-            // Skip cascading fallback queries if auth/rate-limit/property-access already failed terminally on getDashboard
-            val dashErr = dashboardResult.exceptionOrNull()
-            val dashHardFailure = dashErr.isTerminalOrAuthFailure(includeForbidden = false)
-
-            // 2. Fetch rooms count for accurate denominator if getDashboard omits totals
-            val roomsCount = if (dashHardFailure) {
-                0
-            } else {
-                runCatchingCancellable {
-                    val roomsJson = getJson(
-                        endpoint = "getRooms",
-                        params = buildMap {
-                            if (!effectivePropertyId.isNullOrBlank()) put("propertyID", effectivePropertyId)
-                        }
+            // 1-3. Fetch dashboard metrics, room count, and today's arrivals concurrently once propertyID is known
+            val (dashboardResult, roomsCount, todayArrivalsResult) = coroutineScope {
+                val dashboardDeferred = async { fetchDashboardJson(effectivePropertyId, todayDate) }
+                val roomsDeferred = async { fetchRoomsCount(effectivePropertyId) }
+                val arrivalsDeferred = async {
+                    getReservations(
+                        filter = ReservationSearchFilter(
+                            checkInFrom = todayDate,
+                            checkInTo = todayDate
+                        ),
+                        propertyId = effectivePropertyId
                     )
-                    val arr = roomsJson.optJSONArray("data")
-                    var count = 0
-                    if (arr != null) {
-                        for (i in 0 until arr.length()) {
-                            val entry = arr.optJSONObject(i) ?: continue
-                            val nested = entry.optJSONArray("rooms")
-                            count += nested?.length() ?: 1
-                        }
-                    }
-                    count
-                }.getOrDefault(0)
-            }
-
-            // 3. Fetch today's arrivals (empty results are not failures)
-            val todayArrivalsResult = if (dashHardFailure) {
-                Result.failure(dashErr!!)
-            } else {
-                getReservations(
-                    filter = ReservationSearchFilter(
-                        checkInFrom = todayDate,
-                        checkInTo = todayDate
-                    ),
-                    propertyId = effectivePropertyId
+                }
+                Triple(
+                    dashboardDeferred.await(),
+                    roomsDeferred.await(),
+                    arrivalsDeferred.await()
                 )
             }
 
-            val occupiedCountFromDash = dashboardJson.optIntCompat(
+            val dashboardJson = dashboardResult.getOrNull()
+
+            // Abort immediately on terminal auth/rate-limit/property-access failures on getDashboard
+            val dashErr = dashboardResult.exceptionOrNull()
+            if (dashErr != null && dashErr.isTerminalOrAuthFailure(includeForbidden = false)) {
+                throw dashErr
+            }
+
+            val arrivalsErr = todayArrivalsResult.exceptionOrNull()
+            val arrivalsHardFailure = arrivalsErr.isTerminalOrAuthFailure(includeForbidden = false)
+
+            val dashOccupied = dashboardJson.optIntCompat(
                 "roomsOccupied",
                 "occupiedRooms",
                 "occupied",
                 "inHouseCount",
                 "inHouse"
             )
-            val inHouseCountFromDash = dashboardJson.optIntCompat(
+            val dashInHouse = dashboardJson.optIntCompat(
                 "inHouse",
                 "inHouseCount",
                 "inHouseGuests",
                 "stayoversToday"
             )
-            val needsInHouseFallback = occupiedCountFromDash == null || inHouseCountFromDash == null
+            val dashDepartures = dashboardJson.optIntCompat(
+                "departures",
+                "departuresToday",
+                "departureCount",
+                "departuresConfirmed"
+            )
 
-            // 4. Fetch currently checked-in / in-house count only when dashboard omits occupancy/in-house counts and earlier calls didn't fail terminally
-            val arrivalsErr = todayArrivalsResult.exceptionOrNull()
-            val arrivalsHardFailure = arrivalsErr.isTerminalOrAuthFailure(includeForbidden = false)
-            val inHouseResult = when {
-                dashHardFailure || arrivalsHardFailure -> Result.failure(arrivalsErr ?: dashErr!!)
-                !needsInHouseFallback -> Result.success(emptyList())
-                else -> getReservations(
-                    filter = ReservationSearchFilter(status = "checked_in"),
-                    propertyId = effectivePropertyId
-                )
-            }
+            // 4. Only query checked_in reservations when getDashboard failed or omitted occupancy/in-house counts
+            val needsInHouseFallback = dashOccupied == null || dashInHouse == null
+            val needsDeparturesFallback = dashDepartures == null
 
-            // Surface root failure only if getDashboard failed AND fallback reservation endpoints also failed
-            if (dashboardResult.isFailure && todayArrivalsResult.isFailure && (!needsInHouseFallback || inHouseResult.isFailure)) {
-                error(
-                    combineDistinctErrorMessages(
-                        null to dashboardResult.exceptionOrNull()?.message,
-                        "arrivals" to todayArrivalsResult.exceptionOrNull()?.message,
-                        "property" to propAttempt?.exceptionOrNull()?.message,
-                        fallback = "Unable to fetch Cloudbeds dashboard metrics."
+            val (inHouseResult, departuresReservations) = if (dashboardResult.isFailure && todayArrivalsResult.isFailure) {
+                val inHouseRes = if (arrivalsHardFailure) {
+                    Result.failure(arrivalsErr!!)
+                } else {
+                    getReservations(
+                        filter = ReservationSearchFilter(status = "checked_in"),
+                        propertyId = effectivePropertyId
                     )
-                )
+                }
+                // Surface root failure if getDashboard failed AND fallback reservation endpoints also failed
+                if (inHouseRes.isFailure) {
+                    error(
+                        combineDistinctErrorMessages(
+                            null to dashboardResult.exceptionOrNull()?.message,
+                            "arrivals" to todayArrivalsResult.exceptionOrNull()?.message,
+                            "property" to propAttempt?.exceptionOrNull()?.message,
+                            fallback = "Unable to fetch Cloudbeds dashboard metrics."
+                        )
+                    )
+                }
+                val departuresRes = if (needsDeparturesFallback && !arrivalsHardFailure) {
+                    getReservations(
+                        filter = ReservationSearchFilter(
+                            checkOutFrom = todayDate,
+                            checkOutTo = todayDate
+                        ),
+                        propertyId = effectivePropertyId
+                    ).getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                inHouseRes to departuresRes
+            } else {
+                coroutineScope {
+                    val inHouseDeferred = if (needsInHouseFallback && !arrivalsHardFailure) {
+                        async<Result<List<ReservationSummary>>> {
+                            getReservations(
+                                filter = ReservationSearchFilter(status = "checked_in"),
+                                propertyId = effectivePropertyId
+                            )
+                        }
+                    } else {
+                        null
+                    }
+                    val departuresDeferred = if (needsDeparturesFallback && !arrivalsHardFailure) {
+                        async<List<ReservationSummary>> {
+                            getReservations(
+                                filter = ReservationSearchFilter(
+                                    checkOutFrom = todayDate,
+                                    checkOutTo = todayDate
+                                ),
+                                propertyId = effectivePropertyId
+                            ).getOrDefault(emptyList())
+                        }
+                    } else {
+                        null
+                    }
+                    val inHouseRes = when {
+                        inHouseDeferred != null -> inHouseDeferred.await()
+                        needsInHouseFallback && arrivalsHardFailure -> Result.failure(arrivalsErr!!)
+                        else -> Result.success(emptyList())
+                    }
+                    val departuresRes = departuresDeferred?.await() ?: emptyList()
+                    inHouseRes to departuresRes
+                }
             }
 
             val todayArrivals = todayArrivalsResult.getOrDefault(emptyList())
             val inHouseReservations = inHouseResult.getOrDefault(emptyList())
 
-            val occupiedFromDash = occupiedCountFromDash ?: inHouseReservations.size
+            val occupiedFromDash = dashOccupied ?: inHouseReservations.size
 
             val totalRooms = dashboardJson.optIntCompat("totalRooms", "roomsTotal")
                 ?.takeIf { it > 0 }
@@ -292,22 +332,11 @@ class CloudbedsApiClient(
                     it.status == ReservationStatus.CHECKED_IN
             }
 
-            val departuresCount = dashboardJson.optIntCompat(
-                "departures",
-                "departuresToday",
-                "departureCount",
-                "departuresConfirmed"
-            ) ?: getReservations(
-                filter = ReservationSearchFilter(
-                    checkOutFrom = todayDate,
-                    checkOutTo = todayDate
-                ),
-                propertyId = effectivePropertyId
-            ).getOrDefault(emptyList()).count {
+            val departuresCount = dashDepartures ?: departuresReservations.count {
                 it.status != ReservationStatus.CANCELED && it.status != ReservationStatus.NO_SHOW
             }
 
-            val inHouseCount = inHouseCountFromDash ?: inHouseReservations.size
+            val inHouseCount = dashInHouse ?: inHouseReservations.size
 
             DailyDashboardSummary(
                 dateLabel = todayDate,
@@ -322,6 +351,26 @@ class CloudbedsApiClient(
             )
         }
     }
+
+    private suspend fun fetchRoomsCount(propertyId: String?): Int =
+        runCatchingCancellable {
+            val roomsJson = getJson(
+                endpoint = "getRooms",
+                params = buildMap {
+                    if (!propertyId.isNullOrBlank()) put("propertyID", propertyId)
+                }
+            )
+            val arr = roomsJson.optJSONArray("data")
+            var count = 0
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val entry = arr.optJSONObject(i) ?: continue
+                    val nested = entry.optJSONArray("rooms")
+                    count += nested?.length() ?: 1
+                }
+            }
+            count
+        }.getOrDefault(0)
 
     private suspend fun fetchDashboardJson(propertyId: String?, todayDate: String): Result<JSONObject> {
         val withDateParams = buildMap {
