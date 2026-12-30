@@ -33,6 +33,9 @@ import androidx.compose.ui.test.assertRangeInfoEquals
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -227,7 +230,7 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("reservation_confirmation_dialog").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("payment_reservation_id_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("payment_selected_guest_banner").assertIsDisplayed()
         composeTestRule.onNodeWithTag("payment_amount_input").assertIsDisplayed()
         assertEquals(ReservationStatus.CHECKED_IN, fakeRepo.reservations.first { it.reservationId == "RES-102" }.status)
     }
@@ -969,7 +972,7 @@ class ExampleRobolectricTest {
             .assertHasNoClickAction()
 
         // Booking draft pill is displayed, clickable, and opens the booking editor sheet
-        composeTestRule.onNodeWithText("Booking Draft (1/4)")
+        composeTestRule.onNodeWithText("Booking Draft (0/3 required)")
             .performScrollTo()
             .assertIsDisplayed()
             .assertHasClickAction()
@@ -988,7 +991,7 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithContentDescription(clearBookingCd).performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Booking Draft (1/4)").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Booking Draft (0/3 required)").assertDoesNotExist()
     }
 
     @Test
@@ -1191,7 +1194,11 @@ class ExampleRobolectricTest {
         // Tap Pay on unpaid departure opens ProcessPaymentSheet prefilled with reservation
         composeTestRule.onNodeWithTag("dashboard_pay_btn_RES-103").performScrollTo().performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("payment_reservation_id_input").assertTextContains("RES-103")
+        composeTestRule.onNodeWithTag("payment_selected_guest_banner").assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("#RES-103", substring = true) and hasAnyAncestor(hasTestTag("payment_selected_guest_banner")),
+            useUnmergedTree = true
+        ).assertIsDisplayed()
         composeTestRule.onNodeWithTag("payment_amount_input").assertTextContains("240.00")
 
         // Close sheet and tap Check Out on departing guest
@@ -1339,17 +1346,17 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithText("Last Name").assertIsDisplayed()
         composeTestRule.onNodeWithText("Guest Email").assertIsDisplayed()
         composeTestRule.onNodeWithText("Guest Phone").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Check-in (YYYY-MM-DD)").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Check-out (YYYY-MM-DD)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Stay Dates").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("edit_stay_date_range_field").assertIsDisplayed()
         composeTestRule.onNodeWithText("First Name *").assertDoesNotExist()
-        composeTestRule.onNodeWithText("Check-in *").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Stay Dates *").assertDoesNotExist()
 
         composeTestRule.onNodeWithText("First Name").performTextReplacement("Elena")
         composeTestRule.onNodeWithText("Last Name").performTextReplacement("Vega")
         composeTestRule.onNodeWithText("Guest Email").performTextReplacement("elena@example.com")
         composeTestRule.onNodeWithText("Guest Phone").performTextReplacement("+1-555-0199")
-        composeTestRule.onNodeWithText("Check-in (YYYY-MM-DD)").performTextReplacement("2026-12-01")
-        composeTestRule.onNodeWithText("Check-out (YYYY-MM-DD)").performTextReplacement("2026-12-05")
+        composeTestRule.onNodeWithTag("edit_stay_preset_tomorrow").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("save_reservation_edit_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
@@ -1358,8 +1365,9 @@ class ExampleRobolectricTest {
         assertEquals("Vega", savedLastName)
         assertEquals("elena@example.com", savedEmail)
         assertEquals("+1-555-0199", savedPhone)
-        assertEquals("2026-12-01", savedStartDate)
-        assertEquals("2026-12-05", savedEndDate)
+        assertTrue(!savedStartDate.isNullOrBlank())
+        assertTrue(!savedEndDate.isNullOrBlank())
+        assertTrue(savedEndDate!! > savedStartDate!!)
 
         composeTestRule.onNodeWithContentDescription("Close panel").performScrollTo().performClick()
         composeTestRule.waitForIdle()
@@ -1408,10 +1416,11 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithText("New Reservation Details").assertIsDisplayed()
         composeTestRule.onNodeWithText("First Name *").assertIsDisplayed()
         composeTestRule.onNodeWithText("Last Name *").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Guest Contact * (Email or Phone required)").assertIsDisplayed()
         composeTestRule.onNodeWithText("Guest Email").assertIsDisplayed()
         composeTestRule.onNodeWithText("Guest Phone").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Check-in *").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Check-out *").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Stay Dates *").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("booking_stay_date_range_field").assertIsDisplayed()
         composeTestRule.onNodeWithText("Check-in (YYYY-MM-DD)").assertDoesNotExist()
         composeTestRule.onNodeWithText("Check-out (YYYY-MM-DD)").assertDoesNotExist()
 
@@ -1419,8 +1428,7 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithText("Last Name *").performTextInput("Brooks")
         composeTestRule.onNodeWithText("Guest Email").performTextInput("devon@example.com")
         composeTestRule.onNodeWithText("Guest Phone").performTextInput("+1-555-0144")
-        composeTestRule.onNodeWithText("Check-in *").performTextInput("2026-11-22")
-        composeTestRule.onNodeWithText("Check-out *").performTextInput("2026-11-25")
+        composeTestRule.onNodeWithTag("booking_stay_preset_tomorrow").performScrollTo().performClick()
         composeTestRule.onNodeWithText("Deluxe King").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
@@ -1430,8 +1438,9 @@ class ExampleRobolectricTest {
         assertEquals("Brooks", savedDraft?.guestLastName)
         assertEquals("devon@example.com", savedDraft?.guestEmail)
         assertEquals("+1-555-0144", savedDraft?.guestPhone)
-        assertEquals("2026-11-22", savedDraft?.checkInDate)
-        assertEquals("2026-11-25", savedDraft?.checkOutDate)
+        assertTrue(!savedDraft?.checkInDate.isNullOrBlank())
+        assertTrue(!savedDraft?.checkOutDate.isNullOrBlank())
+        assertTrue(savedDraft!!.checkOutDate > savedDraft!!.checkInDate)
 
         composeTestRule.onNodeWithTag("sheet_create_booking_button").performScrollTo().assertIsEnabled()
         composeTestRule.onNodeWithTag("sheet_create_booking_button").performClick()

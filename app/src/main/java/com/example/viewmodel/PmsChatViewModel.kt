@@ -707,7 +707,10 @@ class PmsChatViewModel(
                         rateId = targetRateId,
                         startDate = plan.rateStartDate,
                         endDate = plan.rateEndDate,
-                        rateAmount = plan.rateAmount
+                        rateAmount = plan.rateAmount,
+                        minLos = plan.minLos,
+                        maxLos = plan.maxLos,
+                        stopSell = plan.stopSell
                     )
                     stagePendingAction(
                         action = action,
@@ -1187,7 +1190,10 @@ class PmsChatViewModel(
                         rateId = pending.rateId,
                         startDate = pending.startDate,
                         endDate = pending.endDate,
-                        rateAmount = pending.rateAmount
+                        rateAmount = pending.rateAmount,
+                        minLos = pending.minLos,
+                        maxLos = pending.maxLos,
+                        stopSell = pending.stopSell
                     )
                     is PendingPmsAction.ProcessPayment -> performProcessPayment(
                         reservationId = pending.reservationId,
@@ -1327,7 +1333,10 @@ class PmsChatViewModel(
         rateId: String,
         startDate: String,
         endDate: String,
-        rateAmount: Double?
+        rateAmount: Double?,
+        minLos: Int? = null,
+        maxLos: Int? = null,
+        stopSell: Boolean? = null
     ): PendingPmsAction.UpdateRatePlan {
         val currency = _uiState.value.connectionStatus.property?.currencyCode?.ifBlank { "USD" } ?: "USD"
         val details = buildList {
@@ -1335,6 +1344,9 @@ class PmsChatViewModel(
             add("Rate Plan ID" to "#$rateId")
             add("Dates" to "$startDate → $endDate")
             rateAmount?.let { add("Rate Amount" to PmsDateUtils.formatCurrency(it, currency)) }
+            minLos?.let { add("Min LOS" to "$it nights") }
+            maxLos?.let { add("Max LOS" to "$it nights") }
+            stopSell?.let { add("Stop Sell" to if (it) "On: stop new bookings" else "Off: reopen bookings") }
         }
         return PendingPmsAction.UpdateRatePlan(
             actionId = UUID.randomUUID().toString(),
@@ -1342,6 +1354,9 @@ class PmsChatViewModel(
             startDate = startDate,
             endDate = endDate,
             rateAmount = rateAmount,
+            minLos = minLos,
+            maxLos = maxLos,
+            stopSell = stopSell,
             title = "Confirm Rate Plan Update",
             summary = "Update rate plan #$rateId for $startDate → $endDate.",
             details = details
@@ -2191,36 +2206,148 @@ class PmsChatViewModel(
         }
     }
 
+    fun fetchRoomTypesForBooking(
+        startDate: String? = null,
+        endDate: String? = null
+    ) {
+        if (_uiState.value.isLoadingRoomTypes) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingRoomTypes = true, roomTypesError = null) }
+            try {
+                repository.getRoomTypes(
+                    startDate = startDate?.trim()?.takeIf { it.isNotBlank() },
+                    endDate = endDate?.trim()?.takeIf { it.isNotBlank() }
+                ).fold(
+                    onSuccess = { fetched ->
+                        _uiState.update {
+                            it.copy(
+                                cachedRoomTypes = fetched,
+                                isLoadingRoomTypes = false,
+                                roomTypesError = if (fetched.isEmpty()) {
+                                    "No room types returned by Cloudbeds."
+                                } else {
+                                    null
+                                }
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        _uiState.update {
+                            it.copy(
+                                isLoadingRoomTypes = false,
+                                roomTypesError = "Couldn't load room types from Cloudbeds. Check your connection and retry."
+                            )
+                        }
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            }
+        }
+    }
+
+    suspend fun searchReservationsForPayment(query: String): Result<List<ReservationSummary>> {
+        val cleaned = query.trim()
+        if (cleaned.isBlank()) return Result.success(_uiState.value.recentReservations)
+        val looksLikeId = cleaned.all { it.isDigit() || it == '-' || it == '_' } ||
+            cleaned.startsWith("RES", ignoreCase = true)
+        val filter = if (looksLikeId) {
+            ReservationSearchFilter(reservationId = cleaned)
+        } else {
+            ReservationSearchFilter(guestName = cleaned)
+        }
+        val primary = repository.searchReservations(filter)
+        val resolved = if (primary.isSuccess && primary.getOrNull().isNullOrEmpty() && looksLikeId) {
+            repository.getReservationDetails(cleaned).map { listOf(it) }.recoverCatching {
+                repository.searchReservations(ReservationSearchFilter(guestName = cleaned))
+                    .getOrDefault(emptyList())
+            }
+        } else {
+            primary
+        }
+        resolved.getOrNull()?.let { cacheReservations(it) }
+        return resolved
+    }
+
+    fun updateRatePlan(
+        rateId: String,
+        startDate: String,
+        endDate: String,
+        rateAmount: Double?,
+        minLos: Int?,
+        maxLos: Int?,
+        stopSell: Boolean?
+    ) {
+        val sheet = _uiState.value.activeSheet as? ActiveSheet.EditRatePlan
+        launchProcessingAction(
+            fromSheet = sheet != null,
+            beforeLaunch = {
+                // This submission replaces a rate change the assistant is still waiting on
+                cancelSupersededPendingAction {
+                    it is PendingPmsAction.UpdateRatePlan && it.rateId == rateId
+                }
+            }
+        ) {
+            performUpdateRatePlan(
+                rateId = rateId,
+                startDate = startDate,
+                endDate = endDate,
+                rateAmount = rateAmount,
+                minLos = minLos,
+                maxLos = maxLos,
+                stopSell = stopSell,
+                sheet = sheet
+            )
+        }
+    }
+
     private suspend fun performUpdateRatePlan(
         rateId: String,
         startDate: String,
         endDate: String,
-        rateAmount: Double?
+        rateAmount: Double?,
+        minLos: Int? = null,
+        maxLos: Int? = null,
+        stopSell: Boolean? = null,
+        sheet: ActiveSheet? = null
     ) {
         repository.updateRatePlan(
             rateId = rateId,
             startDate = startDate,
             endDate = endDate,
-            rateAmount = rateAmount
+            rateAmount = rateAmount,
+            minLos = minLos,
+            maxLos = maxLos,
+            stopSell = stopSell
         ).fold(
             onSuccess = { msg ->
+                closeSheetIfStill(sheet)
                 appendAssistantMessage(
-                    text = "Rate plan #$rateId updated for $startDate → $endDate.",
+                    text = if (startDate == endDate) {
+                        "Rate plan #$rateId updated for $startDate."
+                    } else {
+                        "Rate plan #$rateId updated for $startDate through $endDate."
+                    },
                     toolBadge = HospitalityCopyPresenter.badgeForOperation("postRate"),
                     attachment = ChatAttachment.RateUpdateConfirmation(rateId, msg)
                 )
             },
             onFailure = { err ->
-                appendApiError(
-                    operation = "postRate",
-                    err = err,
-                    retryAction = ErrorRecoveryAction.RetryUpdateRatePlan(
-                        rateId = rateId,
-                        startDate = startDate,
-                        endDate = endDate,
-                        rateAmount = rateAmount
+                if (!showSheetError(sheet, "postRate", err)) {
+                    appendApiError(
+                        operation = "postRate",
+                        err = err,
+                        retryAction = ErrorRecoveryAction.RetryUpdateRatePlan(
+                            rateId = rateId,
+                            startDate = startDate,
+                            endDate = endDate,
+                            rateAmount = rateAmount,
+                            minLos = minLos,
+                            maxLos = maxLos,
+                            stopSell = stopSell
+                        )
                     )
-                )
+                }
             }
         )
     }
@@ -2425,7 +2552,10 @@ class PmsChatViewModel(
                 rateId = action.rateId,
                 startDate = action.startDate,
                 endDate = action.endDate,
-                rateAmount = action.rateAmount
+                rateAmount = action.rateAmount,
+                minLos = action.minLos,
+                maxLos = action.maxLos,
+                stopSell = action.stopSell
             ) to "Please review and confirm this rate plan update before it is sent to Cloudbeds."
 
             is ErrorRecoveryAction.RetryProcessPayment -> paymentAction(
