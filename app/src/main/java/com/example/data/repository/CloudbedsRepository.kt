@@ -11,6 +11,8 @@ import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 import com.example.data.remote.CloudbedsApiClient
 import com.example.data.remote.CloudbedsMcpClient
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
@@ -23,6 +25,7 @@ open class CloudbedsRepository(
         const val DEFAULT_PROPERTY_ID = "177810"
     }
 
+    @Volatile
     private var cachedProperty: PropertySummary? = null
     private var manualPropertyId: String? =
         CloudbedsApiClient.resolveOptionalPropertyId() ?: DEFAULT_PROPERTY_ID
@@ -76,10 +79,26 @@ open class CloudbedsRepository(
             return apiClient.getDailyDashboardSummary(todayDate, null)
         }
         val explicitId = manualPropertyId?.takeIf { it.isNotBlank() }
+        if (explicitId != null) {
+            val hasMatchingCache = cachedProperty?.let {
+                it.propertyId.isNotBlank() && it.propertyId == explicitId
+            } == true
+            if (hasMatchingCache) {
+                return apiClient.getDailyDashboardSummary(todayDate, explicitId)
+            }
+            return coroutineScope {
+                val propDeferred = async { resolvePropertyDetails(forceRefresh = false) }
+                val dashDeferred = async { apiClient.getDailyDashboardSummary(todayDate, explicitId) }
+                val dashResult = dashDeferred.await()
+                propDeferred.await()
+                dashResult
+            }
+        }
+
         val propResult = resolvePropertyDetails(forceRefresh = false)
-        val propId = explicitId ?: propResult.getOrNull()?.propertyId?.takeIf { it.isNotBlank() }
+        val propId = propResult.getOrNull()?.propertyId?.takeIf { it.isNotBlank() }
         val dashResult = apiClient.getDailyDashboardSummary(todayDate, propId)
-        if (dashResult.isFailure && propResult.isFailure && explicitId == null) {
+        if (dashResult.isFailure && propResult.isFailure) {
             val dashMsg = dashResult.exceptionOrNull()?.message.orEmpty()
             val propMsg = propResult.exceptionOrNull()?.message.orEmpty()
             val dashRoot = dashMsg.substringAfter(":", dashMsg).trim()
