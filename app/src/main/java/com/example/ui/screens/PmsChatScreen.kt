@@ -279,6 +279,7 @@ private fun PmsChatScreenContent(
                         ?: "Cloudbeds PMS",
                     apiConfigured = uiState.connectionStatus.apiKeyConfigured,
                     mcpReachable = uiState.connectionStatus.mcpReachable,
+                    isProcessing = uiState.isProcessing,
                     onConnectionClick = { viewModel.openSheet(ActiveSheet.ConnectionStatus) },
                     onAdminSettingsClick = { viewModel.openSheet(ActiveSheet.AdminSettings) }
                 )
@@ -337,7 +338,8 @@ private fun PmsChatScreenContent(
                         item(key = "hero_welcome") {
                             ConciergeHeroBanner(
                                 onPromptClick = { prompt -> viewModel.sendUserMessage(prompt) },
-                                onDismiss = { isHeroBannerDismissed = true }
+                                onDismiss = { isHeroBannerDismissed = true },
+                                isProcessing = uiState.isProcessing
                             )
                         }
                     }
@@ -349,6 +351,9 @@ private fun PmsChatScreenContent(
                             isLoading = uiState.isDashboardLoading,
                             errorMessage = uiState.dashboardError,
                             expanded = uiState.isDashboardExpanded,
+                            isProcessing = uiState.isProcessing,
+                            pendingReservationIds = uiState.pendingReservationIds,
+                            pendingStatusChange = uiState.pendingStatusChange,
                             onToggleExpand = { viewModel.toggleDashboardExpanded() },
                             onRefresh = { viewModel.refreshDashboard(postToChat = false) },
                             onCheckIn = { res -> viewModel.requestCheckInConfirmation(res) },
@@ -369,15 +374,16 @@ private fun PmsChatScreenContent(
                         } else {
                             message
                         }
+                        val needsProcessingState = message.attachment is ChatAttachment.ReservationsList ||
+                            message.attachment is ChatAttachment.ReservationDetail ||
+                            message.attachment is ChatAttachment.GuidedBookingCard ||
+                            message.attachment is ChatAttachment.DashboardSummaryCard ||
+                            message.attachment is ChatAttachment.PendingActionConfirmationCard
                         ChatMessageRow(
                             message = displayMessage,
-                            isProcessing = if (message.attachment is ChatAttachment.GuidedBookingCard ||
-                                message.attachment is ChatAttachment.PendingActionConfirmationCard
-                            ) {
-                                uiState.isProcessing
-                            } else {
-                                false
-                            },
+                            isProcessing = if (needsProcessingState) uiState.isProcessing else false,
+                            pendingReservationIds = if (needsProcessingState) uiState.pendingReservationIds else emptySet(),
+                            pendingStatusChange = if (needsProcessingState) uiState.pendingStatusChange else null,
                             onCheckIn = onCheckIn,
                             onCheckOut = onCheckOut,
                             onEditReservation = onEditReservation,
@@ -444,6 +450,7 @@ private fun PmsChatScreenContent(
     when (val sheet = uiState.activeSheet) {
         ActiveSheet.SearchReservations -> {
             SearchReservationsSheet(
+                isProcessing = uiState.isProcessing,
                 onDismiss = { viewModel.closeSheet() },
                 onSearch = { filter -> viewModel.searchReservations(filter) }
             )
@@ -452,6 +459,7 @@ private fun PmsChatScreenContent(
         is ActiveSheet.EditReservation -> {
             EditReservationSheet(
                 reservation = sheet.reservation,
+                isProcessing = uiState.isProcessing,
                 onDismiss = { viewModel.closeSheet() },
                 onSave = { status, first, last, email, phone, start, end, notes ->
                     val isCanceling = ReservationStatus.fromApi(status) == ReservationStatus.CANCELED &&
@@ -493,6 +501,7 @@ private fun PmsChatScreenContent(
                 initialDraft = draft,
                 roomTypes = uiState.cachedRoomTypes,
                 ratePlans = uiState.cachedRatePlans,
+                isProcessing = uiState.isProcessing,
                 onDismiss = { viewModel.closeSheet() },
                 onSaveDraft = { updated ->
                     viewModel.updateBookingDraft(updated)
@@ -508,6 +517,7 @@ private fun PmsChatScreenContent(
         is ActiveSheet.ProcessPayment -> {
             ProcessPaymentSheet(
                 reservation = sheet.reservation,
+                isProcessing = uiState.isProcessing,
                 onDismiss = { viewModel.closeSheet() },
                 onSubmitPayment = { resId, amount, method, note, isDeposit ->
                     viewModel.processPayment(resId, amount, method, note, isDeposit)
@@ -776,6 +786,7 @@ private fun ChatComposerBar(
     ) {
         Column(modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)) {
             QuickActionChipsRow(
+                isProcessing = isProcessing,
                 onSearchClick = onSearchClick,
                 onNewBookingClick = onNewBookingClick,
                 onRatePlansClick = onRatePlansClick,
@@ -852,6 +863,7 @@ private fun ChatComposer(
 
 @Composable
 private fun QuickActionChipsRow(
+    isProcessing: Boolean,
     onSearchClick: () -> Unit,
     onNewBookingClick: () -> Unit,
     onRatePlansClick: () -> Unit,
@@ -896,6 +908,7 @@ private fun QuickActionChipsRow(
         quickActions.forEach { action ->
             AssistChip(
                 onClick = action.onClick,
+                enabled = !isProcessing,
                 label = { Text(action.label) },
                 leadingIcon = {
                     Icon(
@@ -915,6 +928,7 @@ private fun TopOperationsBar(
     propertyName: String,
     apiConfigured: Boolean,
     mcpReachable: Boolean,
+    isProcessing: Boolean = false,
     onConnectionClick: () -> Unit,
     onAdminSettingsClick: () -> Unit
 ) {
@@ -970,6 +984,7 @@ private fun TopOperationsBar(
                     AccessibleActionSurface(
                         actionLabel = "Open connection status",
                         onClick = onConnectionClick,
+                        enabled = !isProcessing,
                         color = Color.Transparent,
                         shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
@@ -1015,6 +1030,7 @@ private fun TopOperationsBar(
 
                 OutlinedButton(
                     onClick = onAdminSettingsClick,
+                    enabled = !isProcessing,
                     shape = RoundedCornerShape(999.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     colors = ButtonDefaults.outlinedButtonColors(
@@ -1044,7 +1060,8 @@ private fun TopOperationsBar(
 @Composable
 private fun ConciergeHeroBanner(
     onPromptClick: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    isProcessing: Boolean = false
 ) {
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -1103,18 +1120,35 @@ private fun ConciergeHeroBanner(
                 listOf(
                     "Show confirmed arrivals today",
                     "Check property details"
-                ).forEach { prompt ->
+                ).forEachIndexed { index, prompt ->
                     AccessibleActionSurface(
                         actionLabel = "Send quick prompt",
                         onClick = { onPromptClick(prompt) },
+                        enabled = !isProcessing,
                         shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        color = if (isProcessing) {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isProcessing) {
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                            } else {
+                                MaterialTheme.colorScheme.outline
+                            }
+                        ),
+                        modifier = Modifier.testTag("hero_prompt_pill_$index")
                     ) {
                         Text(
                             text = prompt,
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = if (isProcessing) {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                         )
                     }
@@ -1237,6 +1271,8 @@ private fun DismissibleContextPill(
 internal fun ChatMessageRow(
     message: ChatMessage,
     isProcessing: Boolean,
+    pendingReservationIds: Set<String> = emptySet(),
+    pendingStatusChange: com.example.data.model.ReservationStatus? = null,
     onCheckIn: (com.example.data.model.ReservationSummary) -> Unit,
     onCheckOut: (com.example.data.model.ReservationSummary) -> Unit,
     onEditReservation: (com.example.data.model.ReservationSummary) -> Unit,
@@ -1336,6 +1372,9 @@ internal fun ChatMessageRow(
                     ReservationsListAttachmentCard(
                         reservations = attachment.reservations,
                         filter = attachment.filter,
+                        isProcessing = isProcessing,
+                        pendingReservationIds = pendingReservationIds,
+                        pendingStatusChange = pendingStatusChange,
                         onCheckIn = onCheckIn,
                         onCheckOut = onCheckOut,
                         onEdit = onEditReservation,
@@ -1356,6 +1395,9 @@ internal fun ChatMessageRow(
                 is ChatAttachment.ReservationDetail -> {
                     ReservationCard(
                         reservation = attachment.reservation,
+                        isProcessing = isProcessing,
+                        isPending = attachment.reservation.reservationId in pendingReservationIds,
+                        pendingStatusChange = pendingStatusChange,
                         onCheckIn = { onCheckIn(attachment.reservation) },
                         onCheckOut = { onCheckOut(attachment.reservation) },
                         onEdit = { onEditReservation(attachment.reservation) },
@@ -1405,6 +1447,9 @@ internal fun ChatMessageRow(
                         Box(modifier = Modifier.padding(14.dp)) {
                             DashboardContent(
                                 summary = attachment.summary,
+                                isProcessing = isProcessing,
+                                pendingReservationIds = pendingReservationIds,
+                                pendingStatusChange = pendingStatusChange,
                                 onCheckIn = onCheckIn,
                                 onCheckOut = onCheckOut,
                                 onPay = onPayReservation,
