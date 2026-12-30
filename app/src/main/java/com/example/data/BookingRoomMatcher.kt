@@ -27,6 +27,25 @@ object PmsDateUtils {
     private const val ISO_PATTERN = "yyyy-MM-dd"
     private val ISO_DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
     private const val MILLIS_PER_DAY = 24L * 60L * 60L * 1000L
+    private val utcTimeZone: TimeZone = TimeZone.getTimeZone("UTC")
+
+    private val utcIsoFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
+                isLenient = false
+                timeZone = utcTimeZone
+            }
+    }
+
+    private val localIsoFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat(ISO_PATTERN, Locale.US)
+    }
+
+    private val weekdayFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat("EEEE", Locale.US)
+    }
 
     fun todayIso(timezoneId: String? = null, now: Date = Date()): String {
         val fmt = isoFormatter(timezoneId)
@@ -35,8 +54,8 @@ object PmsDateUtils {
 
     fun todayWithWeekday(timezoneId: String? = null, now: Date = Date()): String {
         val dateStr = todayIso(timezoneId, now)
-        val dayFmt = SimpleDateFormat("EEEE", Locale.US).apply {
-            resolveTimeZone(timezoneId)?.let { timeZone = it }
+        val dayFmt = requireNotNull(weekdayFormatter.get()).apply {
+            timeZone = resolveTimeZone(timezoneId) ?: TimeZone.getDefault()
         }
         return "$dateStr (${dayFmt.format(now)})"
     }
@@ -44,11 +63,11 @@ object PmsDateUtils {
     fun parseIsoDateToUtcMillis(isoDate: String): Long? {
         val cleaned = isoDate.trim()
         if (!ISO_DATE_REGEX.matches(cleaned)) return null
-        return runCatching { utcIsoFormatter().parse(cleaned)?.time }.getOrNull()
+        return runCatching { requireNotNull(utcIsoFormatter.get()).parse(cleaned)?.time }.getOrNull()
     }
 
     fun formatUtcMillisToIsoDate(utcMillis: Long): String =
-        utcIsoFormatter().format(Date(utcMillis))
+        requireNotNull(utcIsoFormatter.get()).format(Date(utcMillis))
 
     fun isValidIsoDate(isoDate: String): Boolean =
         parseIsoDateToUtcMillis(isoDate) != null
@@ -134,11 +153,27 @@ object PmsDateUtils {
 
     fun addDaysIso(isoDate: String, days: Int): String {
         val parsedMillis = parseIsoDateToUtcMillis(isoDate)
-        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+        val cal = Calendar.getInstance(utcTimeZone).apply {
             time = if (parsedMillis != null) Date(parsedMillis) else Date()
             add(Calendar.DAY_OF_MONTH, days)
         }
-        return utcIsoFormatter().format(cal.time)
+        return requireNotNull(utcIsoFormatter.get()).format(cal.time)
+    }
+
+    fun normalizeIsoDateRange(
+        startDate: String?,
+        endDate: String?,
+        defaultStartDate: String = todayIso()
+    ): Pair<String, String> {
+        val effectiveStart = startDate?.trim()?.takeIf { it.isNotBlank() }
+            ?: defaultStartDate.trim().ifBlank { todayIso() }
+        val candidateEnd = endDate?.trim()?.takeIf { it.isNotBlank() }
+        val effectiveEnd = if (candidateEnd != null && candidateEnd > effectiveStart) {
+            candidateEnd
+        } else {
+            addDaysIso(effectiveStart, 1)
+        }
+        return effectiveStart to effectiveEnd
     }
 
     fun calculateNights(startDate: String, endDate: String): Int {
@@ -151,15 +186,9 @@ object PmsDateUtils {
     fun formatCurrency(amount: Double, currencyCode: String): String =
         CurrencyFormatter.format(amount, currencyCode)
 
-    private fun utcIsoFormatter(): SimpleDateFormat =
-        SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
-            isLenient = false
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
-
     private fun isoFormatter(timezoneId: String?): SimpleDateFormat =
-        SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
-            resolveTimeZone(timezoneId)?.let { timeZone = it }
+        requireNotNull(localIsoFormatter.get()).apply {
+            timeZone = resolveTimeZone(timezoneId) ?: TimeZone.getDefault()
         }
 
     private fun resolveTimeZone(timezoneId: String?): TimeZone? {
@@ -191,30 +220,34 @@ object BookingRoomMatcher {
         RegexOption.IGNORE_CASE
     )
 
-    fun inferBedCount(roomTypeName: String, description: String = ""): Int? {
-        val text = "$roomTypeName $description".trim()
+    fun inferBedCount(roomTypeName: String, description: String = ""): Int? =
+        extractBedCount(roomTypeName, description, distinguishFourBeds = true)
+
+    fun parseRequestedBedCount(bedPreference: String, roomQuery: String = ""): Int? =
+        extractBedCount(bedPreference, roomQuery, distinguishFourBeds = false)
+
+    private fun extractBedCount(
+        primary: String,
+        secondary: String,
+        distinguishFourBeds: Boolean
+    ): Int? {
+        val text = "$primary $secondary".trim()
         if (text.isBlank()) return null
 
         val threeMatch = threePlusBedRegex.find(text)
         if (threeMatch != null) {
-            return when (threeMatch.groupValues[1].lowercase(Locale.US)) {
-                "4", "four" -> 4
-                else -> 3
+            return if (distinguishFourBeds) {
+                when (threeMatch.groupValues[1].lowercase(Locale.US)) {
+                    "4", "four" -> 4
+                    else -> 3
+                }
+            } else {
+                3
             }
         }
         if (explicitOneBedRegex.containsMatchIn(text)) return 1
         if (twoBedRegex.containsMatchIn(text)) return 2
         if (oneBedRegex.containsMatchIn(text)) return 1
-        return null
-    }
-
-    fun parseRequestedBedCount(bedPreference: String, roomQuery: String = ""): Int? {
-        val combined = "$bedPreference $roomQuery".trim()
-        if (combined.isBlank()) return null
-        if (threePlusBedRegex.containsMatchIn(combined)) return 3
-        if (explicitOneBedRegex.containsMatchIn(combined)) return 1
-        if (twoBedRegex.containsMatchIn(combined)) return 2
-        if (oneBedRegex.containsMatchIn(combined)) return 1
         return null
     }
 

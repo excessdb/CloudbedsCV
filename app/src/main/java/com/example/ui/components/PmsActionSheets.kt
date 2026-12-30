@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
@@ -43,7 +42,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -58,6 +56,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,6 +87,8 @@ fun SearchReservationsSheet(
     var reservationId by remember { mutableStateOf("") }
     var checkInFrom by remember { mutableStateOf("") }
     var checkInTo by remember { mutableStateOf("") }
+    var checkInFromError by remember { mutableStateOf<String?>(null) }
+    var checkInToError by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("") }
 
     PmsModalSheet(
@@ -94,34 +96,51 @@ fun SearchReservationsSheet(
         onDismiss = onDismiss,
         verticalSpacing = 12.dp
     ) {
-        OutlinedTextField(
+        FormErrorSummary(
+            errors = listOfNotNull(checkInFromError, checkInToError),
+            modifier = Modifier.testTag("search_error_summary")
+        )
+
+        AccessibleOutlinedTextField(
             value = guestName,
             onValueChange = { guestName = it },
-            label = { Text("Guest Name or Email") },
+            label = "Guest Name or Email",
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("search_guest_name_input")
         )
-        OutlinedTextField(
+        AccessibleOutlinedTextField(
             value = reservationId,
             onValueChange = { reservationId = it },
-            label = { Text("Reservation ID") },
+            label = "Reservation ID",
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("search_reservation_id_input")
         )
         val dateRangeError = PmsDateUtils.validateSearchDateRange(checkInFrom, checkInTo)
-        val isFromError = checkInFrom.isNotBlank() && !PmsDateUtils.isValidIsoDate(checkInFrom)
+        val isFromError = (checkInFrom.isNotBlank() && !PmsDateUtils.isValidIsoDate(checkInFrom)) ||
+            checkInFromError != null
         val isToError = (checkInTo.isNotBlank() && !PmsDateUtils.isValidIsoDate(checkInTo)) ||
-            (dateRangeError != null && !isFromError)
+            (dateRangeError != null && !isFromError) ||
+            checkInToError != null
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PmsDatePickerField(
                 value = checkInFrom,
-                onDateSelected = { checkInFrom = it },
+                onDateSelected = {
+                    checkInFrom = it
+                    if (checkInFromError != null) checkInFromError = null
+                    if (checkInToError != null &&
+                        FormValidation.validateIsoDate(checkInTo, "Check-in To") == null
+                    ) {
+                        checkInToError = null
+                    }
+                },
                 label = "Check-in From",
+                errorText = checkInFromError,
+                semanticError = checkInFromError ?: if (isFromError) dateRangeError else null,
                 isError = isFromError,
                 allowClear = true,
                 initialDisplayedMonthMillis = PmsDateUtils.parseIsoDateToUtcMillis(checkInTo),
@@ -131,8 +150,13 @@ fun SearchReservationsSheet(
             )
             PmsDatePickerField(
                 value = checkInTo,
-                onDateSelected = { checkInTo = it },
+                onDateSelected = {
+                    checkInTo = it
+                    if (checkInToError != null) checkInToError = null
+                },
                 label = "Check-in To",
+                errorText = checkInToError,
+                semanticError = checkInToError ?: if (isToError) dateRangeError else null,
                 isError = isToError,
                 allowClear = true,
                 initialDisplayedMonthMillis = PmsDateUtils.parseIsoDateToUtcMillis(checkInFrom),
@@ -191,15 +215,40 @@ fun SearchReservationsSheet(
         Spacer(modifier = Modifier.height(4.dp))
         Button(
             onClick = {
-                onSearch(
-                    ReservationSearchFilter(
-                        guestName = guestName.trim(),
-                        reservationId = reservationId.trim(),
-                        checkInFrom = checkInFrom.trim(),
-                        checkInTo = checkInTo.trim(),
-                        status = status
-                    )
+                val fromErr = FormValidation.validateIsoDate(
+                    value = checkInFrom,
+                    fieldName = "Check-in From",
+                    required = false
                 )
+                val toFormatErr = FormValidation.validateIsoDate(
+                    value = checkInTo,
+                    fieldName = "Check-in To",
+                    required = false
+                )
+                val rangeErr = if (fromErr == null && toFormatErr == null) {
+                    FormValidation.validateDateRange(
+                        startDate = checkInFrom,
+                        endDate = checkInTo,
+                        allowEqual = true,
+                        startLabel = "Check-in From",
+                        endLabel = "Check-in To"
+                    )
+                } else {
+                    null
+                }
+                checkInFromError = fromErr
+                checkInToError = toFormatErr ?: rangeErr
+                if (fromErr == null && checkInToError == null) {
+                    onSearch(
+                        ReservationSearchFilter(
+                            guestName = guestName.trim(),
+                            reservationId = reservationId.trim(),
+                            checkInFrom = checkInFrom.trim(),
+                            checkInTo = checkInTo.trim(),
+                            status = status
+                        )
+                    )
+                }
             },
             enabled = dateRangeError == null,
             modifier = Modifier
@@ -233,6 +282,8 @@ fun EditReservationSheet(
     var phone by remember { mutableStateOf(reservation.guestPhone) }
     var startDate by remember { mutableStateOf(reservation.checkInDate) }
     var endDate by remember { mutableStateOf(reservation.checkOutDate) }
+    var startDateError by remember { mutableStateOf<String?>(null) }
+    var endDateError by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf(reservation.status.apiValue) }
     var notes by remember { mutableStateOf(reservation.notes) }
 
@@ -246,6 +297,12 @@ fun EditReservationSheet(
             checkOutDate = endDate,
             allowBothBlank = true
         )
+
+        FormErrorSummary(
+            errors = listOfNotNull(startDateError, endDateError),
+            modifier = Modifier.testTag("edit_reservation_error_summary")
+        )
+
         GuestAndStayDateFields(
             firstName = firstName,
             onFirstNameChange = { firstName = it },
@@ -256,10 +313,24 @@ fun EditReservationSheet(
             phone = phone,
             onPhoneChange = { phone = it },
             checkInDate = startDate,
-            onCheckInDateChange = { startDate = it },
+            onCheckInDateChange = {
+                startDate = it
+                if (startDateError != null) startDateError = null
+                if (endDateError != null &&
+                    FormValidation.validateIsoDate(endDate, "Check-out") == null
+                ) {
+                    endDateError = null
+                }
+            },
             checkOutDate = endDate,
-            onCheckOutDateChange = { endDate = it },
+            onCheckOutDateChange = {
+                endDate = it
+                if (endDateError != null) endDateError = null
+            },
             requiredForBooking = false,
+            testTagPrefix = "edit",
+            checkInError = startDateError,
+            checkOutError = endDateError,
             dateRangeError = dateRangeError,
             checkInFieldTestTag = "edit_date_checkin_input",
             checkInPickerButtonTestTag = "edit_date_checkin_picker_button",
@@ -288,26 +359,53 @@ fun EditReservationSheet(
             }
         }
 
-        OutlinedTextField(
+        AccessibleOutlinedTextField(
             value = notes,
             onValueChange = { notes = it },
-            label = { Text("Reservation Notes") },
+            label = "Reservation Notes",
             minLines = 2,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("edit_notes_input")
         )
 
         Button(
             onClick = {
-                onSave(
-                    status.takeIf { it.isNotBlank() && it != ReservationStatus.UNKNOWN.apiValue },
-                    firstName.takeIf { it.isNotBlank() },
-                    lastName.takeIf { it.isNotBlank() },
-                    email.takeIf { it.isNotBlank() },
-                    phone.takeIf { it.isNotBlank() },
-                    startDate.trim().takeIf { it.isNotBlank() },
-                    endDate.trim().takeIf { it.isNotBlank() },
-                    notes.takeIf { it.isNotBlank() }
+                val startErr = FormValidation.validateIsoDate(
+                    value = startDate,
+                    fieldName = "Check-in",
+                    required = false
                 )
+                val endFormatErr = FormValidation.validateIsoDate(
+                    value = endDate,
+                    fieldName = "Check-out",
+                    required = false
+                )
+                val rangeErr = if (startErr == null && endFormatErr == null) {
+                    FormValidation.validateDateRange(
+                        startDate = startDate,
+                        endDate = endDate,
+                        allowEqual = false,
+                        startLabel = "Check-in",
+                        endLabel = "Check-out"
+                    )
+                } else {
+                    null
+                }
+                startDateError = startErr
+                endDateError = endFormatErr ?: rangeErr
+                if (startErr == null && endDateError == null) {
+                    onSave(
+                        status.takeIf { it.isNotBlank() && it != ReservationStatus.UNKNOWN.apiValue },
+                        firstName.trim().takeIf { it.isNotBlank() },
+                        lastName.trim().takeIf { it.isNotBlank() },
+                        email.trim().takeIf { it.isNotBlank() },
+                        phone.trim().takeIf { it.isNotBlank() },
+                        startDate.trim().takeIf { it.isNotBlank() },
+                        endDate.trim().takeIf { it.isNotBlank() },
+                        notes.trim().takeIf { it.isNotBlank() }
+                    )
+                }
             },
             enabled = dateRangeError == null,
             modifier = Modifier
@@ -342,6 +440,13 @@ fun GuidedBookingEditorSheet(
     var selectedRateName by remember { mutableStateOf(initialDraft.ratePlanName) }
     var notes by remember { mutableStateOf(initialDraft.notes) }
 
+    var firstNameError by remember { mutableStateOf<String?>(null) }
+    var lastNameError by remember { mutableStateOf<String?>(null) }
+    var contactError by remember { mutableStateOf<String?>(null) }
+    var checkInError by remember { mutableStateOf<String?>(null) }
+    var checkOutError by remember { mutableStateOf<String?>(null) }
+    var roomTypeError by remember { mutableStateOf<String?>(null) }
+
     fun buildCurrentDraft(): BookingDraft = initialDraft.copy(
         guestFirstName = firstName.trim(),
         guestLastName = lastName.trim(),
@@ -351,7 +456,7 @@ fun GuidedBookingEditorSheet(
         checkOutDate = checkOut.trim(),
         adults = adultsText.toIntOrNull()?.coerceAtLeast(1) ?: 1,
         children = childrenText.toIntOrNull()?.coerceAtLeast(0) ?: 0,
-        roomTypeId = selectedRoomId,
+        roomTypeId = selectedRoomId.trim(),
         roomTypeName = selectedRoomName,
         ratePlanId = selectedRateId,
         ratePlanName = selectedRateName,
@@ -368,20 +473,67 @@ fun GuidedBookingEditorSheet(
             checkOutDate = checkOut,
             allowBothBlank = true
         )
+
+        RequiredFieldsLegend(
+            text = "Fields marked with * are required. Provide either guest email or phone.",
+            modifier = Modifier.testTag("booking_required_legend")
+        )
+
+        FormErrorSummary(
+            errors = listOfNotNull(
+                firstNameError,
+                lastNameError,
+                contactError,
+                checkInError,
+                checkOutError,
+                roomTypeError
+            ),
+            modifier = Modifier.testTag("booking_error_summary")
+        )
+
         GuestAndStayDateFields(
             firstName = firstName,
-            onFirstNameChange = { firstName = it },
+            onFirstNameChange = {
+                firstName = it
+                if (firstNameError != null) firstNameError = null
+            },
             lastName = lastName,
-            onLastNameChange = { lastName = it },
+            onLastNameChange = {
+                lastName = it
+                if (lastNameError != null) lastNameError = null
+            },
             email = email,
-            onEmailChange = { email = it },
+            onEmailChange = {
+                email = it
+                if (contactError != null) contactError = null
+            },
             phone = phone,
-            onPhoneChange = { phone = it },
+            onPhoneChange = {
+                phone = it
+                if (contactError != null) contactError = null
+            },
             checkInDate = checkIn,
-            onCheckInDateChange = { checkIn = it },
+            onCheckInDateChange = {
+                checkIn = it
+                if (checkInError != null) checkInError = null
+                if (checkOutError != null &&
+                    FormValidation.validateIsoDate(checkOut, "Check-out", required = true) == null
+                ) {
+                    checkOutError = null
+                }
+            },
             checkOutDate = checkOut,
-            onCheckOutDateChange = { checkOut = it },
+            onCheckOutDateChange = {
+                checkOut = it
+                if (checkOutError != null) checkOutError = null
+            },
             requiredForBooking = true,
+            testTagPrefix = "booking",
+            firstNameError = firstNameError,
+            lastNameError = lastNameError,
+            contactError = contactError,
+            checkInError = checkInError,
+            checkOutError = checkOutError,
             dateRangeError = dateRangeError,
             checkInFieldTestTag = "booking_date_checkin_input",
             checkInPickerButtonTestTag = "booking_date_checkin_picker_button",
@@ -390,21 +542,25 @@ fun GuidedBookingEditorSheet(
             dateErrorTestTag = "booking_date_error_text"
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(
+            AccessibleOutlinedTextField(
                 value = adultsText,
                 onValueChange = { adultsText = it },
-                label = { Text("Adults") },
+                label = "Adults",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("booking_adults_input")
             )
-            OutlinedTextField(
+            AccessibleOutlinedTextField(
                 value = childrenText,
                 onValueChange = { childrenText = it },
-                label = { Text("Children") },
+                label = "Children",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("booking_children_input")
             )
         }
 
@@ -412,68 +568,69 @@ fun GuidedBookingEditorSheet(
             Text(
                 text = "Room Type *",
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                roomTypes.forEach { room ->
-                    FilterChip(
-                        selected = selectedRoomId == room.roomTypeId,
-                        onClick = {
-                            selectedRoomId = room.roomTypeId
-                            selectedRoomName = room.roomTypeName
-                        },
-                        label = { Text(room.roomTypeName) }
-                    )
+                color = if (roomTypeError != null) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
                 }
+            )
+            HorizontalFilterChipRow(
+                items = roomTypes,
+                selected = { selectedRoomId == it.roomTypeId },
+                onSelect = { room ->
+                    selectedRoomId = room.roomTypeId
+                    selectedRoomName = room.roomTypeName
+                    if (roomTypeError != null) roomTypeError = null
+                },
+                labelText = { it.roomTypeName }
+            )
+            roomTypeError?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("booking_room_type_error")
+                )
             }
         } else {
-            OutlinedTextField(
+            AccessibleOutlinedTextField(
                 value = selectedRoomId,
                 onValueChange = {
                     selectedRoomId = it
                     selectedRoomName = "Room Type $it"
+                    if (roomTypeError != null) roomTypeError = null
                 },
-                label = { Text("Room Type ID *") },
+                label = "Room Type ID",
+                required = true,
+                errorText = roomTypeError,
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("booking_room_type_id_input")
             )
         }
 
         if (ratePlans.isNotEmpty()) {
-            Text(
-                text = "Rate Plan",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            HorizontalFilterChipRow(
+                items = ratePlans,
+                selected = { selectedRateId == it.rateId },
+                onSelect = { plan ->
+                    selectedRateId = plan.rateId
+                    selectedRateName = plan.name
+                },
+                labelText = { it.name },
+                sectionLabel = "Rate Plan",
+                labelSpacing = 10.dp
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ratePlans.forEach { plan ->
-                    FilterChip(
-                        selected = selectedRateId == plan.rateId,
-                        onClick = {
-                            selectedRateId = plan.rateId
-                            selectedRateName = plan.name
-                        },
-                        label = { Text(plan.name) }
-                    )
-                }
-            }
         }
 
-        OutlinedTextField(
+        AccessibleOutlinedTextField(
             value = notes,
             onValueChange = { notes = it },
-            label = { Text("Special Requests / Notes") },
-            modifier = Modifier.fillMaxWidth()
+            label = "Special Requests / Notes",
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("booking_notes_input")
         )
 
         val currentDraft = buildCurrentDraft()
@@ -485,8 +642,54 @@ fun GuidedBookingEditorSheet(
                 Text("Update Draft")
             }
             Button(
-                onClick = { onSubmitBooking(currentDraft) },
-                enabled = currentDraft.isReadyToCreate,
+                onClick = {
+                    val nextFirstErr = FormValidation.validateRequiredText(firstName, "First name")
+                    val nextLastErr = FormValidation.validateRequiredText(lastName, "Last name")
+                    val nextContactErr = FormValidation.validateContactPresence(email, phone)
+                    val nextCheckInErr = FormValidation.validateIsoDate(
+                        value = checkIn,
+                        fieldName = "Check-in date",
+                        required = true
+                    )
+                    val nextCheckOutFormatErr = FormValidation.validateIsoDate(
+                        value = checkOut,
+                        fieldName = "Check-out date",
+                        required = true
+                    )
+                    val nextDateRangeErr = if (nextCheckInErr == null && nextCheckOutFormatErr == null) {
+                        FormValidation.validateDateRange(
+                            startDate = checkIn,
+                            endDate = checkOut,
+                            allowEqual = false,
+                            startLabel = "Check-in",
+                            endLabel = "Check-out"
+                        )
+                    } else {
+                        null
+                    }
+                    val nextRoomErr = FormValidation.validateRequiredText(selectedRoomId, "Room type")
+
+                    firstNameError = nextFirstErr
+                    lastNameError = nextLastErr
+                    contactError = nextContactErr
+                    checkInError = nextCheckInErr
+                    checkOutError = nextCheckOutFormatErr ?: nextDateRangeErr
+                    roomTypeError = nextRoomErr
+
+                    val hasErrors = listOf(
+                        firstNameError,
+                        lastNameError,
+                        contactError,
+                        checkInError,
+                        checkOutError,
+                        roomTypeError
+                    ).any { it != null }
+
+                    if (!hasErrors) {
+                        onSubmitBooking(currentDraft)
+                    }
+                },
+                enabled = dateRangeError == null,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("sheet_create_booking_button")
@@ -521,25 +724,46 @@ fun ProcessPaymentSheet(
     var paymentType by remember { mutableStateOf("visa") }
     var note by remember { mutableStateOf("") }
     var isDeposit by remember { mutableStateOf(false) }
+    var reservationIdError by remember { mutableStateOf<String?>(null) }
+    var amountError by remember { mutableStateOf<String?>(null) }
 
     PmsModalSheet(
         title = "Process Cloudbeds Payment",
         onDismiss = onDismiss,
         verticalSpacing = 12.dp
     ) {
-        OutlinedTextField(
+        RequiredFieldsLegend(
+            modifier = Modifier.testTag("payment_required_legend")
+        )
+
+        FormErrorSummary(
+            errors = listOfNotNull(reservationIdError, amountError),
+            modifier = Modifier.testTag("payment_error_summary")
+        )
+
+        AccessibleOutlinedTextField(
             value = reservationId,
-            onValueChange = { reservationId = it },
-            label = { Text("Reservation ID *") },
+            onValueChange = {
+                reservationId = it
+                if (reservationIdError != null) reservationIdError = null
+            },
+            label = "Reservation ID",
+            required = true,
+            errorText = reservationIdError,
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("payment_reservation_id_input")
         )
-        OutlinedTextField(
+        AccessibleOutlinedTextField(
             value = amountText,
-            onValueChange = { amountText = it },
-            label = { Text("Amount *") },
+            onValueChange = {
+                amountText = it
+                if (amountError != null) amountError = null
+            },
+            label = "Amount",
+            required = true,
+            errorText = amountError,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             singleLine = true,
             modifier = Modifier
@@ -562,30 +786,38 @@ fun ProcessPaymentSheet(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Mark as Booking Deposit", style = MaterialTheme.typography.bodyMedium)
-            Switch(
-                checked = isDeposit,
-                onCheckedChange = { isDeposit = it }
-            )
-        }
-
-        OutlinedTextField(
-            value = note,
-            onValueChange = { note = it },
-            label = { Text("Reconciliation Note / Reference") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
+        AccessibleToggleRow(
+            title = "Mark as Booking Deposit",
+            checked = isDeposit,
+            onCheckedChange = { isDeposit = it },
+            titleFontWeight = null,
+            testTag = "payment_booking_deposit_toggle"
         )
 
-        val parsedAmount = amountText.toDoubleOrNull()
+        AccessibleOutlinedTextField(
+            value = note,
+            onValueChange = { note = it },
+            label = "Reconciliation Note / Reference",
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("payment_note_input")
+        )
+
         Button(
             onClick = {
-                if (reservationId.isNotBlank() && parsedAmount != null && parsedAmount > 0.0) {
+                val nextResIdErr = FormValidation.validateRequiredText(
+                    reservationId,
+                    "Reservation ID"
+                )
+                val nextAmountErr = FormValidation.validatePositiveDecimal(
+                    amountText,
+                    "Amount"
+                )
+                reservationIdError = nextResIdErr
+                amountError = nextAmountErr
+                if (nextResIdErr == null && nextAmountErr == null) {
+                    val parsedAmount = amountText.trim().toDouble()
                     onSubmitPayment(
                         reservationId.trim(),
                         parsedAmount,
@@ -595,7 +827,6 @@ fun ProcessPaymentSheet(
                     )
                 }
             },
-            enabled = reservationId.isNotBlank() && parsedAmount != null && parsedAmount > 0.0,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("submit_payment_button")
@@ -943,6 +1174,7 @@ fun ConnectionStatusSheet(
     onApplyPropertyId: (String) -> Unit = {}
 ) {
     var propertyIdInput by remember(status.overridePropertyId) { mutableStateOf(status.overridePropertyId) }
+    var propertyIdError by remember(status.overridePropertyId) { mutableStateOf<String?>(null) }
 
     PmsModalSheet(
         title = "Cloudbeds PMS & MCP Status",
@@ -992,27 +1224,34 @@ fun ConnectionStatusSheet(
 
         if (status.apiKeyConfigured) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Property ID (Optional)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedTextField(
+                    AccessibleOutlinedTextField(
                         value = propertyIdInput,
-                        onValueChange = { propertyIdInput = it },
-                        placeholder = { Text("e.g. 31200 (auto-detect if blank)") },
+                        onValueChange = {
+                            propertyIdInput = it
+                            if (propertyIdError != null) propertyIdError = null
+                        },
+                        label = "Property ID (Optional)",
+                        placeholder = "e.g. 31200 (auto-detect if blank)",
+                        errorText = propertyIdError,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("connection_property_id_input")
                     )
                     Button(
-                        onClick = { onApplyPropertyId(propertyIdInput) },
+                        onClick = {
+                            val nextErr = FormValidation.validateOptionalNumericPropertyId(propertyIdInput)
+                            propertyIdError = nextErr
+                            if (nextErr == null) {
+                                onApplyPropertyId(propertyIdInput.trim())
+                            }
+                        },
                         modifier = Modifier.testTag("apply_property_id_button")
                     ) {
                         Text("Apply")
@@ -1156,54 +1395,80 @@ private fun GuestAndStayDateFields(
     checkOutDate: String,
     onCheckOutDateChange: (String) -> Unit,
     requiredForBooking: Boolean,
+    testTagPrefix: String,
+    firstNameError: String? = null,
+    lastNameError: String? = null,
+    contactError: String? = null,
+    checkInError: String? = null,
+    checkOutError: String? = null,
     dateRangeError: String? = null,
-    checkInFieldTestTag: String? = null,
-    checkInPickerButtonTestTag: String? = null,
-    checkOutFieldTestTag: String? = null,
-    checkOutPickerButtonTestTag: String? = null,
-    dateErrorTestTag: String? = null
+    checkInFieldTestTag: String? = "${testTagPrefix}_date_checkin_input",
+    checkInPickerButtonTestTag: String? = "${testTagPrefix}_date_checkin_picker_button",
+    checkOutFieldTestTag: String? = "${testTagPrefix}_date_checkout_input",
+    checkOutPickerButtonTestTag: String? = "${testTagPrefix}_date_checkout_picker_button",
+    dateErrorTestTag: String? = "${testTagPrefix}_date_error_text"
 ) {
     val isCheckInError = (checkInDate.isNotBlank() && !PmsDateUtils.isValidIsoDate(checkInDate)) ||
-        (checkInDate.isBlank() && checkOutDate.isNotBlank())
+        (checkInDate.isBlank() && checkOutDate.isNotBlank()) ||
+        checkInError != null
     val isCheckOutError = (checkOutDate.isNotBlank() && !PmsDateUtils.isValidIsoDate(checkOutDate)) ||
         (checkOutDate.isBlank() && checkInDate.isNotBlank()) ||
-        (dateRangeError != null && !isCheckInError)
-
+        (dateRangeError != null && !isCheckInError) ||
+        checkOutError != null
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlinedTextField(
+        AccessibleOutlinedTextField(
             value = firstName,
             onValueChange = onFirstNameChange,
-            label = { Text(if (requiredForBooking) "First Name *" else "First Name") },
+            label = "First Name",
+            required = requiredForBooking,
+            errorText = firstNameError,
             singleLine = true,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .testTag("${testTagPrefix}_first_name_input")
         )
-        OutlinedTextField(
+        AccessibleOutlinedTextField(
             value = lastName,
             onValueChange = onLastNameChange,
-            label = { Text(if (requiredForBooking) "Last Name *" else "Last Name") },
+            label = "Last Name",
+            required = requiredForBooking,
+            errorText = lastNameError,
             singleLine = true,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .testTag("${testTagPrefix}_last_name_input")
         )
     }
-    OutlinedTextField(
+    AccessibleOutlinedTextField(
         value = email,
         onValueChange = onEmailChange,
-        label = { Text(if (requiredForBooking) "Guest Email *" else "Guest Email") },
+        label = "Guest Email",
+        helperText = if (requiredForBooking) "Provide guest email or phone" else null,
+        errorText = contactError,
         singleLine = true,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("${testTagPrefix}_email_input")
     )
-    OutlinedTextField(
+    AccessibleOutlinedTextField(
         value = phone,
         onValueChange = onPhoneChange,
-        label = { Text("Guest Phone") },
+        label = "Guest Phone",
+        helperText = if (requiredForBooking) "Required if guest email is blank" else null,
+        errorText = contactError,
         singleLine = true,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("${testTagPrefix}_phone_input")
     )
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         PmsDatePickerField(
             value = checkInDate,
             onDateSelected = onCheckInDateChange,
-            label = if (requiredForBooking) "Check-in *" else "Check-in",
+            label = "Check-in",
+            required = requiredForBooking,
+            errorText = checkInError,
+            semanticError = checkInError ?: if (isCheckInError) dateRangeError else null,
             isError = isCheckInError,
             initialDisplayedMonthMillis = PmsDateUtils.parseIsoDateToUtcMillis(checkOutDate),
             fieldTestTag = checkInFieldTestTag,
@@ -1213,7 +1478,10 @@ private fun GuestAndStayDateFields(
         PmsDatePickerField(
             value = checkOutDate,
             onDateSelected = onCheckOutDateChange,
-            label = if (requiredForBooking) "Check-out *" else "Check-out",
+            label = "Check-out",
+            required = requiredForBooking,
+            errorText = checkOutError,
+            semanticError = checkOutError ?: if (isCheckOutError) dateRangeError else null,
             isError = isCheckOutError,
             initialDisplayedMonthMillis = PmsDateUtils.parseIsoDateToUtcMillis(checkInDate),
             fieldTestTag = checkOutFieldTestTag,
@@ -1242,8 +1510,12 @@ private fun PmsDatePickerField(
     onDateSelected: (String) -> Unit,
     label: String,
     modifier: Modifier = Modifier,
+    required: Boolean = false,
     placeholder: String = "YYYY-MM-DD",
-    isError: Boolean = false,
+    helperText: String? = null,
+    errorText: String? = null,
+    semanticError: String? = errorText,
+    isError: Boolean = errorText != null,
     allowClear: Boolean = false,
     initialDisplayedMonthMillis: Long? = null,
     fieldTestTag: String? = null,
@@ -1251,6 +1523,9 @@ private fun PmsDatePickerField(
 ) {
     var showDatePicker by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
+    val displayLabel = if (required) "$label *" else label
+    val supportingMessage = errorText ?: helperText?.takeIf { it.isNotBlank() }
+    val effectiveIsError = isError || errorText != null
 
     LaunchedEffect(interactionSource) {
         interactionSource.interactions.collect { interaction ->
@@ -1264,10 +1539,28 @@ private fun PmsDatePickerField(
         value = value,
         onValueChange = {},
         readOnly = true,
-        label = { Text(label) },
+        label = {
+            Text(
+                text = displayLabel,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
         placeholder = { Text(placeholder) },
+        supportingText = supportingMessage?.let { message ->
+            {
+                Text(
+                    text = message,
+                    color = if (errorText != null) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+        },
         singleLine = true,
-        isError = isError,
+        isError = effectiveIsError,
         interactionSource = interactionSource,
         trailingIcon = {
             IconButton(
@@ -1284,11 +1577,13 @@ private fun PmsDatePickerField(
                 )
             }
         },
-        modifier = if (fieldTestTag != null) {
-            modifier.testTag(fieldTestTag)
-        } else {
-            modifier
-        }
+        modifier = modifier
+            .let { if (fieldTestTag != null) it.testTag(fieldTestTag) else it }
+            .semantics {
+                if (semanticError != null) {
+                    error(semanticError)
+                }
+            }
     )
 
     if (showDatePicker) {
@@ -1359,7 +1654,7 @@ private fun SheetHeader(title: String, onDismiss: () -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
+        SectionHeading(
             text = title,
             style = MaterialTheme.typography.titleLarge,
             modifier = Modifier.weight(1f)
