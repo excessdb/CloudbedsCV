@@ -549,17 +549,17 @@ fun FolioDetailSheet(
     onRetry: () -> Unit,
     onPay: (ReservationSummary) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    PmsBottomSheetContainer(
+    PmsModalSheet(
+        title = "Folio #${folioState.reservation.reservationId}",
         onDismiss = onDismiss,
-        sheetState = sheetState,
         verticalSpacing = 12.dp
     ) {
         FolioDetailSheetContent(
             folioState = folioState,
             onDismiss = onDismiss,
             onRetry = onRetry,
-            onPay = onPay
+            onPay = onPay,
+            includeChrome = false
         )
     }
 }
@@ -569,10 +569,13 @@ internal fun FolioDetailSheetContent(
     folioState: FolioSheetState,
     onDismiss: () -> Unit,
     onRetry: () -> Unit,
-    onPay: (ReservationSummary) -> Unit
+    onPay: (ReservationSummary) -> Unit,
+    includeChrome: Boolean = true
 ) {
     val reservation = folioState.reservation
-    SheetHeader(title = "Folio #${reservation.reservationId}", onDismiss = onDismiss)
+    if (includeChrome) {
+        SheetHeader(title = "Folio #${reservation.reservationId}", onDismiss = onDismiss)
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
@@ -760,7 +763,9 @@ internal fun FolioDetailSheetContent(
             }
         )
     }
-    Spacer(modifier = Modifier.height(16.dp))
+    if (includeChrome) {
+        Spacer(modifier = Modifier.height(16.dp))
+    }
 }
 
 @Composable
