@@ -23,6 +23,7 @@ import com.example.data.model.PaymentReceipt
 import com.example.data.model.PropertySummary
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
+import com.example.data.model.ReservationSearchPage
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
@@ -535,11 +536,27 @@ private class RecoverableFakeRepository : CloudbedsRepository() {
         )
 
     override suspend fun searchReservations(filter: ReservationSearchFilter): Result<List<ReservationSummary>> {
+        return searchReservationsPage(filter, pageNumber = 1).map { it.reservations }
+    }
+
+    override suspend fun searchReservationsPage(
+        filter: ReservationSearchFilter,
+        pageNumber: Int,
+        pageSize: Int
+    ): Result<ReservationSearchPage> {
         failNextSearch?.let { return Result.failure(IllegalStateException(it)) }
         val filtered = reservations.filter { res ->
             filter.guestName.isBlank() || res.guestName.contains(filter.guestName, ignoreCase = true)
         }
-        return Result.success(filtered)
+        return Result.success(
+            ReservationSearchPage(
+                reservations = filtered,
+                pageNumber = pageNumber,
+                pageSize = pageSize,
+                pageCount = filtered.size,
+                totalCount = filtered.size
+            )
+        )
     }
 
     override suspend fun updateReservation(

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -85,8 +86,27 @@ fun ReservationsListAttachmentCard(
     onEdit: (ReservationSummary) -> Unit,
     onPay: (ReservationSummary) -> Unit,
     onViewFolio: (ReservationSummary) -> Unit = {},
-    onRefineSearch: () -> Unit
+    onRefineSearch: () -> Unit,
+    totalCount: Int? = null,
+    scannedCount: Int = reservations.size,
+    pageNumber: Int = 1,
+    hasMorePages: Boolean = false,
+    isLoadingMore: Boolean = false,
+    isLocalFilterFallback: Boolean = false,
+    loadMoreError: String? = null,
+    onLoadMore: () -> Unit = {}
 ) {
+    val headerLabel = when {
+        isLocalFilterFallback && totalCount != null ->
+            "RESERVATION RESULTS (${reservations.size} MATCHED · $scannedCount OF $totalCount SCANNED)"
+        isLocalFilterFallback && hasMorePages ->
+            "RESERVATION RESULTS (${reservations.size} MATCHED · $scannedCount SCANNED)"
+        totalCount != null && totalCount > reservations.size ->
+            "RESERVATION RESULTS (${reservations.size} OF $totalCount)"
+        else ->
+            "RESERVATION RESULTS (${reservations.size})"
+    }
+
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
@@ -104,9 +124,10 @@ fun ReservationsListAttachmentCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "RESERVATION RESULTS (${reservations.size})",
+                        text = headerLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.testTag("reservations_count_label")
                     )
                     Text(
                         text = filter.describe(),
@@ -124,13 +145,62 @@ fun ReservationsListAttachmentCard(
                 }
             }
 
+            if (hasMorePages && reservations.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("reservations_truncation_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ErrorOutline,
+                            contentDescription = "More pages available",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        val bannerText = if (isLocalFilterFallback) {
+                            val scannedText = totalCount?.let { "$scannedCount of $it" } ?: "$scannedCount"
+                            "Local scan checked $scannedText reservations (page $pageNumber). More pages exist — tap Load More or filter by dates."
+                        } else {
+                            val loadedText = totalCount?.let { "${reservations.size} of $it" } ?: "${reservations.size}"
+                            "Showing $loadedText reservations (page $pageNumber). More pages are available."
+                        }
+                        Text(
+                            text = bannerText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
 
             if (reservations.isEmpty()) {
+                val isPartialScan = hasMorePages
                 Surface(
                     shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
+                    color = if (isPartialScan) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(
+                            if (isPartialScan) {
+                                "reservations_partial_scan_warning"
+                            } else {
+                                "reservations_empty_state"
+                            }
+                        )
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),
@@ -138,14 +208,32 @@ fun ReservationsListAttachmentCard(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.SearchOff,
-                            contentDescription = "No matching reservations",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            imageVector = if (isPartialScan) Icons.Default.ErrorOutline else Icons.Default.SearchOff,
+                            contentDescription = if (isPartialScan) {
+                                "More pages remain to scan"
+                            } else {
+                                "No matching reservations"
+                            },
+                            tint = if (isPartialScan) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         )
+                        val emptyText = if (isPartialScan) {
+                            val scannedText = totalCount?.let { "$scannedCount of $it" } ?: "$scannedCount"
+                            "No matches found in the first $scannedText reservations (page $pageNumber). More pages exist — tap Load More to scan the next page or filter by date range."
+                        } else {
+                            "No Cloudbeds reservations matched these criteria. Try broadening the date range or guest name."
+                        }
                         Text(
-                            text = "No Cloudbeds reservations matched these criteria. Try broadening the date range or guest name.",
+                            text = emptyText,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (isPartialScan) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         )
                     }
                 }
@@ -160,6 +248,43 @@ fun ReservationsListAttachmentCard(
                             onPay = { onPay(reservation) },
                             onViewFolio = { onViewFolio(reservation) }
                         )
+                    }
+                }
+            }
+
+            if (!loadMoreError.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = loadMoreError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("load_more_error_text")
+                )
+            }
+
+            if (hasMorePages) {
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onLoadMore,
+                    enabled = !isLoadingMore,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("load_more_reservations_button")
+                ) {
+                    if (isLoadingMore) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Loading page ${pageNumber + 1}…")
+                    } else {
+                        val buttonText = when {
+                            isLocalFilterFallback -> "Load More (Scan Page ${pageNumber + 1})"
+                            totalCount != null -> "Load More (${reservations.size} of $totalCount)"
+                            else -> "Load More"
+                        }
+                        Text(buttonText)
                     }
                 }
             }

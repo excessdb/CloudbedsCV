@@ -280,6 +280,9 @@ private fun PmsChatScreenContent(
                                 )
                             },
                             onRefineSearch = { viewModel.openSheet(ActiveSheet.SearchReservations) },
+                            onLoadMoreReservations = { messageId ->
+                                viewModel.loadMoreReservations(messageId)
+                            },
                             onSelectRoomType = { room -> viewModel.selectBookingRoomType(room) },
                             onSelectBookingRatePlan = { plan -> viewModel.selectBookingRatePlan(plan) },
                             onOpenBookingEditor = {
@@ -854,6 +857,7 @@ private fun ChatMessageRow(
     onViewFolio: (com.example.data.model.ReservationSummary) -> Unit,
     onRetryRefreshBalance: (com.example.data.model.PaymentReceipt) -> Unit,
     onRefineSearch: () -> Unit,
+    onLoadMoreReservations: (String) -> Unit,
     onSelectRoomType: (com.example.data.model.RoomTypeInfo) -> Unit,
     onSelectBookingRatePlan: (com.example.data.model.RatePlan) -> Unit,
     onOpenBookingEditor: () -> Unit,
@@ -936,7 +940,15 @@ private fun ChatMessageRow(
                         onEdit = onEditReservation,
                         onPay = onPayReservation,
                         onViewFolio = onViewFolio,
-                        onRefineSearch = onRefineSearch
+                        onRefineSearch = onRefineSearch,
+                        totalCount = attachment.totalCount,
+                        scannedCount = attachment.scannedCount,
+                        pageNumber = attachment.pageNumber,
+                        hasMorePages = attachment.hasMorePages,
+                        isLoadingMore = attachment.isLoadingMore,
+                        isLocalFilterFallback = attachment.isLocalFilterFallback,
+                        loadMoreError = attachment.loadMoreError,
+                        onLoadMore = { onLoadMoreReservations(message.id) }
                     )
                 }
 
