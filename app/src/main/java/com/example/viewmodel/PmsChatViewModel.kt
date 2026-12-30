@@ -24,6 +24,8 @@ import com.example.ui.state.ChatMessage
 import com.example.ui.state.MessageSender
 import com.example.ui.state.PmsChatUiState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -694,27 +696,26 @@ class PmsChatViewModel(
             nextPropertyDate(effectiveRateStart)
         }
 
-        val roomTypes = if (datesChanged || currentState.cachedRoomTypes.isEmpty()) {
-            repository.getRoomTypes(
-                startDate = resolvedCheckIn.takeIf { it.isNotBlank() },
-                endDate = resolvedCheckOut.takeIf { it.isNotBlank() }
-            ).getOrDefault(currentState.cachedRoomTypes).also { fetched ->
-                _uiState.update { it.copy(cachedRoomTypes = fetched) }
+        val refreshRoomTypes = datesChanged || currentState.cachedRoomTypes.isEmpty()
+        val refreshRatePlans = datesChanged || currentState.cachedRatePlans.isEmpty()
+        val catalog = fetchBookingCatalog(
+            roomStartDate = resolvedCheckIn.takeIf { it.isNotBlank() },
+            roomEndDate = resolvedCheckOut.takeIf { it.isNotBlank() },
+            rateStartDate = effectiveRateStart,
+            rateEndDate = effectiveRateEnd,
+            refreshRoomTypes = refreshRoomTypes,
+            refreshRatePlans = refreshRatePlans
+        )
+        if (refreshRoomTypes || refreshRatePlans) {
+            _uiState.update {
+                it.copy(
+                    cachedRoomTypes = if (refreshRoomTypes) catalog.roomTypes else it.cachedRoomTypes,
+                    cachedRatePlans = if (refreshRatePlans) catalog.ratePlans else it.cachedRatePlans
+                )
             }
-        } else {
-            currentState.cachedRoomTypes
         }
-
-        val ratePlans = if (datesChanged || currentState.cachedRatePlans.isEmpty()) {
-            repository.getRatePlans(
-                startDate = effectiveRateStart,
-                endDate = effectiveRateEnd
-            ).getOrDefault(currentState.cachedRatePlans).also { fetched ->
-                _uiState.update { it.copy(cachedRatePlans = fetched) }
-            }
-        } else {
-            currentState.cachedRatePlans
-        }
+        val roomTypes = catalog.roomTypes
+        val ratePlans = catalog.ratePlans
 
         val shouldMatchRoom = existingDraft.roomTypeId.isBlank() ||
             datesChanged ||
@@ -963,19 +964,17 @@ class PmsChatViewModel(
         promptText: String,
         toolBadge: String
     ) {
-        val roomTypes = repository.getRoomTypes(
-            startDate = roomTypesStartDate,
-            endDate = roomTypesEndDate
-        ).getOrDefault(_uiState.value.cachedRoomTypes)
-        val ratePlans = repository.getRatePlans(
-            startDate = ratePlansStartDate,
-            endDate = ratePlansEndDate
-        ).getOrDefault(_uiState.value.cachedRatePlans)
+        val catalog = fetchBookingCatalog(
+            roomStartDate = roomTypesStartDate,
+            roomEndDate = roomTypesEndDate,
+            rateStartDate = ratePlansStartDate,
+            rateEndDate = ratePlansEndDate
+        )
         _uiState.update { state ->
             state.copy(
                 activeBookingDraft = if (updateActiveDraft) draft else state.activeBookingDraft,
-                cachedRoomTypes = roomTypes,
-                cachedRatePlans = ratePlans
+                cachedRoomTypes = catalog.roomTypes,
+                cachedRatePlans = catalog.ratePlans
             )
         }
         appendAssistantMessage(
@@ -983,8 +982,8 @@ class PmsChatViewModel(
             toolBadge = toolBadge,
             attachment = ChatAttachment.GuidedBookingCard(
                 draft = draft,
-                availableRoomTypes = roomTypes,
-                availableRatePlans = ratePlans
+                availableRoomTypes = catalog.roomTypes,
+                availableRatePlans = catalog.ratePlans
             )
         )
     }
@@ -1377,6 +1376,64 @@ class PmsChatViewModel(
                 title = "$operation Failed",
                 message = msg
             )
+        )
+    }
+
+    private data class BookingCatalog(
+        val roomTypes: List<RoomTypeInfo>,
+        val ratePlans: List<RatePlan>
+    )
+
+    private suspend fun fetchBookingCatalog(
+        roomStartDate: String? = null,
+        roomEndDate: String? = null,
+        rateStartDate: String,
+        rateEndDate: String,
+        refreshRoomTypes: Boolean = true,
+        refreshRatePlans: Boolean = true
+    ): BookingCatalog = coroutineScope {
+        val cachedRoomTypes = _uiState.value.cachedRoomTypes
+        val cachedRatePlans = _uiState.value.cachedRatePlans
+
+        val roomTypesDeferred = if (refreshRoomTypes) {
+            async {
+                try {
+                    repository.getRoomTypes(
+                        startDate = roomStartDate,
+                        endDate = roomEndDate
+                    ).getOrDefault(cachedRoomTypes)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to fetch room types; using cached room types", e)
+                    cachedRoomTypes
+                }
+            }
+        } else {
+            null
+        }
+
+        val ratePlansDeferred = if (refreshRatePlans) {
+            async {
+                try {
+                    repository.getRatePlans(
+                        startDate = rateStartDate,
+                        endDate = rateEndDate
+                    ).getOrDefault(cachedRatePlans)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to fetch rate plans; using cached rate plans", e)
+                    cachedRatePlans
+                }
+            }
+        } else {
+            null
+        }
+
+        BookingCatalog(
+            roomTypes = roomTypesDeferred?.await() ?: cachedRoomTypes,
+            ratePlans = ratePlansDeferred?.await() ?: cachedRatePlans
         )
     }
 
