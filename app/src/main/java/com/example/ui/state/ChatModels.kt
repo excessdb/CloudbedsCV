@@ -57,7 +57,8 @@ sealed interface ChatAttachment {
 
     data class ErrorNotice(
         val title: String,
-        val message: String
+        val message: String,
+        val technicalDetails: String? = null
     ) : ChatAttachment
 }
 

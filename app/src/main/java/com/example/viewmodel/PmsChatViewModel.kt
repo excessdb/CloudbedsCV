@@ -17,6 +17,7 @@ import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 import com.example.data.repository.CloudbedsRepository
+import com.example.ui.presenter.HospitalityCopyPresenter
 import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
@@ -56,8 +57,8 @@ class PmsChatViewModel(
 
     init {
         appendAssistantMessage(
-            text = "Welcome to BedDesk. I'm connected to Cloudbeds PMS and the Cloudbeds MCP hub. Ask me to search reservations, start a guided booking, review rate plans, check guests in/out, or post a payment.",
-            toolBadge = "BedDesk Ready"
+            text = "Welcome to BedDesk. Ask me to search reservations, start a guided booking, review rate plans, check guests in or out, or record a payment.",
+            toolBadge = HospitalityCopyPresenter.badgeForAiReply()
         )
         refreshConnectionStatus()
         if (repository.isApiKeyConfigured()) {
@@ -196,7 +197,7 @@ class PmsChatViewModel(
                         if (postToChat) {
                             appendAssistantMessage(
                                 text = "Daily occupancy is ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} (${summary.occupiedRooms}/${summary.totalRooms} rooms) with ${summary.arrivalsCount} arrivals today.",
-                                toolBadge = "Cloudbeds · Dashboard",
+                                toolBadge = HospitalityCopyPresenter.badgeForOperation("getDashboard"),
                                 attachment = ChatAttachment.DashboardSummaryCard(summary)
                             )
                         }
@@ -285,12 +286,14 @@ class PmsChatViewModel(
                         executePlannedAction(plan, text)
                     },
                     onFailure = { error ->
+                        val presented = HospitalityCopyPresenter.presentAiError(error)
                         appendAssistantMessage(
-                            text = "I couldn't process that request through Gemini AI Logic.",
-                            toolBadge = "AI Error",
+                            text = presented.chatSummary,
+                            toolBadge = presented.badge,
                             attachment = ChatAttachment.ErrorNotice(
-                                title = "AI Orchestration Error",
-                                message = error.localizedMessage ?: "Unknown AI error."
+                                title = presented.title,
+                                message = presented.guidance,
+                                technicalDetails = presented.technicalDetails
                             )
                         )
                     }
@@ -299,11 +302,14 @@ class PmsChatViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Unexpected chat error", e)
+                val presented = HospitalityCopyPresenter.presentUnexpectedError(e)
                 appendAssistantMessage(
-                    text = "An unexpected error occurred while handling your request.",
+                    text = presented.chatSummary,
+                    toolBadge = presented.badge,
                     attachment = ChatAttachment.ErrorNotice(
-                        title = "Operation Failed",
-                        message = e.localizedMessage ?: "Unknown error."
+                        title = presented.title,
+                        message = presented.guidance,
+                        technicalDetails = presented.technicalDetails
                     )
                 )
             } finally {
@@ -417,7 +423,7 @@ class PmsChatViewModel(
                             cacheReservations(listOf(reservation))
                             appendAssistantMessage(
                                 text = "Loaded reservation #${reservation.reservationId} for ${reservation.guestName}.",
-                                toolBadge = "Cloudbeds · getReservation",
+                                toolBadge = HospitalityCopyPresenter.badgeForOperation("getReservation"),
                                 attachment = ChatAttachment.ReservationDetail(reservation)
                             )
                         },
@@ -467,7 +473,7 @@ class PmsChatViewModel(
                                 _uiState.update { it.copy(activeSheet = ActiveSheet.EditReservation(reservation)) }
                                 appendAssistantMessage(
                                     text = "Opened the editor for reservation #${reservation.reservationId}.",
-                                    toolBadge = "Cloudbeds · getReservation",
+                                    toolBadge = HospitalityCopyPresenter.badgeForOperation("getReservation"),
                                     attachment = ChatAttachment.ReservationDetail(reservation)
                                 )
                             },
@@ -554,7 +560,7 @@ class PmsChatViewModel(
                         }
                         appendAssistantMessage(
                             text = "${prop.propertyName} (Property ID: ${prop.propertyId}) • Currency: ${prop.currencyCode} (${prop.currencySymbol}) • Timezone: ${prop.timezone.ifBlank { "Default" }}",
-                            toolBadge = "Cloudbeds · getHotelDetails"
+                            toolBadge = HospitalityCopyPresenter.badgeForOperation("getHotelDetails")
                         )
                     },
                     onFailure = { err -> appendApiError("getHotelDetails", err) }
@@ -575,7 +581,7 @@ class PmsChatViewModel(
                         }
                         appendAssistantMessage(
                             text = "Daily occupancy is ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} (${summary.occupiedRooms}/${summary.totalRooms} rooms) with ${summary.upcomingCheckIns.size} check-in(s) scheduled today.",
-                            toolBadge = "Cloudbeds · Dashboard",
+                            toolBadge = HospitalityCopyPresenter.badgeForOperation("getDashboard"),
                             attachment = ChatAttachment.DashboardSummaryCard(summary)
                         )
                     },
@@ -601,8 +607,8 @@ class PmsChatViewModel(
                     refreshConnectionStatus()
                     _uiState.update { it.copy(activeSheet = ActiveSheet.ConnectionStatus) }
                     appendAssistantMessage(
-                        text = "Opened the Cloudbeds MCP inspector to view available tools at https://developers.cloudbeds.com/mcp.",
-                        toolBadge = "Cloudbeds MCP"
+                        text = "Opened Property Connection so you can check live sync status.",
+                        toolBadge = HospitalityCopyPresenter.badgeForOperation("mcp")
                     )
                 } else {
                     val args = runCatching {
@@ -611,8 +617,8 @@ class PmsChatViewModel(
                     repository.invokeMcpTool(plan.mcpToolName, args).fold(
                         onSuccess = { resultText ->
                             appendAssistantMessage(
-                                text = "Executed Cloudbeds MCP tool `${plan.mcpToolName}`.",
-                                toolBadge = "MCP · ${plan.mcpToolName}",
+                                text = "Completed your property tool request.",
+                                toolBadge = HospitalityCopyPresenter.badgeForOperation("MCP ${plan.mcpToolName}"),
                                 attachment = ChatAttachment.McpOutputCard(plan.mcpToolName, resultText)
                             )
                         },
@@ -631,7 +637,7 @@ class PmsChatViewModel(
                             sender = MessageSender.ASSISTANT,
                             text = plan.assistantMessage,
                             timestampLabel = timestamp,
-                            toolBadge = "Gemini 3.8 Flash",
+                            toolBadge = HospitalityCopyPresenter.badgeForAiReply(),
                             isStreaming = true
                         )
                     )
@@ -919,7 +925,7 @@ class PmsChatViewModel(
                 }
                 appendAssistantMessage(
                     text = summary.ifBlank { introText },
-                    toolBadge = "Cloudbeds · getReservations",
+                    toolBadge = HospitalityCopyPresenter.badgeForOperation("getReservations"),
                     attachment = ChatAttachment.ReservationsList(reservations, filter)
                 )
             },
@@ -1055,7 +1061,7 @@ class PmsChatViewModel(
                 _uiState.update { it.copy(activeBookingDraft = null) }
                 appendAssistantMessage(
                     text = "Reservation #${created.reservationId} created in Cloudbeds for ${created.guestName} (${created.checkInDate} → ${created.checkOutDate}).",
-                    toolBadge = "Cloudbeds · postReservation",
+                    toolBadge = HospitalityCopyPresenter.badgeForOperation("postReservation"),
                     attachment = ChatAttachment.ReservationDetail(created)
                 )
             },
@@ -1107,7 +1113,7 @@ class PmsChatViewModel(
                 }
                 appendAssistantMessage(
                     text = summary.ifBlank { introText },
-                    toolBadge = "Cloudbeds · getRatePlans",
+                    toolBadge = HospitalityCopyPresenter.badgeForOperation("getRatePlans"),
                     attachment = ChatAttachment.RatePlansList(
                         ratePlans = plans,
                         selectedRateId = _uiState.value.selectedRatePlan?.rateId
@@ -1168,7 +1174,7 @@ class PmsChatViewModel(
                 refreshDashboard(postToChat = false)
                 appendAssistantMessage(
                     text = "Checked in reservation #${updated.reservationId} (${updated.guestName}).",
-                    toolBadge = "Cloudbeds · putReservation",
+                    toolBadge = HospitalityCopyPresenter.badgeForOperation("putReservation (Check-In)"),
                     attachment = ChatAttachment.ReservationDetail(updated)
                 )
             },
@@ -1195,7 +1201,7 @@ class PmsChatViewModel(
                 refreshDashboard(postToChat = false)
                 appendAssistantMessage(
                     text = "Checked out reservation #${updated.reservationId} (${updated.guestName}).",
-                    toolBadge = "Cloudbeds · putReservation",
+                    toolBadge = HospitalityCopyPresenter.badgeForOperation("putReservation (Check-Out)"),
                     attachment = ChatAttachment.ReservationDetail(updated)
                 )
             },
@@ -1262,7 +1268,7 @@ class PmsChatViewModel(
                 cacheReservations(listOf(updated))
                 appendAssistantMessage(
                     text = "Updated reservation #${updated.reservationId} in Cloudbeds.",
-                    toolBadge = "Cloudbeds · putReservation",
+                    toolBadge = HospitalityCopyPresenter.badgeForOperation("putReservation"),
                     attachment = ChatAttachment.ReservationDetail(updated)
                 )
             },
@@ -1291,7 +1297,7 @@ class PmsChatViewModel(
             onSuccess = { msg ->
                 appendAssistantMessage(
                     text = "Rate plan #$rateId updated for $startDate → $endDate.",
-                    toolBadge = "Cloudbeds · postRate",
+                    toolBadge = HospitalityCopyPresenter.badgeForOperation("postRate"),
                     attachment = ChatAttachment.RateUpdateConfirmation(rateId, msg)
                 )
             },
@@ -1339,9 +1345,10 @@ class PmsChatViewModel(
             isDeposit = isDeposit
         ).fold(
             onSuccess = { receipt ->
+                val paymentLabel = HospitalityCopyPresenter.paymentMethodLabel(receipt.paymentType)
                 appendAssistantMessage(
-                    text = "Processed ${String.format(Locale.US, "%.2f", receipt.amount)} ${receipt.currency} (${receipt.paymentType}) for reservation #${receipt.reservationId}.",
-                    toolBadge = "Cloudbeds · postPayment",
+                    text = "Recorded ${String.format(Locale.US, "%.2f", receipt.amount)} ${receipt.currency} ($paymentLabel) for reservation #${receipt.reservationId}.",
+                    toolBadge = HospitalityCopyPresenter.badgeForOperation("postPayment"),
                     attachment = ChatAttachment.PaymentReceiptCard(receipt)
                 )
             },
@@ -1392,13 +1399,14 @@ class PmsChatViewModel(
     }
 
     private fun appendApiError(operation: String, err: Throwable) {
-        val msg = err.localizedMessage ?: "Cloudbeds API request failed."
+        val presented = HospitalityCopyPresenter.presentApiError(operation, err)
         appendAssistantMessage(
-            text = "Cloudbeds $operation returned an error.",
-            toolBadge = "Cloudbeds Error",
+            text = presented.chatSummary,
+            toolBadge = presented.badge,
             attachment = ChatAttachment.ErrorNotice(
-                title = "$operation Failed",
-                message = msg
+                title = presented.title,
+                message = presented.guidance,
+                technicalDetails = presented.technicalDetails
             )
         )
     }

@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.DailyDashboardSummary
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
+import com.example.ui.presenter.HospitalityCopyPresenter
 import com.example.ui.theme.SageEmerald
 import java.util.Locale
 
@@ -90,9 +91,9 @@ fun OperationsSummaryDashboard(
                     val subtitle = when {
                         summary != null ->
                             "${summary.dateLabel} • ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} Occupied • ${summary.arrivalsCount} Arrivals"
-                        !apiKeyConfigured -> "Connect Cloudbeds API key in Secrets panel"
-                        isLoading -> "Loading Cloudbeds property metrics…"
-                        errorMessage != null -> errorMessage
+                        !apiKeyConfigured -> "Property connection needed"
+                        isLoading -> "Refreshing today's property summary…"
+                        errorMessage != null -> "Could not refresh today's summary"
                         else -> "Tap refresh to sync today's occupancy"
                     }
                     Text(
@@ -147,7 +148,7 @@ fun OperationsSummaryDashboard(
                                     .clickable(onClick = onOpenConnectionSheet)
                             ) {
                                 Text(
-                                    text = "Add CLOUDBEDS_API_KEY in the AI Studio Secrets panel and rebuild to display live occupancy rates and today's upcoming check-ins.",
+                                    text = "Connect your property in Property Connection to display live occupancy rates and today's upcoming check-ins.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(12.dp)
@@ -156,11 +157,13 @@ fun OperationsSummaryDashboard(
                         }
 
                         errorMessage != null && summary == null -> {
+                            val presentedError = HospitalityCopyPresenter.presentDashboardError(errorMessage)
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 SimpleInfoAttachmentCard(
-                                    title = "Dashboard Sync Error",
-                                    body = errorMessage,
-                                    isError = true
+                                    title = presentedError.title,
+                                    body = presentedError.guidance,
+                                    isError = true,
+                                    technicalDetails = presentedError.technicalDetails
                                 )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
