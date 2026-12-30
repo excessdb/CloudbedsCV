@@ -275,6 +275,7 @@ data class CloudbedsConnectionStatus(
     val maskedApiKey: String,
     val property: PropertySummary? = null,
     val overridePropertyId: String = "",
+    val isEncryptedOnDevice: Boolean = false,
     val mcpReachable: Boolean = false,
     val mcpStatusMessage: String = "Not checked",
     val mcpTools: List<McpToolInfo> = emptyList()

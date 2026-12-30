@@ -83,13 +83,14 @@ class AccessibleFormFieldsRobolectricTest {
                     ),
                     onDismiss = {},
                     onRefresh = {},
-                    onApplyPropertyId = { appliedPropertyId = it }
+                    onTestAndConnect = { _, propId -> appliedPropertyId = propId }
                 )
             }
         }
         composeTestRule.waitForIdle()
 
         val propInput = composeTestRule.onNodeWithTag("connection_property_id_input")
+        propInput.performScrollTo()
         propInput.assertTextContains("Property ID (Optional)", substring = true)
         propInput.assert(hasNoErrorSemantics())
 
@@ -99,7 +100,7 @@ class AccessibleFormFieldsRobolectricTest {
         // Label persists after text entry
         propInput.assertTextContains("Property ID (Optional)", substring = true)
 
-        composeTestRule.onNodeWithTag("apply_property_id_button").performClick()
+        composeTestRule.onNodeWithTag("test_and_connect_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
         // Invalid input is blocked and exposes error semantics + supporting text
@@ -108,12 +109,13 @@ class AccessibleFormFieldsRobolectricTest {
         composeTestRule.onNodeWithText("digits only", substring = true).assertIsDisplayed()
 
         // Editing clears error and allows valid numeric submission
+        propInput.performScrollTo()
         propInput.performTextClearance()
         propInput.performTextInput("31200")
         composeTestRule.waitForIdle()
         propInput.assert(hasNoErrorSemantics())
 
-        composeTestRule.onNodeWithTag("apply_property_id_button").performClick()
+        composeTestRule.onNodeWithTag("test_and_connect_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         assertEquals("31200", appliedPropertyId)
     }

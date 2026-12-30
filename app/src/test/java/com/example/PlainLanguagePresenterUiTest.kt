@@ -75,7 +75,7 @@ class PlainLanguagePresenterUiTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithText("Property Connection").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Property Connected").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Connected to Live Property").assertIsDisplayed()
         composeTestRule.onNodeWithText("BuildConfig", substring = true).assertDoesNotExist()
         composeTestRule.onNodeWithText("CLOUDBEDS_API_KEY", substring = true).assertDoesNotExist()
         composeTestRule.onNodeWithText("AI Studio Secrets", substring = true).assertDoesNotExist()

@@ -22,6 +22,7 @@ import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomSubstitutionPolicy
 import com.example.data.model.RoomTypeInfo
+import com.example.data.remote.CloudbedsApiClient
 import com.example.data.remote.CloudbedsMcpClient
 import com.example.data.repository.CloudbedsRepository
 import com.example.ui.presenter.HospitalityCopyPresenter
@@ -56,6 +57,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val TAG = "PmsChatViewModel"
 private const val STREAM_FLUSH_INTERVAL_MS = 50L
@@ -80,12 +82,17 @@ class PmsChatViewModel(
     private val hasLocalAdminSettingsEdit = AtomicBoolean(false)
     private val isDashboardRefreshInFlight = AtomicBoolean(false)
 
+    // Bumped when the property connection changes, so late replies for the old one are dropped
+    private val connectionGeneration = AtomicInteger(0)
+
     private val _uiState = MutableStateFlow(
         PmsChatUiState(
             connectionStatus = com.example.data.model.CloudbedsConnectionStatus(
                 apiKeyConfigured = repository.isApiKeyConfigured(),
                 maskedApiKey = repository.maskedApiKey(),
-                overridePropertyId = repository.getOverridePropertyId()
+                property = repository.getCachedProperty(),
+                overridePropertyId = repository.getOverridePropertyId(),
+                isEncryptedOnDevice = repository.isUsingDeviceEncryptedKey()
             ),
             adminSettings = AdminAutomationSettings()
         )
@@ -135,7 +142,9 @@ class PmsChatViewModel(
             it.copy(
                 activeSheet = sheet,
                 isSheetSubmitting = false,
-                sheetError = null
+                sheetError = null,
+                connectionError = if (sheet == ActiveSheet.ConnectionStatus) null else it.connectionError,
+                connectionErrorDetails = if (sheet == ActiveSheet.ConnectionStatus) null else it.connectionErrorDetails
             )
         }
     }
@@ -146,6 +155,8 @@ class PmsChatViewModel(
                 activeSheet = null,
                 isSheetSubmitting = false,
                 sheetError = null,
+                connectionError = null,
+                connectionErrorDetails = null,
                 folioState = null
             )
         }
@@ -258,23 +269,128 @@ class PmsChatViewModel(
         _uiState.update { it.copy(isDashboardExpanded = !it.isDashboardExpanded) }
     }
 
-    fun updatePropertyIdOverride(propertyId: String) {
-        val cleaned = propertyId.trim()
-        repository.setOverridePropertyId(cleaned)
+    fun clearConnectionError() {
+        _uiState.update { it.copy(connectionError = null, connectionErrorDetails = null) }
+    }
+
+    fun connectProperty(apiKey: String, propertyId: String) {
+        if (_uiState.value.isTestingConnection || rejectConnectionChangeWhileBusy()) return
+        val trimmedKey = apiKey.trim()
+        val trimmedPropertyId = propertyId.trim()
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(isTestingConnection = true, connectionError = null, connectionErrorDetails = null)
+            }
+            try {
+                repository.testAndConnect(
+                    apiKey = trimmedKey.takeIf { it.isNotBlank() },
+                    propertyId = trimmedPropertyId.takeIf { it.isNotBlank() }
+                ).fold(
+                    onSuccess = { verifiedProperty ->
+                        discardPreviousPropertyState()
+                        _uiState.update {
+                            it.copy(
+                                isTestingConnection = false,
+                                connectionStatus = it.connectionStatus.copy(
+                                    apiKeyConfigured = repository.isApiKeyConfigured(),
+                                    maskedApiKey = repository.maskedApiKey(),
+                                    property = verifiedProperty,
+                                    overridePropertyId = repository.getOverridePropertyId(),
+                                    isEncryptedOnDevice = repository.isUsingDeviceEncryptedKey()
+                                )
+                            )
+                        }
+                        refreshConnectionStatus()
+                        refreshDashboard(postToChat = false)
+                    },
+                    onFailure = { err -> showConnectionFailure(err, trimmedKey) }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showConnectionFailure(e, trimmedKey)
+            }
+        }
+    }
+
+    fun disconnectProperty() {
+        if (rejectConnectionChangeWhileBusy()) return
+        repository.disconnect()
+        discardPreviousPropertyState()
         _uiState.update {
             it.copy(
+                isTestingConnection = false,
+                connectionError = null,
+                connectionErrorDetails = null,
                 connectionStatus = it.connectionStatus.copy(
-                    overridePropertyId = cleaned,
-                    property = if (cleaned != it.connectionStatus.property?.propertyId) null else it.connectionStatus.property
-                ),
+                    apiKeyConfigured = repository.isApiKeyConfigured(),
+                    maskedApiKey = repository.maskedApiKey(),
+                    property = null,
+                    overridePropertyId = "",
+                    isEncryptedOnDevice = false
+                )
+            )
+        }
+    }
+
+    /** A write that is still running must finish against the property it was started for. */
+    private fun rejectConnectionChangeWhileBusy(): Boolean {
+        if (!_uiState.value.isProcessing) return false
+        _uiState.update {
+            it.copy(
+                connectionError = "Wait for the current request to finish, then try again.",
+                connectionErrorDetails = null
+            )
+        }
+        return true
+    }
+
+    /** Nothing loaded or staged for the previous connection may be shown or submitted under the new one. */
+    private fun discardPreviousPropertyState() {
+        connectionGeneration.incrementAndGet()
+        _uiState.update { state ->
+            val pending = state.pendingAction
+            state.copy(
+                messages = if (pending != null) {
+                    markPendingCardStatus(state.messages, pending.actionId, PendingActionStatus.CANCELED)
+                } else {
+                    state.messages
+                },
+                pendingAction = null,
+                pendingConfirmation = null,
+                activeBookingDraft = null,
+                selectedRatePlan = null,
+                cachedRoomTypes = emptyList(),
+                roomTypesError = null,
+                cachedRatePlans = emptyList(),
+                recentReservations = emptyList(),
+                folioState = null,
                 dashboardSummary = null,
                 dashboardError = null
             )
         }
-        refreshConnectionStatus()
-        if (repository.isApiKeyConfigured()) {
-            refreshDashboard(postToChat = false)
+    }
+
+    private fun showConnectionFailure(err: Throwable, enteredKey: String) {
+        val presented = HospitalityCopyPresenter.presentConnectionError(err)
+        _uiState.update {
+            it.copy(
+                isTestingConnection = false,
+                connectionError = redactSensitiveKey(presented.guidance, enteredKey),
+                connectionErrorDetails = presented.technicalDetails?.let { details ->
+                    redactSensitiveKey(details, enteredKey)
+                }
+            )
         }
+    }
+
+    private fun redactSensitiveKey(message: String, enteredKey: String): String =
+        listOf(enteredKey.trim(), CloudbedsApiClient.sanitizeApiKey(enteredKey))
+            .filter { it.length >= 6 }
+            .fold(message) { text, key -> text.replace(key, "[REDACTED]") }
+
+    fun updatePropertyIdOverride(propertyId: String) {
+        connectProperty(apiKey = "", propertyId = propertyId)
     }
 
     fun updateAdminSettings(updated: AdminAutomationSettings) {
@@ -305,7 +421,13 @@ class PmsChatViewModel(
                 )
             }
             try {
+                val generation = connectionGeneration.get()
                 val status = repository.refreshConnectionStatus()
+                if (generation != connectionGeneration.get()) {
+                    _uiState.update { it.copy(isConnectionRefreshing = false) }
+                    refreshConnectionStatus()
+                    return@launch
+                }
                 _uiState.update {
                     it.copy(
                         connectionStatus = status,
@@ -333,6 +455,7 @@ class PmsChatViewModel(
 
     fun refreshDashboard(postToChat: Boolean = false) {
         if (!isDashboardRefreshInFlight.compareAndSet(false, true)) return
+        val generation = connectionGeneration.get()
         _uiState.update { it.copy(isDashboardLoading = true, dashboardError = null) }
         val today = currentPropertyDate()
         viewModelScope.launch {
@@ -352,6 +475,10 @@ class PmsChatViewModel(
                 if (_uiState.value.isDashboardLoading) {
                     _uiState.update { it.copy(isDashboardLoading = false) }
                 }
+                // The refresh asked for by the new connection was skipped while this one ran
+                if (generation != connectionGeneration.get() && repository.isApiKeyConfigured()) {
+                    refreshDashboard(postToChat = false)
+                }
             }
         }
     }
@@ -368,7 +495,14 @@ class PmsChatViewModel(
             _uiState.update { it.copy(isDashboardLoading = true, dashboardError = null) }
         }
         try {
+            val generation = connectionGeneration.get()
             val result = repository.getDailyDashboard(today)
+            if (generation != connectionGeneration.get()) {
+                if (manageLoadingFlag) {
+                    _uiState.update { it.copy(isDashboardLoading = false) }
+                }
+                return
+            }
             val summary = result.getOrNull()
             val err = result.exceptionOrNull()
             if (summary != null) {
@@ -2211,13 +2345,19 @@ class PmsChatViewModel(
         endDate: String? = null
     ) {
         if (_uiState.value.isLoadingRoomTypes) return
+        val generation = connectionGeneration.get()
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingRoomTypes = true, roomTypesError = null) }
             try {
-                repository.getRoomTypes(
+                val result = repository.getRoomTypes(
                     startDate = startDate?.trim()?.takeIf { it.isNotBlank() },
                     endDate = endDate?.trim()?.takeIf { it.isNotBlank() }
-                ).fold(
+                )
+                if (generation != connectionGeneration.get()) {
+                    _uiState.update { it.copy(isLoadingRoomTypes = false) }
+                    return@launch
+                }
+                result.fold(
                     onSuccess = { fetched ->
                         _uiState.update {
                             it.copy(

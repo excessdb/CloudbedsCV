@@ -353,9 +353,9 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `CloudbedsRepository defaults Property ID to 177810`() {
+    fun `CloudbedsRepository has no hardcoded default Property ID on fresh install`() {
         val repo = com.example.data.repository.CloudbedsRepository()
-        assertEquals("177810", repo.getOverridePropertyId())
+        assertEquals("", repo.getOverridePropertyId())
     }
 
     @Test

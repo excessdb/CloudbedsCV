@@ -196,7 +196,7 @@ class AccessibilitySemanticsTest {
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithText("Connect your property in Property Connection", substring = true)
+        composeTestRule.onNodeWithText("Connect your Cloudbeds property to display live occupancy", substring = true)
             .assertIsDisplayed()
             .assert(hasButtonRole())
             .assert(hasClickLabel("Open connection status"))

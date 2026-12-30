@@ -90,11 +90,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.data.model.AdminSettingsStore
+import com.example.data.model.CloudbedsConnectionStore
 import com.example.data.model.PaymentReceipt
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
+import com.example.data.remote.CloudbedsApiClient
+import com.example.data.repository.CloudbedsRepository
 import com.example.ui.components.AccessibleActionSurface
 import com.example.ui.components.AccessibleOutlinedTextField
 import com.example.ui.components.AdminSettingsSheet
@@ -140,7 +143,18 @@ fun PmsChatScreen(
 ) {
     val context = LocalContext.current.applicationContext
     val resolvedViewModel: PmsChatViewModel = viewModel ?: viewModel {
+        val connectionStore = CloudbedsConnectionStore(context)
+        val activeKeyProvider = {
+            connectionStore.resolveActiveApiKey {
+                CloudbedsApiClient.resolveDefaultCloudbedsApiKey()
+            }
+        }
+        val repository = CloudbedsRepository(
+            apiClient = CloudbedsApiClient(apiKeyProvider = activeKeyProvider),
+            connectionStore = connectionStore
+        )
         PmsChatViewModel(
+            repository = repository,
             adminSettingsStore = AdminSettingsStore(context)
         )
     }
@@ -317,7 +331,14 @@ private fun PmsChatScreenContent(
                             Text(
                                 text = stringResource(R.string.secrets_missing_banner),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "Connect Property",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
@@ -603,9 +624,16 @@ private fun PmsChatScreenContent(
         ActiveSheet.ConnectionStatus -> {
             ConnectionStatusSheet(
                 status = uiState.connectionStatus,
+                isTestingConnection = uiState.isTestingConnection,
+                connectionError = uiState.connectionError,
+                connectionErrorDetails = uiState.connectionErrorDetails,
                 onDismiss = { viewModel.closeSheet() },
                 onRefresh = { viewModel.refreshConnectionStatus() },
-                onApplyPropertyId = { propId -> viewModel.updatePropertyIdOverride(propId) },
+                onTestAndConnect = { apiKey, propId ->
+                    viewModel.connectProperty(apiKey = apiKey, propertyId = propId)
+                },
+                onDisconnect = { viewModel.disconnectProperty() },
+                onClearError = { viewModel.clearConnectionError() },
                 isRefreshing = uiState.isConnectionRefreshing,
                 refreshError = uiState.connectionRefreshError
             )

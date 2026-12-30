@@ -143,11 +143,7 @@ class CloudbedsMcpClient(
             .header("Accept", "application/json, text/event-stream")
             .header("Content-Type", "application/json")
 
-        val apiKey = CloudbedsApiClient.resolveDefaultCloudbedsApiKey()
-        if (apiKey.isNotBlank()) {
-            requestBuilder.header("X-API-KEY", apiKey)
-            requestBuilder.header("Authorization", "Bearer $apiKey")
-        }
+        // This is the public developer documentation server. Never send it the property's API key.
         sessionId?.let { requestBuilder.header("Mcp-Session-Id", it) }
 
         val call = httpClient.newCall(requestBuilder.build())

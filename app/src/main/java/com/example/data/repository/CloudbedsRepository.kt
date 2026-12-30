@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
+import com.example.data.model.CloudbedsConnectionStore
 import com.example.data.model.DailyDashboardSummary
 import com.example.data.model.FolioTransaction
 import com.example.data.model.PaymentReceipt
@@ -29,11 +30,10 @@ import java.util.concurrent.atomic.AtomicLong
 
 open class CloudbedsRepository(
     private val apiClient: CloudbedsApiClient = CloudbedsApiClient(),
-    private val mcpClient: CloudbedsMcpClient = CloudbedsMcpClient()
+    private val mcpClient: CloudbedsMcpClient = CloudbedsMcpClient(),
+    private val connectionStore: CloudbedsConnectionStore? = null
 ) {
-    companion object {
-        const val DEFAULT_PROPERTY_ID = "177810"
-    }
+    private val initialConnection = connectionStore?.load()
 
     private class InFlightLookup(
         val key: String,
@@ -42,11 +42,12 @@ open class CloudbedsRepository(
     )
 
     @Volatile
-    private var cachedProperty: PropertySummary? = null
+    private var cachedProperty: PropertySummary? = initialConnection?.verifiedProperty
 
     @Volatile
     private var manualPropertyId: String? =
-        CloudbedsApiClient.resolveOptionalPropertyId() ?: DEFAULT_PROPERTY_ID
+        initialConnection?.propertyId?.takeIf { it.isNotBlank() }
+            ?: CloudbedsApiClient.resolveOptionalPropertyId()
 
     private val propertyEpoch = AtomicLong(0L)
     private val propertyMutex = Mutex()
@@ -54,6 +55,8 @@ open class CloudbedsRepository(
     private val inFlightLookups = mutableMapOf<String, InFlightLookup>()
 
     open fun isApiKeyConfigured(): Boolean = apiClient.isApiKeyConfigured()
+
+    open fun isUsingDeviceEncryptedKey(): Boolean = connectionStore?.hasSavedApiKey() == true
 
     open fun maskedApiKey(): String = apiClient.maskedApiKey()
 
@@ -71,6 +74,50 @@ open class CloudbedsRepository(
         if (cleaned != cachedProperty?.propertyId) {
             cachedProperty = null
         }
+        connectionStore?.savePropertySelection(cleaned.orEmpty(), cachedProperty)
+    }
+
+    open suspend fun testAndConnect(
+        apiKey: String?,
+        propertyId: String?
+    ): Result<PropertySummary> {
+        val providedKey = apiKey?.let { CloudbedsApiClient.sanitizeApiKey(it) }.orEmpty()
+        val effectiveKey = providedKey.ifBlank { apiClient.currentConfiguredApiKey() }
+        if (effectiveKey.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please enter your Cloudbeds API key."))
+        }
+        val cleanedPropertyId = propertyId?.trim()?.takeIf { it.isNotBlank() }
+        val verification = apiClient.verifyCredentials(
+            candidateApiKey = effectiveKey,
+            propertyId = cleanedPropertyId
+        )
+        return verification.onSuccess { verifiedProperty ->
+            val resolvedPropertyId = cleanedPropertyId ?: verifiedProperty.propertyId.trim()
+            if (providedKey.isNotBlank() || connectionStore?.hasSavedApiKey() == true) {
+                connectionStore?.save(
+                    apiKey = effectiveKey,
+                    propertyId = resolvedPropertyId,
+                    verifiedProperty = verifiedProperty
+                )
+            } else {
+                connectionStore?.savePropertySelection(
+                    propertyId = resolvedPropertyId,
+                    verifiedProperty = verifiedProperty
+                )
+            }
+            manualPropertyId = resolvedPropertyId.takeIf { it.isNotBlank() }
+            cachedProperty = verifiedProperty
+            propertyEpoch.incrementAndGet()
+            apiClient.resetAuthPreferences()
+        }
+    }
+
+    open fun disconnect() {
+        connectionStore?.clear()
+        manualPropertyId = null
+        cachedProperty = null
+        propertyEpoch.incrementAndGet()
+        apiClient.resetAuthPreferences()
     }
 
     private suspend fun resolvePropertyDetails(forceRefresh: Boolean = false): Result<PropertySummary> {
@@ -89,7 +136,6 @@ open class CloudbedsRepository(
                     it.propertyId.isNotBlank() && (targetId == null || it.propertyId == targetId)
                 }?.let { return Result.success(it) }
             }
-
             val lookupKey = targetId.orEmpty()
             val existing = inFlightLookups[lookupKey]?.takeIf { it.deferred.isActive }
 
@@ -119,6 +165,10 @@ open class CloudbedsRepository(
                                     val currentTargetId = manualPropertyId?.takeIf { it.isNotBlank() }
                                     if (currentTargetId == targetId && propertyEpoch.get() == startEpoch) {
                                         cachedProperty = summary
+                                        val activeId = currentTargetId ?: summary.propertyId.takeIf { it.isNotBlank() }
+                                        if (activeId != null) {
+                                            connectionStore?.savePropertySelection(activeId, summary)
+                                        }
                                     }
                                 }
                             }
@@ -211,6 +261,7 @@ open class CloudbedsRepository(
             maskedApiKey = apiClient.maskedApiKey(),
             property = property ?: cachedProperty,
             overridePropertyId = manualPropertyId.orEmpty(),
+            isEncryptedOnDevice = isUsingDeviceEncryptedKey(),
             mcpReachable = mcpToolsResult.isSuccess,
             mcpStatusMessage = mcpToolsResult.fold(
                 onSuccess = { tools -> "Connected (${tools.size} MCP tools discovered)" },

@@ -261,6 +261,29 @@ object HospitalityCopyPresenter {
         )
     }
 
+    fun presentConnectionError(err: Throwable): PresentedError {
+        val raw = err.localizedMessage?.trim().takeIf { !it.isNullOrBlank() } ?: err.javaClass.simpleName
+        val lower = raw.lowercase(Locale.US)
+        val guidance = when {
+            // Our own form validation, already in plain language
+            raw.startsWith("Please enter") -> raw
+            err is IOException ->
+                "Could not reach Cloudbeds. Check your internet connection and try again."
+            lower.contains("401") || lower.contains("403") || lower.contains("unauthorized") ||
+                lower.contains("api key") || lower.contains("access") ->
+                "Cloudbeds did not accept that API key or property ID. Check that the key belongs to " +
+                    "an active admin user with access to this property."
+            else -> "Could not verify that connection. Check the API key and property ID, then try again."
+        }
+        return PresentedError(
+            chatSummary = "Could not connect your property.",
+            badge = PROPERTY_TOOLS_BADGE,
+            title = "Could not connect",
+            guidance = guidance,
+            technicalDetails = "Reference: $raw".takeIf { raw != guidance }
+        )
+    }
+
     fun presentDashboardError(rawError: String): PresentedError {
         val cleaned = rawError.trim()
         val guidance = buildActionableGuidance(
