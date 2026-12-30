@@ -41,14 +41,21 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.model.DailyDashboardSummary
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.ui.theme.SageEmerald
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun OperationsSummaryDashboard(
@@ -318,8 +325,29 @@ private fun OccupancyRingGauge(
         else -> MaterialTheme.colorScheme.primary
     }
 
+    val clampedPercent = if (occupancyPercent.isNaN()) 0f else occupancyPercent.coerceIn(0f, 100f)
+    val progressCurrent = if (totalRooms > 0) clampedPercent else 0f
+    val gaugeDescription = if (totalRooms > 0) {
+        stringResource(
+            R.string.cd_occupancy_gauge,
+            clampedPercent.roundToInt(),
+            occupiedRooms.coerceAtLeast(0),
+            totalRooms
+        )
+    } else {
+        stringResource(R.string.cd_occupancy_gauge_empty)
+    }
+
     Box(
-        modifier = modifier.testTag("occupancy_ring_gauge"),
+        modifier = modifier
+            .semantics(mergeDescendants = true) {
+                contentDescription = gaugeDescription
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = progressCurrent,
+                    range = 0f..100f
+                )
+            }
+            .testTag("occupancy_ring_gauge"),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {

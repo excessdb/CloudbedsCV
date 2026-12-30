@@ -1,9 +1,14 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertRangeInfoEquals
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -302,6 +307,152 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithText("Late checkout until 1 PM is $40.").performScrollTo().assertIsDisplayed()
     }
+
+    @Test
+    fun `top operations bar announces configured api status and renders text cue`() {
+        val fakeRepo = FakeCloudbedsRepository(apiConfigured = true, mcpReachable = true)
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("connection_status_button")
+            .assertIsDisplayed()
+            .assertTextContains("API Ready", substring = true)
+            .assertContentDescriptionEquals("Connection status: Grand Harbor Hotel, API Ready, MCP Live")
+    }
+
+    @Test
+    fun `top operations bar announces missing api key status and renders text cue`() {
+        val fakeRepo = FakeCloudbedsRepository(apiConfigured = false, mcpReachable = false)
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("connection_status_button")
+            .assertIsDisplayed()
+            .assertTextContains("API Key Missing", substring = true)
+            .assertContentDescriptionEquals("Connection status: Grand Harbor Hotel, API Key Missing, Cloudbeds API")
+    }
+
+    @Test
+    fun `guided booking field rows expose complete and pending accessibility states`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("quick_new_booking_chip").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("guided_booking_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Stay pending").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Room pending").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Guest pending").performScrollTo().assertIsDisplayed()
+
+        viewModel.updateBookingDraft(
+            BookingDraft(
+                guestFirstName = "Devon",
+                guestLastName = "Brooks",
+                guestEmail = "devon@example.com",
+                checkInDate = "2026-11-22",
+                checkOutDate = "2026-11-25"
+            )
+        )
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithContentDescription("Stay complete").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Guest complete").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Room pending").performScrollTo().assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("room_type_chip_RT-KING").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithContentDescription("Room complete").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `occupancy ring gauge exposes merged content description and progress bar range info`() {
+        val fakeRepo = FakeCloudbedsRepository(
+            occupancyPercent = 75f,
+            occupiedRooms = 15,
+            totalRooms = 20
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("occupancy_ring_gauge")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertContentDescriptionEquals("Room occupancy: 75%, 15 of 20 rooms occupied")
+            .assertRangeInfoEquals(ProgressBarRangeInfo(75f, 0f..100f))
+    }
+
+    @Test
+    fun `occupancy ring gauge clamps out of range occupancy percentage`() {
+        val fakeRepo = FakeCloudbedsRepository(
+            occupancyPercent = 120f,
+            occupiedRooms = 20,
+            totalRooms = 20
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("occupancy_ring_gauge")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertContentDescriptionEquals("Room occupancy: 100%, 20 of 20 rooms occupied")
+            .assertRangeInfoEquals(ProgressBarRangeInfo(100f, 0f..100f))
+    }
+
+    @Test
+    fun `occupancy ring gauge handles zero total rooms cleanly`() {
+        val fakeRepo = FakeCloudbedsRepository(
+            occupancyPercent = 120f,
+            occupiedRooms = 0,
+            totalRooms = 0
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("occupancy_ring_gauge")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertContentDescriptionEquals("Room occupancy: 0%, no rooms configured")
+            .assertRangeInfoEquals(ProgressBarRangeInfo(0f, 0f..100f))
+    }
 }
 
 private class FakeAiOrchestrator(
@@ -327,7 +478,12 @@ private class FakeAiOrchestrator(
 }
 
 private class FakeCloudbedsRepository(
-    customRoomTypes: List<RoomTypeInfo>? = null
+    customRoomTypes: List<RoomTypeInfo>? = null,
+    private val apiConfigured: Boolean = true,
+    private val mcpReachable: Boolean = true,
+    private val occupancyPercent: Float = 75f,
+    private val occupiedRooms: Int = 15,
+    private val totalRooms: Int = 20
 ) : CloudbedsRepository() {
     val reservations = mutableListOf(
         ReservationSummary(
@@ -384,28 +540,28 @@ private class FakeCloudbedsRepository(
         )
     )
 
-    override fun isApiKeyConfigured(): Boolean = true
-    override fun maskedApiKey(): String = "cbat_…hdFH"
+    override fun isApiKeyConfigured(): Boolean = apiConfigured
+    override fun maskedApiKey(): String = if (apiConfigured) "cbat_…hdFH" else ""
 
     override suspend fun refreshConnectionStatus(): CloudbedsConnectionStatus =
         CloudbedsConnectionStatus(
-            apiKeyConfigured = true,
-            maskedApiKey = "cbat_…hdFH",
+            apiKeyConfigured = apiConfigured,
+            maskedApiKey = maskedApiKey(),
             property = PropertySummary("PROP-1", "Grand Harbor Hotel", "USD", "$", "America/Los_Angeles"),
-            mcpReachable = true,
-            mcpStatusMessage = "Connected (2 MCP tools discovered)",
-            mcpTools = listOf(McpToolInfo("search_docs", "Search Cloudbeds docs"))
+            mcpReachable = mcpReachable,
+            mcpStatusMessage = if (mcpReachable) "Connected (2 MCP tools discovered)" else "Not connected",
+            mcpTools = if (mcpReachable) listOf(McpToolInfo("search_docs", "Search Cloudbeds docs")) else emptyList()
         )
 
     override suspend fun getDailyDashboard(todayDate: String): Result<DailyDashboardSummary> =
         Result.success(
             DailyDashboardSummary(
                 dateLabel = todayDate,
-                occupancyPercent = 75f,
-                occupiedRooms = 15,
-                totalRooms = 20,
-                availableRooms = 5,
-                inHouseCount = 15,
+                occupancyPercent = occupancyPercent,
+                occupiedRooms = occupiedRooms,
+                totalRooms = totalRooms,
+                availableRooms = (totalRooms - occupiedRooms).coerceAtLeast(0),
+                inHouseCount = occupiedRooms,
                 arrivalsCount = reservations.count { it.status == ReservationStatus.CONFIRMED },
                 departuresCount = 3,
                 upcomingCheckIns = reservations.filter { it.status == ReservationStatus.CONFIRMED }
