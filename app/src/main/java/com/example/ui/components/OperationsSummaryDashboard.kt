@@ -47,7 +47,6 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.DailyDashboardSummary
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
-import com.example.ui.theme.SageEmerald
 import java.util.Locale
 
 @Composable
@@ -67,7 +66,7 @@ fun OperationsSummaryDashboard(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 2.dp,
         modifier = modifier
             .fillMaxWidth()
@@ -141,7 +140,7 @@ fun OperationsSummaryDashboard(
                             Surface(
                                 shape = MaterialTheme.shapes.small,
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable(onClick = onOpenConnectionSheet)
@@ -257,7 +256,7 @@ fun DashboardContent(
             }
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
 
         // Upcoming Check-ins for today
         Row(
@@ -313,7 +312,7 @@ private fun OccupancyRingGauge(
 ) {
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
     val progressColor = when {
-        occupancyPercent >= 85f -> SageEmerald
+        occupancyPercent >= 85f -> MaterialTheme.colorScheme.tertiary
         occupancyPercent >= 50f -> MaterialTheme.colorScheme.secondary
         else -> MaterialTheme.colorScheme.primary
     }
@@ -374,7 +373,7 @@ private fun DashboardKpiTile(
     Surface(
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier
     ) {
         Column(
@@ -413,7 +412,7 @@ private fun UpcomingCheckInRow(
     Surface(
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onInspect)
@@ -466,7 +465,10 @@ private fun UpcomingCheckInRow(
             ) {
                 Button(
                     onClick = onCheckIn,
-                    colors = ButtonDefaults.buttonColors(containerColor = SageEmerald),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.tertiary,
+                        contentColor = MaterialTheme.colorScheme.onTertiary
+                    ),
                     modifier = Modifier.testTag("dashboard_checkin_btn_${reservation.reservationId}")
                 ) {
                     Text("Check In")

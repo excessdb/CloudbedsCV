@@ -95,9 +95,6 @@ import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
 import com.example.ui.state.MessageSender
-import com.example.ui.theme.AmberStatus
-import com.example.ui.theme.AmberStatusContainer
-import com.example.ui.theme.SageEmerald
 import com.example.viewmodel.PmsChatViewModel
 
 @Composable
@@ -185,7 +182,7 @@ private fun PmsChatScreenContent(
                             Icon(
                                 imageVector = Icons.Default.WarningAmber,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
@@ -290,7 +287,7 @@ private fun PmsChatScreenContent(
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     tonalElevation = 3.dp,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
@@ -567,7 +564,13 @@ private fun TopOperationsBar(
                             modifier = Modifier
                                 .size(8.dp)
                                 .clip(CircleShape)
-                                .background(if (apiConfigured) SageEmerald else AmberStatus)
+                                .background(
+                                    if (apiConfigured) {
+                                        MaterialTheme.colorScheme.tertiary
+                                    } else {
+                                        MaterialTheme.colorScheme.secondary
+                                    }
+                                )
                         )
                         Text(
                             text = "$propertyName • ${if (mcpReachable) "MCP Live" else "Cloudbeds API"}",
@@ -618,7 +621,7 @@ private fun TopOperationsBar(
                     }
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
 }
@@ -630,7 +633,7 @@ private fun ConciergeHeroBanner(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 1.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -805,7 +808,7 @@ private fun ChatMessageRow(
             } else {
                 MaterialTheme.colorScheme.surface
             },
-            border = if (isUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            border = if (isUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.widthIn(max = 620.dp)
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
@@ -905,7 +908,7 @@ private fun ChatMessageRow(
                     Surface(
                         shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         tonalElevation = 1.dp,
                         modifier = Modifier
                             .fillMaxWidth()

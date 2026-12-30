@@ -55,12 +55,6 @@ import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
-import com.example.ui.theme.AmberStatus
-import com.example.ui.theme.AmberStatusContainer
-import com.example.ui.theme.SageEmerald
-import com.example.ui.theme.SageEmeraldContainer
-import com.example.ui.theme.TerracottaContainer
-import com.example.ui.theme.TerracottaRed
 import java.util.Locale
 
 @Composable
@@ -76,7 +70,7 @@ fun ReservationsListAttachmentCard(
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 1.dp,
         modifier = Modifier
             .fillMaxWidth()
@@ -164,7 +158,7 @@ fun ReservationCard(
     Surface(
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("reservation_card_${reservation.reservationId}")
@@ -274,7 +268,7 @@ fun ReservationCard(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             Spacer(modifier = Modifier.height(8.dp))
 
             Row(
@@ -291,7 +285,11 @@ fun ReservationCard(
                     Text(
                         text = "Balance Due: ${formatMoney(reservation.balanceDue, reservation.currency)}",
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (reservation.balanceDue > 0.0) TerracottaRed else SageEmerald
+                        color = if (reservation.balanceDue > 0.0) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.tertiary
+                        }
                     )
                 }
             }
@@ -307,7 +305,10 @@ fun ReservationCard(
                 ) {
                     Button(
                         onClick = onCheckIn,
-                        colors = ButtonDefaults.buttonColors(containerColor = SageEmerald),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.tertiary,
+                            contentColor = MaterialTheme.colorScheme.onTertiary
+                        ),
                         modifier = Modifier.testTag("checkin_button_${reservation.reservationId}")
                     ) {
                         Icon(
@@ -706,7 +707,7 @@ private fun BookingFieldRow(
         Icon(
             imageVector = Icons.Default.CheckCircle,
             contentDescription = if (complete) "$label complete" else "$label pending",
-            tint = if (complete) SageEmerald else MaterialTheme.colorScheme.outline,
+            tint = if (complete) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline,
             modifier = Modifier.size(16.dp)
         )
         Text(
@@ -735,7 +736,7 @@ fun RatePlansListAttachmentCard(
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 1.dp,
         modifier = Modifier
             .fillMaxWidth()
@@ -771,7 +772,7 @@ fun RatePlansListAttachmentCard(
                                 color = if (isSelected) {
                                     MaterialTheme.colorScheme.secondary
                                 } else {
-                                    MaterialTheme.colorScheme.outline
+                                    MaterialTheme.colorScheme.outlineVariant
                                 }
                             ),
                             modifier = Modifier
@@ -847,7 +848,16 @@ fun RatePlansListAttachmentCard(
                                     Button(
                                         onClick = { onSelectRatePlan(plan) },
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (isSelected) SageEmerald else MaterialTheme.colorScheme.primary
+                                            containerColor = if (isSelected) {
+                                                MaterialTheme.colorScheme.tertiary
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            },
+                                            contentColor = if (isSelected) {
+                                                MaterialTheme.colorScheme.onTertiary
+                                            } else {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            }
                                         ),
                                         modifier = Modifier.testTag("select_rate_plan_button_${plan.rateId}")
                                     ) {
@@ -887,12 +897,12 @@ fun PaymentReceiptAttachmentCard(receipt: PaymentReceipt) {
                 Icon(
                     imageVector = Icons.Default.AttachMoney,
                     contentDescription = "Payment recorded",
-                    tint = MaterialTheme.colorScheme.tertiary
+                    tint = MaterialTheme.colorScheme.onTertiaryContainer
                 )
                 Text(
                     text = "PAYMENT POSTED",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.tertiary
+                    color = MaterialTheme.colorScheme.onTertiaryContainer
                 )
             }
             Spacer(modifier = Modifier.height(6.dp))
@@ -932,10 +942,10 @@ fun SimpleInfoAttachmentCard(
     val border: Color = if (isError) {
         MaterialTheme.colorScheme.error
     } else {
-        MaterialTheme.colorScheme.outline
+        MaterialTheme.colorScheme.outlineVariant
     }
     val titleColor: Color = if (isError) {
-        MaterialTheme.colorScheme.error
+        MaterialTheme.colorScheme.onErrorContainer
     } else {
         MaterialTheme.colorScheme.primary
     }

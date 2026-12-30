@@ -52,10 +52,6 @@ import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
-import com.example.ui.theme.SageEmerald
-import com.example.ui.theme.SageEmeraldContainer
-import com.example.ui.theme.TerracottaContainer
-import com.example.ui.theme.TerracottaRed
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -694,11 +690,7 @@ fun ConnectionStatusSheet(
                     Text(
                         text = if (status.apiKeyConfigured) "Cloudbeds API Key Active" else "Cloudbeds API Key Needed",
                         style = MaterialTheme.typography.titleSmall,
-                        color = if (status.apiKeyConfigured) {
-                            MaterialTheme.colorScheme.tertiary
-                        } else {
-                            MaterialTheme.colorScheme.error
-                        }
+                        color = fgColor
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
@@ -753,7 +745,7 @@ fun ConnectionStatusSheet(
                 Surface(
                     shape = MaterialTheme.shapes.small,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
@@ -767,7 +759,7 @@ fun ConnectionStatusSheet(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -784,7 +776,11 @@ fun ConnectionStatusSheet(
                     Text(
                         text = status.mcpStatusMessage,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (status.mcpReachable) SageEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (status.mcpReachable) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                 }
                 OutlinedButton(
