@@ -1,5 +1,7 @@
 package com.example.data.model
 
+import androidx.compose.runtime.Immutable
+
 data class PropertySummary(
     val propertyId: String,
     val propertyName: String,
@@ -246,6 +248,7 @@ data class McpToolInfo(
     val description: String
 )
 
+@Immutable
 data class CloudbedsConnectionStatus(
     val apiKeyConfigured: Boolean,
     val maskedApiKey: String,
@@ -256,6 +259,7 @@ data class CloudbedsConnectionStatus(
     val mcpTools: List<McpToolInfo> = emptyList()
 )
 
+@Immutable
 data class DailyDashboardSummary(
     val dateLabel: String,
     val occupancyPercent: Float,
