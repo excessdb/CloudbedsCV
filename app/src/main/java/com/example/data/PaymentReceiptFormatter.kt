@@ -54,10 +54,7 @@ object PaymentReceiptFormatter {
             }
         }
 
-        val cleanNote = sanitizeUserText(receipt.note)
-        if (cleanNote.isNotBlank()) {
-            lines += "Note: $cleanNote"
-        }
+        // Reconciliation notes are staff-only and must never leave the app via Share or Copy.
 
         return lines.joinToString("\n")
     }

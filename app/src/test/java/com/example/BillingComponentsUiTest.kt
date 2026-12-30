@@ -218,6 +218,8 @@ class BillingComponentsUiTest {
 
         assertTrue(sharedText?.contains("TXN-55") == true)
         assertTrue(copiedText?.contains("Elena Alvarez") == true)
+        assertTrue(sharedText?.contains("Front desk") == false)
+        assertTrue(copiedText?.contains("Front desk") == false)
         assertTrue(retried)
     }
 }

@@ -771,6 +771,7 @@ class CloudbedsApiClient(
     ): Result<List<FolioTransaction>> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanedReservationId = reservationId.trim()
+            require(cleanedReservationId.isNotEmpty()) { "Reservation ID is required to load a folio." }
             val params = buildMap {
                 put("reservationID", cleanedReservationId)
                 if (!propertyId.isNullOrBlank()) put("propertyID", propertyId)
@@ -1158,7 +1159,8 @@ class CloudbedsApiClient(
         for (i in 0 until rawArray.length()) {
             val obj = rawArray.optJSONObject(i) ?: continue
             val item = parseTransactionItemJson(obj, fallbackReservationId, i)
-            if (!item.isDeleted) {
+            // Never display rows explicitly associated with another reservation.
+            if (!item.isDeleted && item.reservationId.trim() == fallbackReservationId) {
                 parsed += IndexedValue(i, item)
             }
         }

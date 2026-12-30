@@ -9,7 +9,7 @@ import org.junit.Test
 class PaymentReceiptFormatterTest {
 
     @Test
-    fun `formatPlainText includes property, guest, amount, method, transaction ID, remaining balance, and note`() {
+    fun `formatPlainText includes property, guest, amount, method, transaction ID, remaining balance, without staff notes`() {
         val receipt = PaymentReceipt(
             transactionId = "TXN-4021",
             reservationId = "RES-901",
@@ -33,7 +33,8 @@ class PaymentReceiptFormatterTest {
         assertTrue(formatted.contains("Payment Method: VISA"))
         assertTrue(formatted.contains("Transaction ID: TXN-4021"))
         assertTrue(formatted.contains("Remaining Balance: USD 0.00"))
-        assertTrue(formatted.contains("Note: Front desk checkout"))
+        assertFalse(formatted.contains("Front desk checkout"))
+        assertFalse(formatted.contains("Note:"))
     }
 
     @Test

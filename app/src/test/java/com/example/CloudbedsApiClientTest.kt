@@ -498,7 +498,7 @@ class CloudbedsApiClientTest {
     }
 
     @Test
-    fun `getTransactions parses charges, taxes, fees, and payments chronologically and filters deleted rows`() = runBlocking {
+    fun `getTransactions parses charges, taxes, fees, and payments chronologically and filters deleted and unrelated rows`() = runBlocking {
         val client = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
                 val req = chain.request()
@@ -550,6 +550,13 @@ class CloudbedsApiClientTest {
                           "category": "Fee",
                           "amount": 15.00,
                           "isDeleted": true
+                        },
+                        {
+                          "transactionID": "OTHER-RESERVATION",
+                          "reservationID": "RES-999",
+                          "description": "Private charge for another reservation",
+                          "amount": 90.00,
+                          "currency": "USD"
                         }
                       ]
                     }
@@ -568,6 +575,8 @@ class CloudbedsApiClientTest {
         assertTrue("Expected success, got ${result.exceptionOrNull()}", result.isSuccess)
         val items = result.getOrThrow()
         assertEquals(3, items.size)
+        assertTrue(items.all { it.reservationId == "RES-55" })
+        assertTrue(items.none { it.transactionId == "OTHER-RESERVATION" })
 
         // Chronological order: T-1 (15:00), T-2 (15:05), T-3 (next day 10:00)
         assertEquals("T-1", items[0].transactionId)
