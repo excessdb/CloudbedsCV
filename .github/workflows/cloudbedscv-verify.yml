@@ -31,7 +31,7 @@ jobs:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
       - name: Prepare isolated debug build
         run: |
-          sdkmanager 'platforms;android-36.1'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36.1'
           : > .env
           touch .env.example
           if [ ! -f debug.keystore ]; then
