@@ -1,14 +1,25 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.BedDeskActionPlan
 import com.example.ai.BedDeskAiOrchestrator
@@ -32,6 +43,8 @@ import com.example.viewmodel.PmsChatViewModel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -301,6 +314,149 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithText("Late checkout until 1 PM is $40.").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `connection status button meets 48dp minimum touch target, exposes button role, and opens status sheet`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val statusNode = composeTestRule.onNodeWithTag("connection_status_button")
+        statusNode.assertIsDisplayed()
+        statusNode.assertHeightIsAtLeast(48.dp)
+        statusNode.assertWidthIsAtLeast(48.dp)
+        statusNode.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        assertNoNestedClickables(statusNode.fetchSemanticsNode())
+
+        statusNode.performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("connection_property_id_input").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `active context ribbon controls meet 48dp targets, avoid nested clickables, and invoke handlers`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Activate both context chips: Rate Plan and Booking Draft
+        composeTestRule.onNodeWithTag("quick_rate_plans_chip").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("select_rate_plan_button_RP-BAR").performScrollTo().performClick()
+        viewModel.updateBookingDraft(
+            BookingDraft(
+                guestFirstName = "Devon",
+                guestLastName = "Brooks",
+                guestEmail = "devon@example.com",
+                checkInDate = "2026-11-22",
+                checkOutDate = "2026-11-25"
+            )
+        )
+        composeTestRule.waitForIdle()
+
+        val clearRatePlanCd = context.getString(R.string.cd_clear_rate_plan)
+        val clearBookingCd = context.getString(R.string.cd_clear_booking_draft)
+
+        val clearRatePlanNode = composeTestRule.onNodeWithContentDescription(clearRatePlanCd)
+        clearRatePlanNode.performScrollTo().assertIsDisplayed()
+        clearRatePlanNode.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        val clearRatePlanSemantics = clearRatePlanNode.fetchSemanticsNode()
+        assertTouchTargetAtLeast48dp(clearRatePlanSemantics, "Clear rate plan button")
+        assertNoNestedClickables(clearRatePlanSemantics)
+
+        val bookingDraftTriggerNode = composeTestRule.onNodeWithText("Booking Draft", substring = true)
+        bookingDraftTriggerNode.performScrollTo().assertIsDisplayed()
+        bookingDraftTriggerNode.assertHeightIsAtLeast(48.dp)
+        bookingDraftTriggerNode.assertWidthIsAtLeast(48.dp)
+        bookingDraftTriggerNode.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        val triggerSemantics = bookingDraftTriggerNode.fetchSemanticsNode()
+        assertTouchTargetAtLeast48dp(triggerSemantics, "Booking draft trigger")
+        assertNoNestedClickables(triggerSemantics)
+
+        val clearBookingNode = composeTestRule.onNodeWithContentDescription(clearBookingCd)
+        clearBookingNode.performScrollTo().assertIsDisplayed()
+        clearBookingNode.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        val clearBookingSemantics = clearBookingNode.fetchSemanticsNode()
+        assertTouchTargetAtLeast48dp(clearBookingSemantics, "Clear booking draft button")
+        assertNoNestedClickables(clearBookingSemantics)
+
+        // Verify booking draft trigger and clear button touch targets do not overlap
+        val triggerBounds = triggerSemantics.touchBoundsInRoot
+        val clearBounds = clearBookingSemantics.touchBoundsInRoot
+        assertTrue(
+            "Expected booking draft trigger (${triggerBounds.right}) not to overlap clear button (${clearBounds.left})",
+            triggerBounds.right <= clearBounds.left + 0.5f
+        )
+
+        // Clicking booking draft trigger opens the booking editor sheet
+        bookingDraftTriggerNode.performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("sheet_create_booking_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription(context.getString(R.string.cd_close_sheet)).performClick()
+        composeTestRule.waitForIdle()
+
+        // Clicking clear booking draft removes only the booking draft chip
+        clearBookingNode.performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Booking Draft", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Rate Plan: Best Available Rate").assertIsDisplayed()
+
+        // Clicking clear rate plan removes the rate plan chip
+        clearRatePlanNode.performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Rate Plan: Best Available Rate").assertDoesNotExist()
+    }
+
+    private fun assertTouchTargetAtLeast48dp(node: SemanticsNode, label: String) {
+        val touchBounds = node.touchBoundsInRoot
+        with(composeTestRule.density) {
+            val widthDp = touchBounds.width.toDp()
+            val heightDp = touchBounds.height.toDp()
+            assertTrue(
+                "$label touch width was $widthDp, expected at least 48.dp",
+                widthDp >= 47.5.dp
+            )
+            assertTrue(
+                "$label touch height was $heightDp, expected at least 48.dp",
+                heightDp >= 47.5.dp
+            )
+        }
+    }
+
+    private fun assertNoNestedClickables(node: SemanticsNode) {
+        var ancestor = node.parent
+        while (ancestor != null) {
+            assertFalse(
+                "Interactive node ${node.id} should not be nested inside clickable ancestor ${ancestor.id}",
+                ancestor.config.getOrNull(SemanticsActions.OnClick) != null
+            )
+            ancestor = ancestor.parent
+        }
+        fun checkDescendants(children: List<SemanticsNode>) {
+            for (child in children) {
+                assertFalse(
+                    "Interactive node ${node.id} should not contain nested clickable descendant ${child.id}",
+                    child.config.getOrNull(SemanticsActions.OnClick) != null
+                )
+                checkDescendants(child.children)
+            }
+        }
+        checkDescendants(node.children)
     }
 }
 

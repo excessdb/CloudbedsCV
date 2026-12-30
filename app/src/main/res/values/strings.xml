@@ -9,6 +9,8 @@
     <string name="cd_mcp_status">Connection and MCP status</string>
     <string name="cd_admin_settings">Advanced admin settings</string>
     <string name="cd_clear_context">Clear selected context</string>
+    <string name="cd_clear_rate_plan">Clear selected rate plan</string>
+    <string name="cd_clear_booking_draft">Clear booking draft</string>
     <string name="cd_close_sheet">Close panel</string>
     <string name="hint_chat_input">Ask BedDesk to search, book, check in, or bill…</string>
     <string name="secrets_missing_banner">Cloudbeds API key not configured. Add CLOUDBEDS_API_KEY in the AI Studio Secrets panel to connect to your live property.</string>
