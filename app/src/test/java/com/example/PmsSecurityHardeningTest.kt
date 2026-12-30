@@ -11,6 +11,7 @@ import com.example.data.model.PaymentReceipt
 import com.example.data.model.PropertySummary
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
+import com.example.data.model.ReservationSearchPage
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
@@ -543,6 +544,22 @@ private class RecordingFakeCloudbedsRepository : CloudbedsRepository() {
 
     override suspend fun searchReservations(filter: ReservationSearchFilter): Result<List<ReservationSummary>> =
         Result.success(reservations)
+
+    override suspend fun searchReservationsPage(
+        filter: ReservationSearchFilter,
+        pageNumber: Int,
+        pageSize: Int
+    ): Result<ReservationSearchPage> =
+        Result.success(
+            ReservationSearchPage(
+                reservations = reservations,
+                pageNumber = pageNumber,
+                pageSize = pageSize,
+                pageCount = reservations.size,
+                totalCount = reservations.size,
+                isLocalFilterFallback = false
+            )
+        )
 
     override suspend fun getReservationDetails(reservationId: String): Result<ReservationSummary> =
         Result.success(reservations.first())
