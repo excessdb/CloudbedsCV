@@ -96,6 +96,7 @@ import com.example.data.model.RatePlan
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
+import com.example.ui.components.AccessibleActionSurface
 import com.example.ui.components.AccessibleOutlinedTextField
 import com.example.ui.components.AdminSettingsSheet
 import com.example.ui.components.ConnectionStatusSheet
@@ -112,6 +113,7 @@ import com.example.ui.components.RatePlansListAttachmentCard
 import com.example.ui.components.ReservationCard
 import com.example.ui.components.ReservationsListAttachmentCard
 import com.example.ui.components.SearchReservationsSheet
+import com.example.ui.components.SectionHeading
 import com.example.ui.components.SimpleInfoAttachmentCard
 import com.example.ui.components.chatMessageBubbleSemantics
 import com.example.ui.components.formatAssistantReplyAnnouncement
@@ -283,11 +285,12 @@ private fun PmsChatScreenContent(
                 )
 
                 if (!uiState.connectionStatus.apiKeyConfigured) {
-                    Surface(
+                    AccessibleActionSurface(
+                        actionLabel = "Open connection status",
+                        onClick = { viewModel.openSheet(ActiveSheet.ConnectionStatus) },
                         color = MaterialTheme.colorScheme.secondaryContainer,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
                             .testTag("secrets_warning_banner")
                     ) {
                         Row(
@@ -934,7 +937,7 @@ private fun TopOperationsBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
+                        SectionHeading(
                             text = stringResource(R.string.app_name),
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.primary
@@ -963,47 +966,49 @@ private fun TopOperationsBar(
                         apiStatusLabel,
                         connectionModeLabel
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    AccessibleActionSurface(
+                        actionLabel = "Open connection status",
+                        onClick = onConnectionClick,
+                        color = Color.Transparent,
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
-                            .clickable(
-                                role = Role.Button,
-                                onClick = onConnectionClick
-                            )
-                            .minimumInteractiveComponentSize()
                             .semantics(mergeDescendants = true) {
                                 contentDescription = connectionStatusDescription
                             }
-                            .padding(vertical = 2.dp)
                             .testTag("connection_status_button")
                     ) {
-                        Icon(
-                            imageVector = if (apiConfigured) Icons.Default.CheckCircle else Icons.Default.Warning,
-                            contentDescription = null,
-                            tint = if (apiConfigured) {
-                                BedDeskTheme.extendedColors.positive
-                            } else {
-                                BedDeskTheme.extendedColors.warning
-                            },
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = apiStatusLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Text(
-                            text = "• $propertyName • $connectionModeLabel",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (apiConfigured) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = if (apiConfigured) {
+                                    BedDeskTheme.extendedColors.positive
+                                } else {
+                                    BedDeskTheme.extendedColors.warning
+                                },
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = apiStatusLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = "• $propertyName • $connectionModeLabel",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                        }
                     }
                 }
 
@@ -1065,7 +1070,7 @@ private fun ConciergeHeroBanner(
                         .clip(MaterialTheme.shapes.medium)
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
+                    SectionHeading(
                         text = "Cloudbeds Operations Desk",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary
@@ -1100,11 +1105,12 @@ private fun ConciergeHeroBanner(
                     "Show confirmed arrivals today",
                     "Check property details"
                 ).forEach { prompt ->
-                    Surface(
+                    AccessibleActionSurface(
+                        actionLabel = "Send quick prompt",
+                        onClick = { onPromptClick(prompt) },
                         shape = RoundedCornerShape(999.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.clickable { onPromptClick(prompt) }
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                     ) {
                         Text(
                             text = prompt,
@@ -1160,6 +1166,7 @@ private fun ActiveContextRibbon(
                     dismissContentDescription = stringResource(R.string.cd_clear_booking_draft),
                     textColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     onClick = onOpenBookingEditor,
+                    onClickLabel = "Edit booking draft",
                     onDismiss = onClearBooking
                 )
             }
@@ -1183,7 +1190,8 @@ private fun DismissibleContextPill(
     border: BorderStroke? = null,
     textColor: Color = Color.Unspecified,
     fontWeight: FontWeight? = null,
-    onClick: (() -> Unit)? = null
+    onClick: (() -> Unit)? = null,
+    onClickLabel: String? = null
 ) {
     val labelContent: @Composable () -> Unit = {
         Text(
@@ -1208,7 +1216,7 @@ private fun DismissibleContextPill(
                 Box(
                     contentAlignment = Alignment.CenterStart,
                     modifier = Modifier
-                        .clickable(role = Role.Button, onClick = onClick)
+                        .clickable(role = Role.Button, onClickLabel = onClickLabel, onClick = onClick)
                         .minimumInteractiveComponentSize()
                         .padding(start = 12.dp, end = 4.dp)
                 ) {

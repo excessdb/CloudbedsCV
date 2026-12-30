@@ -134,7 +134,7 @@ fun ReservationsListAttachmentCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
+                    SectionHeading(
                         text = headerLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.secondary,
@@ -633,7 +633,7 @@ fun GuidedBookingAttachmentCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
+                SectionHeading(
                     text = if (draft.isDatesComplete || draft.isRoomTypeSelected) {
                         "BOOKING QUOTE"
                     } else {
@@ -921,7 +921,7 @@ fun RatePlansListAttachmentCard(
             .testTag("rate_plans_list_card")
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Text(
+            SectionHeading(
                 text = "AVAILABLE RATE PLANS (${ratePlans.size})",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.secondary
@@ -1112,27 +1112,21 @@ fun PaymentReceiptAttachmentCard(
             .testTag("payment_receipt_card")
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.AttachMoney,
-                    contentDescription = "Payment recorded",
-                    tint = MaterialTheme.colorScheme.onTertiaryContainer
-                )
-                Text(
-                    text = if (!receipt.propertyName.isNullOrBlank()) {
-                        "PAYMENT POSTED • ${receipt.propertyName.uppercase(Locale.US)}"
-                    } else {
-                        "PAYMENT POSTED"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            SectionHeading(
+                text = if (!receipt.propertyName.isNullOrBlank()) {
+                    "PAYMENT POSTED • ${receipt.propertyName.uppercase(Locale.US)}"
+                } else {
+                    "PAYMENT POSTED"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                leadingIcon = Icons.Default.AttachMoney,
+                leadingIconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                leadingIconSize = 24.dp,
+                leadingIconContentDescription = "Payment recorded"
+            )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = "${CurrencyFormatter.format(receipt.amount, receipt.currency)} via ${receipt.paymentType.uppercase(Locale.US)}",
@@ -1485,7 +1479,7 @@ fun SimpleInfoAttachmentCard(
             }
             SelectionContainer {
                 Column {
-                    Text(
+                    SectionHeading(
                         text = title,
                         style = MaterialTheme.typography.titleSmall,
                         color = titleColor
