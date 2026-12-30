@@ -1398,6 +1398,7 @@ fun PaymentReceiptAttachmentCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PendingActionConfirmationAttachmentCard(
     action: PendingPmsAction,
@@ -1559,12 +1560,18 @@ fun PendingActionConfirmationAttachmentCard(
 
 private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SimpleInfoAttachmentCard(
     title: String,
     body: String,
     isError: Boolean = false,
-    technicalDetails: String? = null
+    technicalDetails: String? = null,
+    isBusy: Boolean = false,
+    retryLabel: String = "Retry",
+    onRetry: (() -> Unit)? = null,
+    onEditDraft: (() -> Unit)? = null,
+    onCheckConnection: (() -> Unit)? = null
 ) {
     val bg: Color = if (isError) {
         MaterialTheme.colorScheme.errorContainer
@@ -1586,8 +1593,8 @@ fun SimpleInfoAttachmentCard(
     } else {
         MaterialTheme.colorScheme.onSurface
     }
+    val hasActions = onRetry != null || onEditDraft != null || onCheckConnection != null
     val cleanDetails = technicalDetails?.trim().takeIf { !it.isNullOrBlank() }
-    var showTechnicalDetails by rememberSaveable(cleanDetails) { mutableStateOf(false) }
 
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -1630,47 +1637,123 @@ fun SimpleInfoAttachmentCard(
 
             if (cleanDetails != null) {
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { showTechnicalDetails = !showTechnicalDetails }
-                        .padding(vertical = 4.dp, horizontal = 2.dp)
-                        .testTag("technical_details_toggle")
-                ) {
-                    Text(
-                        text = if (showTechnicalDetails) "Hide technical details" else "Show technical details",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Icon(
-                        imageVector = if (showTechnicalDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = null,
-                        tint = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+                TechnicalDetailsDisclosure(
+                    details = cleanDetails,
+                    contentColor = if (isError) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
 
-                AnimatedVisibility(visible = showTechnicalDetails) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp)
-                            .testTag("technical_details_content")
-                    ) {
-                        SelectionContainer {
-                            Text(
-                                text = cleanDetails,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                            )
+            if (hasActions) {
+                val actionBorderColor = if (isError) {
+                    MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.outline
+                }
+                val actionColors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = if (isError) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                )
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (onRetry != null) {
+                        OutlinedButton(
+                            onClick = onRetry,
+                            enabled = !isBusy,
+                            border = BorderStroke(1.dp, actionBorderColor),
+                            colors = actionColors,
+                            modifier = Modifier.testTag("error_card_retry_button")
+                        ) {
+                            Text(retryLabel)
                         }
                     }
+                    if (onEditDraft != null) {
+                        OutlinedButton(
+                            onClick = onEditDraft,
+                            enabled = !isBusy,
+                            border = BorderStroke(1.dp, actionBorderColor),
+                            colors = actionColors,
+                            modifier = Modifier.testTag("error_card_edit_draft_button")
+                        ) {
+                            Text("Edit Draft")
+                        }
+                    }
+                    if (onCheckConnection != null) {
+                        OutlinedButton(
+                            onClick = onCheckConnection,
+                            border = BorderStroke(1.dp, actionBorderColor),
+                            colors = actionColors,
+                            modifier = Modifier.testTag("error_card_connection_button")
+                        ) {
+                            Text("Check Connection")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Keeps the raw reason behind a toggle so error text can stay in plain language. */
+@Composable
+internal fun TechnicalDetailsDisclosure(
+    details: String,
+    contentColor: Color,
+    testTagPrefix: String = ""
+) {
+    var expanded by rememberSaveable(details) { mutableStateOf(false) }
+    Column {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { expanded = !expanded }
+                .padding(vertical = 4.dp, horizontal = 2.dp)
+                .testTag("${testTagPrefix}technical_details_toggle")
+        ) {
+            Text(
+                text = if (expanded) "Hide technical details" else "Show technical details",
+                style = MaterialTheme.typography.labelMedium,
+                color = contentColor
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .testTag("${testTagPrefix}technical_details_content")
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = details,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
                 }
             }
         }

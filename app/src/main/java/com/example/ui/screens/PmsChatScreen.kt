@@ -121,6 +121,7 @@ import com.example.ui.presenter.HospitalityCopyPresenter
 import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
+import com.example.ui.state.ErrorRecoveryAction
 import com.example.ui.state.LocalRecompositionTracker
 import com.example.ui.state.MessageSender
 import com.example.ui.state.PendingReservationAction
@@ -224,6 +225,10 @@ private fun PmsChatScreenContent(
     val onCancelPendingAction = remember(viewModel) {
         { actionId: String -> viewModel.cancelPendingAction(actionId) }
     }
+    val onRetryError = remember(viewModel) {
+        { action: ErrorRecoveryAction -> viewModel.retryErrorAction(action) }
+    }
+    val onOpenConnectionSheet = remember(viewModel) { { viewModel.openSheet(ActiveSheet.ConnectionStatus) } }
 
     val lastMessage = uiState.messages.lastOrNull()
     val lastMessageTextLength = if (lastMessage != null && lastMessage.id == streamingReplyState.messageId) {
@@ -379,7 +384,8 @@ private fun PmsChatScreenContent(
                             message.attachment is ChatAttachment.ReservationDetail ||
                             message.attachment is ChatAttachment.GuidedBookingCard ||
                             message.attachment is ChatAttachment.DashboardSummaryCard ||
-                            message.attachment is ChatAttachment.PendingActionConfirmationCard
+                            message.attachment is ChatAttachment.PendingActionConfirmationCard ||
+                            message.attachment is ChatAttachment.ErrorNotice
                         ChatMessageRow(
                             message = displayMessage,
                             isProcessing = if (needsProcessingState) uiState.isProcessing else false,
@@ -399,7 +405,9 @@ private fun PmsChatScreenContent(
                             onConfirmCreateBooking = onConfirmCreateBooking,
                             onSelectRatePlan = onSelectRatePlan,
                             onConfirmPendingAction = onConfirmPendingAction,
-                            onCancelPendingAction = onCancelPendingAction
+                            onCancelPendingAction = onCancelPendingAction,
+                            onRetryError = onRetryError,
+                            onOpenConnectionSheet = onOpenConnectionSheet
                         )
                     }
 
@@ -453,7 +461,10 @@ private fun PmsChatScreenContent(
             SearchReservationsSheet(
                 isProcessing = uiState.isProcessing,
                 onDismiss = { viewModel.closeSheet() },
-                onSearch = { filter -> viewModel.searchReservations(filter) }
+                onSearch = { filter -> viewModel.searchReservations(filter) },
+                errorMessage = uiState.sheetError?.guidance,
+                errorDetails = uiState.sheetError?.technicalDetails,
+                onCheckConnection = { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
             )
         }
 
@@ -489,7 +500,10 @@ private fun PmsChatScreenContent(
                             notes = notes
                         )
                     }
-                }
+                },
+                errorMessage = uiState.sheetError?.guidance,
+                errorDetails = uiState.sheetError?.technicalDetails,
+                onCheckConnection = { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
             )
         }
 
@@ -511,7 +525,10 @@ private fun PmsChatScreenContent(
                 onSubmitBooking = { updated ->
                     viewModel.updateBookingDraft(updated)
                     viewModel.submitBookingDraft()
-                }
+                },
+                errorMessage = uiState.sheetError?.guidance,
+                errorDetails = uiState.sheetError?.technicalDetails,
+                onCheckConnection = { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
             )
         }
 
@@ -522,7 +539,10 @@ private fun PmsChatScreenContent(
                 onDismiss = { viewModel.closeSheet() },
                 onSubmitPayment = { resId, amount, method, note, isDeposit ->
                     viewModel.processPayment(resId, amount, method, note, isDeposit)
-                }
+                },
+                errorMessage = uiState.sheetError?.guidance,
+                errorDetails = uiState.sheetError?.technicalDetails,
+                onCheckConnection = { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
             )
         }
 
@@ -544,7 +564,9 @@ private fun PmsChatScreenContent(
                 status = uiState.connectionStatus,
                 onDismiss = { viewModel.closeSheet() },
                 onRefresh = { viewModel.refreshConnectionStatus() },
-                onApplyPropertyId = { propId -> viewModel.updatePropertyIdOverride(propId) }
+                onApplyPropertyId = { propId -> viewModel.updatePropertyIdOverride(propId) },
+                isRefreshing = uiState.isConnectionRefreshing,
+                refreshError = uiState.connectionRefreshError
             )
         }
 
@@ -1281,7 +1303,9 @@ internal fun ChatMessageRow(
     onConfirmCreateBooking: () -> Unit,
     onSelectRatePlan: (com.example.data.model.RatePlan) -> Unit,
     onConfirmPendingAction: (String) -> Unit,
-    onCancelPendingAction: (String) -> Unit
+    onCancelPendingAction: (String) -> Unit,
+    onRetryError: (ErrorRecoveryAction) -> Unit = {},
+    onOpenConnectionSheet: () -> Unit = {}
 ) {
     LocalRecompositionTracker.current?.let { track ->
         SideEffect { track("ChatMessageRow") }
@@ -1483,7 +1507,14 @@ internal fun ChatMessageRow(
                         title = attachment.title,
                         body = attachment.message,
                         isError = true,
-                        technicalDetails = attachment.technicalDetails
+                        technicalDetails = attachment.technicalDetails,
+                        isBusy = isProcessing,
+                        retryLabel = attachment.retryLabel,
+                        onRetry = attachment.retryAction?.let { action ->
+                            { onRetryError(action) }
+                        },
+                        onEditDraft = if (attachment.canEditDraft) onOpenBookingEditor else null,
+                        onCheckConnection = if (attachment.showCheckConnection) onOpenConnectionSheet else null
                     )
                 }
             }
