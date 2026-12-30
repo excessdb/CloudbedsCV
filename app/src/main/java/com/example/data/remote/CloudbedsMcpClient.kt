@@ -1,6 +1,5 @@
 package com.example.data.remote
 
-import com.example.BuildConfig
 import com.example.data.model.McpToolInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
