@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -60,7 +59,6 @@ fun SearchReservationsSheet(
     onDismiss: () -> Unit,
     onSearch: (ReservationSearchFilter) -> Unit
 ) {
-    BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var guestName by remember { mutableStateOf("") }
     var reservationId by remember { mutableStateOf("") }
@@ -184,7 +182,6 @@ fun EditReservationSheet(
         notes: String?
     ) -> Unit
 ) {
-    BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var firstName by remember { mutableStateOf(reservation.guestFirstName) }
     var lastName by remember { mutableStateOf(reservation.guestLastName) }
@@ -317,7 +314,6 @@ fun GuidedBookingEditorSheet(
     onSaveDraft: (BookingDraft) -> Unit,
     onSubmitBooking: (BookingDraft) -> Unit
 ) {
-    BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var firstName by remember { mutableStateOf(initialDraft.guestFirstName) }
     var lastName by remember { mutableStateOf(initialDraft.guestLastName) }
@@ -533,7 +529,6 @@ fun ProcessPaymentSheet(
         isDeposit: Boolean
     ) -> Unit
 ) {
-    BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var reservationId by remember { mutableStateOf(reservation?.reservationId.orEmpty()) }
     var amountText by remember {
@@ -648,7 +643,6 @@ fun ConnectionStatusSheet(
     onRefresh: () -> Unit,
     onApplyPropertyId: (String) -> Unit = {}
 ) {
-    BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var propertyIdInput by remember(status.overridePropertyId) { mutableStateOf(status.overridePropertyId) }
 
