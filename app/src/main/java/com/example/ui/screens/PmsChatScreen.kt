@@ -3,7 +3,6 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -77,6 +77,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.data.model.AdminSettingsStore
+import com.example.ui.components.AccessibleActionSurface
 import com.example.ui.components.AdminSettingsSheet
 import com.example.ui.components.ConnectionStatusSheet
 import com.example.ui.components.DashboardContent
@@ -90,6 +91,7 @@ import com.example.ui.components.RatePlansListAttachmentCard
 import com.example.ui.components.ReservationCard
 import com.example.ui.components.ReservationsListAttachmentCard
 import com.example.ui.components.SearchReservationsSheet
+import com.example.ui.components.SectionHeading
 import com.example.ui.components.SimpleInfoAttachmentCard
 import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
@@ -170,11 +172,12 @@ private fun PmsChatScreenContent(
                 )
 
                 if (!uiState.connectionStatus.apiKeyConfigured) {
-                    Surface(
+                    AccessibleActionSurface(
+                        actionLabel = "Open connection status",
+                        onClick = { viewModel.openSheet(ActiveSheet.ConnectionStatus) },
                         color = MaterialTheme.colorScheme.secondaryContainer,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
                             .testTag("secrets_warning_banner")
                     ) {
                         Row(
@@ -538,7 +541,7 @@ private fun TopOperationsBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
+                        SectionHeading(
                             text = stringResource(R.string.app_name),
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.primary
@@ -555,27 +558,32 @@ private fun TopOperationsBar(
                             )
                         }
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .clickable(onClick = onConnectionClick)
-                            .padding(vertical = 2.dp)
-                            .testTag("connection_status_button")
+                    AccessibleActionSurface(
+                        actionLabel = "Open connection status",
+                        onClick = onConnectionClick,
+                        color = Color.Transparent,
+                        shape = RoundedCornerShape(4.dp),
+                        modifier = Modifier.testTag("connection_status_button")
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(if (apiConfigured) SageEmerald else AmberStatus)
-                        )
-                        Text(
-                            text = "$propertyName • ${if (mcpReachable) "MCP Live" else "Cloudbeds API"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (apiConfigured) SageEmerald else AmberStatus)
+                            )
+                            Text(
+                                text = "$propertyName • ${if (mcpReachable) "MCP Live" else "Cloudbeds API"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
@@ -648,7 +656,7 @@ private fun ConciergeHeroBanner(
                         .clip(MaterialTheme.shapes.medium)
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
+                    SectionHeading(
                         text = "Cloudbeds Operations Desk",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary
@@ -674,11 +682,12 @@ private fun ConciergeHeroBanner(
                     "Create a new reservation",
                     "Check property details"
                 ).forEach { prompt ->
-                    Surface(
+                    AccessibleActionSurface(
+                        actionLabel = "Send quick prompt",
+                        onClick = { onPromptClick(prompt) },
                         shape = RoundedCornerShape(999.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.clickable { onPromptClick(prompt) }
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                     ) {
                         Text(
                             text = prompt,
@@ -743,10 +752,11 @@ private fun ActiveContextRibbon(
             }
 
             bookingDraftSteps?.let { steps ->
-                Surface(
+                AccessibleActionSurface(
+                    actionLabel = "Edit booking draft",
+                    onClick = onOpenBookingEditor,
                     shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.clickable(onClick = onOpenBookingEditor)
+                    color = MaterialTheme.colorScheme.primaryContainer
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

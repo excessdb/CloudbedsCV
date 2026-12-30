@@ -840,7 +840,7 @@ private fun SheetHeader(title: String, onDismiss: () -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
+        SectionHeading(
             text = title,
             style = MaterialTheme.typography.titleLarge,
             modifier = Modifier.weight(1f)

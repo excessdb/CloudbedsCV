@@ -3,7 +3,6 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,8 +18,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Hotel
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
@@ -74,37 +71,24 @@ fun OperationsSummaryDashboard(
             .testTag("operations_summary_dashboard")
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleExpand),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "DAILY OPERATIONS SUMMARY",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                    val subtitle = when {
-                        summary != null ->
-                            "${summary.dateLabel} • ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} Occupied • ${summary.arrivalsCount} Arrivals"
-                        !apiKeyConfigured -> "Connect Cloudbeds API key in Secrets panel"
-                        isLoading -> "Loading Cloudbeds property metrics…"
-                        errorMessage != null -> errorMessage
-                        else -> "Tap refresh to sync today's occupancy"
-                    }
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = if (errorMessage != null && summary == null) 2 else 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            val subtitle = when {
+                summary != null ->
+                    "${summary.dateLabel} • ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} Occupied • ${summary.arrivalsCount} Arrivals"
+                !apiKeyConfigured -> "Connect Cloudbeds API key in Secrets panel"
+                isLoading -> "Loading Cloudbeds property metrics…"
+                errorMessage != null -> errorMessage
+                else -> "Tap refresh to sync today's occupancy"
+            }
+            ExpandableSectionHeader(
+                title = "DAILY OPERATIONS SUMMARY",
+                subtitle = subtitle,
+                subtitleMaxLines = if (errorMessage != null && summary == null) 2 else 1,
+                expanded = expanded,
+                onToggleExpand = onToggleExpand,
+                expandActionLabel = "Expand summary dashboard",
+                collapseActionLabel = "Collapse summary dashboard",
+                toggleModifier = Modifier.testTag("dashboard_expand_toggle"),
+                trailingActions = {
                     IconButton(
                         onClick = onRefresh,
                         enabled = !isLoading,
@@ -122,29 +106,20 @@ fun OperationsSummaryDashboard(
                             )
                         }
                     }
-                    IconButton(
-                        onClick = onToggleExpand,
-                        modifier = Modifier.testTag("dashboard_expand_toggle")
-                    ) {
-                        Icon(
-                            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = if (expanded) "Collapse summary dashboard" else "Expand summary dashboard"
-                        )
-                    }
                 }
-            }
+            )
 
             AnimatedVisibility(visible = expanded) {
                 Column(modifier = Modifier.padding(top = 10.dp)) {
                     when {
                         !apiKeyConfigured -> {
-                            Surface(
+                            AccessibleActionSurface(
+                                actionLabel = "Open connection status",
+                                onClick = onOpenConnectionSheet,
                                 shape = MaterialTheme.shapes.small,
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(onClick = onOpenConnectionSheet)
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
                                     text = "Add CLOUDBEDS_API_KEY in the AI Studio Secrets panel and rebuild to display live occupancy rates and today's upcoming check-ins.",
@@ -265,7 +240,7 @@ fun DashboardContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
+            SectionHeading(
                 text = "UPCOMING CHECK-INS TODAY (${summary.upcomingCheckIns.size})",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary
@@ -410,13 +385,14 @@ private fun UpcomingCheckInRow(
     onCheckIn: () -> Unit,
     onInspect: () -> Unit
 ) {
-    Surface(
+    AccessibleActionSurface(
+        actionLabel = "Inspect reservation for ${reservation.guestName}",
+        onClick = onInspect,
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onInspect)
             .testTag("dashboard_checkin_row_${reservation.reservationId}")
     ) {
         Row(

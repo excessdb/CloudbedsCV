@@ -89,7 +89,7 @@ fun ReservationsListAttachmentCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
+                    SectionHeading(
                         text = "RESERVATION RESULTS (${reservations.size})",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.secondary
@@ -428,7 +428,7 @@ fun GuidedBookingAttachmentCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
+                SectionHeading(
                     text = if (draft.isDatesComplete || draft.isRoomTypeSelected) {
                         "BOOKING QUOTE"
                     } else {
@@ -742,7 +742,7 @@ fun RatePlansListAttachmentCard(
             .testTag("rate_plans_list_card")
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Text(
+            SectionHeading(
                 text = "AVAILABLE RATE PLANS (${ratePlans.size})",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.secondary
@@ -880,21 +880,15 @@ fun PaymentReceiptAttachmentCard(receipt: PaymentReceipt) {
             .testTag("payment_receipt_card")
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.AttachMoney,
-                    contentDescription = "Payment recorded",
-                    tint = MaterialTheme.colorScheme.tertiary
-                )
-                Text(
-                    text = "PAYMENT POSTED",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.tertiary
-                )
-            }
+            SectionHeading(
+                text = "PAYMENT POSTED",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.tertiary,
+                leadingIcon = Icons.Default.AttachMoney,
+                leadingIconTint = MaterialTheme.colorScheme.tertiary,
+                leadingIconSize = 24.dp,
+                leadingIconContentDescription = "Payment recorded"
+            )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = "${formatMoney(receipt.amount, receipt.currency)} via ${receipt.paymentType.uppercase()}",
@@ -967,7 +961,7 @@ fun SimpleInfoAttachmentCard(
             }
             SelectionContainer {
                 Column {
-                    Text(
+                    SectionHeading(
                         text = title,
                         style = MaterialTheme.typography.titleSmall,
                         color = titleColor
