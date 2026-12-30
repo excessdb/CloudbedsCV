@@ -53,7 +53,7 @@ class ActionSheetsRobolectricTest {
     @Test
     fun `search sheet supports M3 date picker, check-out range, and Pending or No Show filters`() {
         val repo = RecordingCloudbedsRepository()
-        val viewModel = PmsChatViewModel(repo, StubAiOrchestrator())
+        val viewModel = PmsChatViewModel(repo, ActionSheetsStubAiOrchestrator())
 
         composeTestRule.setContent {
             BedDeskTheme {
@@ -102,7 +102,7 @@ class ActionSheetsRobolectricTest {
     @Test
     fun `payment chip does not silently prefill and allows selecting guest with context banner`() {
         val repo = RecordingCloudbedsRepository()
-        val viewModel = PmsChatViewModel(repo, StubAiOrchestrator())
+        val viewModel = PmsChatViewModel(repo, ActionSheetsStubAiOrchestrator())
 
         composeTestRule.setContent {
             BedDeskTheme {
@@ -143,7 +143,7 @@ class ActionSheetsRobolectricTest {
     @Test
     fun `payment sheet supports live search fallback when guest is not in recent list`() {
         val repo = RecordingCloudbedsRepository()
-        val viewModel = PmsChatViewModel(repo, StubAiOrchestrator())
+        val viewModel = PmsChatViewModel(repo, ActionSheetsStubAiOrchestrator())
 
         composeTestRule.setContent {
             BedDeskTheme {
@@ -171,7 +171,7 @@ class ActionSheetsRobolectricTest {
     @Test
     fun `guided booking editor fetches room types with retry, accepts phone-only guest, and updates ribbon`() {
         val repo = RecordingCloudbedsRepository(failRoomTypesOnce = true)
-        val viewModel = PmsChatViewModel(repo, StubAiOrchestrator())
+        val viewModel = PmsChatViewModel(repo, ActionSheetsStubAiOrchestrator())
 
         composeTestRule.setContent {
             BedDeskTheme {
@@ -222,7 +222,7 @@ class ActionSheetsRobolectricTest {
     @Test
     fun `rate plan card Edit Rate opens EditRatePlanSheet and submits rate, minLos, maxLos, and stopSell`() {
         val repo = RecordingCloudbedsRepository()
-        val viewModel = PmsChatViewModel(repo, StubAiOrchestrator())
+        val viewModel = PmsChatViewModel(repo, ActionSheetsStubAiOrchestrator())
 
         composeTestRule.setContent {
             BedDeskTheme {
@@ -261,7 +261,7 @@ class ActionSheetsRobolectricTest {
     @Test
     fun `edit reservation sheet uses StayDateRangeField presets and saves updated dates`() {
         val repo = RecordingCloudbedsRepository()
-        val viewModel = PmsChatViewModel(repo, StubAiOrchestrator())
+        val viewModel = PmsChatViewModel(repo, ActionSheetsStubAiOrchestrator())
 
         composeTestRule.setContent {
             BedDeskTheme {
@@ -328,7 +328,7 @@ class ActionSheetsRobolectricTest {
     }
 }
 
-private class StubAiOrchestrator : BedDeskAiOrchestrator() {
+private class ActionSheetsStubAiOrchestrator : BedDeskAiOrchestrator() {
     override suspend fun planManagerAction(
         userMessage: String,
         recentHistory: List<Pair<String, String>>,

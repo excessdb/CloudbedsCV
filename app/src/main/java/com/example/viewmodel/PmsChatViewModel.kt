@@ -7,6 +7,7 @@ import com.example.ai.BedDeskActionPlan
 import com.example.ai.BedDeskAiOrchestrator
 import com.example.ai.PmsIntent
 import com.example.data.BookingRoomMatcher
+import com.example.data.CurrencyFormatter
 import com.example.data.PaymentReceiptFormatter
 import com.example.data.PmsDateUtils
 import com.example.data.model.AdminAutomationSettings
@@ -17,20 +18,28 @@ import com.example.data.model.KeywordCommandRule
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationSearchPage
+import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
+import com.example.data.model.RoomSubstitutionPolicy
 import com.example.data.model.RoomTypeInfo
+import com.example.data.remote.CloudbedsMcpClient
 import com.example.data.repository.CloudbedsRepository
 import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
 import com.example.ui.state.FolioSheetState
 import com.example.ui.state.MessageSender
+import com.example.ui.state.PendingActionStatus
+import com.example.ui.state.PendingPmsAction
+import com.example.ui.state.PendingReservationAction
 import com.example.ui.state.PmsChatUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,6 +54,12 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "PmsChatViewModel"
+private const val STREAM_FLUSH_INTERVAL_MS = 50L
+
+data class StreamingReplyState(
+    val messageId: String? = null,
+    val text: String = ""
+)
 
 class PmsChatViewModel(
     private val repository: CloudbedsRepository = CloudbedsRepository(),
@@ -54,6 +69,7 @@ class PmsChatViewModel(
 ) : ViewModel() {
 
     private val hasLocalAdminSettingsEdit = AtomicBoolean(false)
+    private val isDashboardRefreshInFlight = AtomicBoolean(false)
 
     private val _uiState = MutableStateFlow(
         PmsChatUiState(
@@ -66,6 +82,9 @@ class PmsChatViewModel(
         )
     )
     val uiState: StateFlow<PmsChatUiState> = _uiState.asStateFlow()
+
+    private val _streamingReplyState = MutableStateFlow(StreamingReplyState())
+    val streamingReplyState: StateFlow<StreamingReplyState> = _streamingReplyState.asStateFlow()
 
     init {
         loadSavedAdminSettings()
@@ -220,38 +239,16 @@ class PmsChatViewModel(
 
     fun updateAdminSettings(updated: AdminAutomationSettings) {
         hasLocalAdminSettingsEdit.set(true)
-        adminSettingsStore?.save(updated)
-        _uiState.update { it.copy(adminSettings = updated) }
-    }
-
-    fun addKeywordRule(trigger: String, reply: String) {
-        val cleanTrigger = trigger.trim()
-        val cleanReply = reply.trim()
-        if (cleanTrigger.isBlank() || cleanReply.isBlank()) return
-        val current = _uiState.value.adminSettings
-        val filtered = current.keywordRules.filterNot {
-            it.trigger.equals(cleanTrigger, ignoreCase = true)
+        val sanitized = updated.copy(
+            propertyKnowledgeSource = updated.propertyKnowledgeSource
+                .take(AdminAutomationSettings.MAX_POLICY_NOTES_LENGTH)
+        )
+        _uiState.update { it.copy(adminSettings = sanitized) }
+        adminSettingsStore?.let { store ->
+            viewModelScope.launch(ioDispatcher) {
+                store.save(sanitized)
+            }
         }
-        updateAdminSettings(
-            current.copy(
-                keywordRules = filtered + KeywordCommandRule(
-                    trigger = cleanTrigger,
-                    replyOrAction = cleanReply,
-                    isBuiltIn = false
-                )
-            )
-        )
-    }
-
-    fun removeKeywordRule(trigger: String) {
-        val current = _uiState.value.adminSettings
-        updateAdminSettings(
-            current.copy(
-                keywordRules = current.keywordRules.filterNot {
-                    !it.isBuiltIn && it.trigger.equals(trigger, ignoreCase = true)
-                }
-            )
-        )
     }
 
     fun resetAdminSettings() {
@@ -275,19 +272,27 @@ class PmsChatViewModel(
     }
 
     fun refreshDashboard(postToChat: Boolean = false) {
-        if (_uiState.value.isDashboardLoading) return
+        if (!isDashboardRefreshInFlight.compareAndSet(false, true)) return
+        _uiState.update { it.copy(isDashboardLoading = true, dashboardError = null) }
         val today = currentPropertyDate()
         viewModelScope.launch {
-            fetchDailyDashboard(
-                today = today,
-                manageLoadingFlag = true,
-                fallbackToCachedProperty = true,
-                expandDashboard = false,
-                postToChat = postToChat,
-                summaryTextBuilder = { summary ->
-                    "Daily occupancy is ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} (${summary.occupiedRooms}/${summary.totalRooms} rooms) with ${summary.arrivalsCount} arrivals today."
+            try {
+                fetchDailyDashboard(
+                    today = today,
+                    manageLoadingFlag = true,
+                    fallbackToCachedProperty = true,
+                    expandDashboard = false,
+                    postToChat = postToChat,
+                    summaryTextBuilder = { summary ->
+                        "Daily occupancy is ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} (${summary.occupiedRooms}/${summary.totalRooms} rooms) with ${summary.arrivalsCount} arrivals today."
+                    }
+                )
+            } finally {
+                isDashboardRefreshInFlight.set(false)
+                if (_uiState.value.isDashboardLoading) {
+                    _uiState.update { it.copy(isDashboardLoading = false) }
                 }
-            )
+            }
         }
     }
 
@@ -342,8 +347,15 @@ class PmsChatViewModel(
         if (text.isBlank() || _uiState.value.isProcessing) return
 
         _uiState.update { state ->
+            val canceledMessages = if (state.pendingAction != null) {
+                markPendingCardStatus(state.messages, state.pendingAction.actionId, PendingActionStatus.CANCELED)
+            } else {
+                state.messages
+            }
             state.copy(
+                messages = canceledMessages,
                 inputText = if (overrideText == null) "" else state.inputText,
+                pendingAction = null,
                 isProcessing = true
             )
         }
@@ -355,13 +367,11 @@ class PmsChatViewModel(
                 val current = _uiState.value
                 val adminSettings = current.adminSettings
 
-                // 1. Intercept configured Keyword & Quick Command automations first
-                if (adminSettings.automationsEnabled) {
-                    val matchedRule = findMatchingKeywordRule(text, adminSettings.keywordRules)
-                    if (matchedRule != null) {
-                        executeKeywordRule(matchedRule)
-                        return@launch
-                    }
+                // 1. Handle explicit built-in manager slash commands regardless of automationsEnabled
+                val matchedCommand = findBuiltInSlashCommand(text)
+                if (matchedCommand != null) {
+                    executeBuiltInSlashCommand(matchedCommand)
+                    return@launch
                 }
 
                 val historyPairs = current.messages.takeLast(8).map {
@@ -379,20 +389,6 @@ class PmsChatViewModel(
 
                 planResult.fold(
                     onSuccess = { plan ->
-                        if (adminSettings.automationsEnabled &&
-                            adminSettings.sentimentEscalationEnabled &&
-                            (plan.sentiment.equals("negative", ignoreCase = true) ||
-                                plan.sentiment.equals("urgent", ignoreCase = true))
-                        ) {
-                            appendAssistantMessage(
-                                text = "Manager attention recommended — detected ${plan.sentiment.lowercase(Locale.US)} sentiment in this request.",
-                                toolBadge = "Sentiment Escalation",
-                                attachment = ChatAttachment.ErrorNotice(
-                                    title = "Escalation Alert (${plan.sentiment.replaceFirstChar { it.uppercase() }})",
-                                    message = "Review guest impact and consider a direct front-desk follow-up or service recovery gesture."
-                                )
-                            )
-                        }
                         executePlannedAction(plan, text)
                     },
                     onFailure = { error ->
@@ -423,23 +419,16 @@ class PmsChatViewModel(
         }
     }
 
-    private fun findMatchingKeywordRule(
-        userText: String,
-        rules: List<KeywordCommandRule>
-    ): KeywordCommandRule? {
+    private fun findBuiltInSlashCommand(userText: String): KeywordCommandRule? {
         val normalized = userText.trim().lowercase(Locale.US)
-        if (normalized.isBlank()) return null
-        return rules.firstOrNull { rule ->
+        if (!normalized.startsWith("/")) return null
+        return AdminAutomationSettings.defaultKeywordRules().firstOrNull { rule ->
             val trigger = rule.trigger.trim().lowercase(Locale.US)
-            if (trigger.startsWith("/")) {
-                normalized == trigger || normalized.startsWith("$trigger ")
-            } else {
-                normalized == trigger || normalized.contains(trigger)
-            }
+            normalized == trigger || normalized.startsWith("$trigger ")
         }
     }
 
-    private suspend fun executeKeywordRule(rule: KeywordCommandRule) {
+    private suspend fun executeBuiltInSlashCommand(rule: KeywordCommandRule) {
         when (rule.replyOrAction) {
             AdminAutomationSettings.ACTION_DASHBOARD -> {
                 executePlannedAction(
@@ -531,7 +520,14 @@ class PmsChatViewModel(
                         text = "Which reservation ID should I check in? You can search by guest name first or provide the reservation ID."
                     )
                 } else {
-                    performCheckIn(plan.reservationId)
+                    val action = PendingPmsAction.CheckIn(
+                        actionId = UUID.randomUUID().toString(),
+                        reservationId = plan.reservationId
+                    )
+                    stagePendingAction(
+                        action = action,
+                        introText = "Please confirm checking in reservation #${plan.reservationId}."
+                    )
                 }
             }
 
@@ -541,7 +537,14 @@ class PmsChatViewModel(
                         text = "Which reservation ID should I check out? You can search by guest name first or provide the reservation ID."
                     )
                 } else {
-                    performCheckOut(plan.reservationId)
+                    val action = PendingPmsAction.CheckOut(
+                        actionId = UUID.randomUUID().toString(),
+                        reservationId = plan.reservationId
+                    )
+                    stagePendingAction(
+                        action = action,
+                        introText = "Please confirm checking out reservation #${plan.reservationId}."
+                    )
                 }
             }
 
@@ -571,7 +574,23 @@ class PmsChatViewModel(
                             onFailure = { err -> appendApiError("getReservation", err) }
                         )
                     } else {
-                        performEditReservation(
+                        val details = buildList {
+                            add("Action" to "Edit Reservation (putReservation)")
+                            add("Reservation ID" to "#${plan.reservationId}")
+                            plan.editStatus.takeIf { it.isNotBlank() }?.let { add("Status" to it) }
+                            val fullName = listOf(plan.editGuestFirstName, plan.editGuestLastName)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" ")
+                            if (fullName.isNotBlank()) add("Guest Name" to fullName)
+                            plan.editGuestEmail.takeIf { it.isNotBlank() }?.let { add("Email" to it) }
+                            plan.editGuestPhone.takeIf { it.isNotBlank() }?.let { add("Phone" to it) }
+                            if (plan.editStartDate.isNotBlank() || plan.editEndDate.isNotBlank()) {
+                                add("Dates" to "${plan.editStartDate.ifBlank { "unchanged" }} → ${plan.editEndDate.ifBlank { "unchanged" }}")
+                            }
+                            plan.editNotes.takeIf { it.isNotBlank() }?.let { add("Notes" to it.take(160)) }
+                        }
+                        val action = PendingPmsAction.EditReservation(
+                            actionId = UUID.randomUUID().toString(),
                             reservationId = plan.reservationId,
                             status = plan.editStatus.takeIf { it.isNotBlank() },
                             guestFirstName = plan.editGuestFirstName.takeIf { it.isNotBlank() },
@@ -580,7 +599,14 @@ class PmsChatViewModel(
                             guestPhone = plan.editGuestPhone.takeIf { it.isNotBlank() },
                             startDate = plan.editStartDate.takeIf { it.isNotBlank() },
                             endDate = plan.editEndDate.takeIf { it.isNotBlank() },
-                            notes = plan.editNotes.takeIf { it.isNotBlank() }
+                            notes = plan.editNotes.takeIf { it.isNotBlank() },
+                            title = "Confirm Reservation Edit",
+                            summary = "Update reservation #${plan.reservationId} in Cloudbeds.",
+                            details = details
+                        )
+                        stagePendingAction(
+                            action = action,
+                            introText = "Please review and confirm the changes to reservation #${plan.reservationId}."
                         )
                     }
                 }
@@ -606,14 +632,32 @@ class PmsChatViewModel(
                         }
                     )
                 } else {
-                    performUpdateRatePlan(
+                    val currency = _uiState.value.connectionStatus.property?.currencyCode?.ifBlank { "USD" } ?: "USD"
+                    val details = buildList {
+                        add("Action" to "Update Rate Plan (postRate)")
+                        add("Rate Plan ID" to "#$targetRateId")
+                        add("Dates" to "${plan.rateStartDate} → ${plan.rateEndDate}")
+                        plan.rateAmount?.let { add("Rate Amount" to PmsDateUtils.formatCurrency(it, currency)) }
+                        plan.minLos?.let { add("Min LOS" to "$it nights") }
+                        plan.maxLos?.let { add("Max LOS" to "$it nights") }
+                        plan.stopSell?.let { add("Stop Sell" to if (it) "Enabled" else "Disabled") }
+                    }
+                    val action = PendingPmsAction.UpdateRatePlan(
+                        actionId = UUID.randomUUID().toString(),
                         rateId = targetRateId,
                         startDate = plan.rateStartDate,
                         endDate = plan.rateEndDate,
                         rateAmount = plan.rateAmount,
                         minLos = plan.minLos,
                         maxLos = plan.maxLos,
-                        stopSell = plan.stopSell
+                        stopSell = plan.stopSell,
+                        title = "Confirm Rate Plan Update",
+                        summary = "Update rate plan #$targetRateId for ${plan.rateStartDate} → ${plan.rateEndDate}.",
+                        details = details
+                    )
+                    stagePendingAction(
+                        action = action,
+                        introText = "Please review and confirm this rate plan update before it is sent to Cloudbeds."
                     )
                 }
             }
@@ -632,12 +676,30 @@ class PmsChatViewModel(
                         }
                     )
                 } else {
-                    performProcessPayment(
+                    val resolvedType = plan.paymentType.ifBlank { "credit" }
+                    val currency = _uiState.value.connectionStatus.property?.currencyCode?.ifBlank { "USD" } ?: "USD"
+                    val details = buildList {
+                        add("Action" to "Process Payment (postPayment)")
+                        add("Reservation ID" to "#${plan.reservationId}")
+                        add("Amount" to PmsDateUtils.formatCurrency(plan.paymentAmount, currency))
+                        add("Method" to resolvedType.uppercase(Locale.US))
+                        add("Type" to if (plan.paymentIsDeposit) "Deposit" else "Payment")
+                        plan.paymentDescription.takeIf { it.isNotBlank() }?.let { add("Note" to it.take(160)) }
+                    }
+                    val action = PendingPmsAction.ProcessPayment(
+                        actionId = UUID.randomUUID().toString(),
                         reservationId = plan.reservationId,
                         amount = plan.paymentAmount,
-                        paymentType = plan.paymentType.ifBlank { "credit" },
+                        paymentType = resolvedType,
                         description = plan.paymentDescription.takeIf { it.isNotBlank() },
-                        isDeposit = plan.paymentIsDeposit
+                        isDeposit = plan.paymentIsDeposit,
+                        title = "Confirm Payment",
+                        summary = "Post ${PmsDateUtils.formatCurrency(plan.paymentAmount, currency)} ($resolvedType) to reservation #${plan.reservationId}.",
+                        details = details
+                    )
+                    stagePendingAction(
+                        action = action,
+                        introText = "Please review and confirm this payment before posting it to Cloudbeds."
                     )
                 }
             }
@@ -671,27 +733,43 @@ class PmsChatViewModel(
             }
 
             PmsIntent.MCP_TOOL_CALL -> {
-                if (plan.mcpToolName.contains("dashboard", ignoreCase = true) ||
+                val toolName = plan.mcpToolName.trim()
+                if (toolName.contains("dashboard", ignoreCase = true) ||
                     originalUserText.trim().equals("getdashboard", ignoreCase = true)
                 ) {
                     executePlannedAction(plan.copy(intent = PmsIntent.VIEW_DASHBOARD), originalUserText)
-                } else if (plan.mcpToolName.isBlank()) {
+                } else if (toolName.isBlank()) {
                     refreshConnectionStatus()
                     _uiState.update { it.copy(activeSheet = ActiveSheet.ConnectionStatus) }
                     appendAssistantMessage(
                         text = "Opened the Cloudbeds MCP inspector to view available tools at https://developers.cloudbeds.com/mcp.",
                         toolBadge = "Cloudbeds MCP"
                     )
-                } else {
-                    repository.invokeMcpTool(plan.mcpToolName, JSONObject()).fold(
+                } else if (CloudbedsMcpClient.isReadOnlyToolAllowed(toolName)) {
+                    repository.invokeMcpTool(toolName, JSONObject(), confirmedByManager = false).fold(
                         onSuccess = { resultText ->
                             appendAssistantMessage(
-                                text = "Executed Cloudbeds MCP tool `${plan.mcpToolName}`.",
-                                toolBadge = "MCP · ${plan.mcpToolName}",
-                                attachment = ChatAttachment.McpOutputCard(plan.mcpToolName, resultText)
+                                text = "Executed Cloudbeds MCP tool `$toolName`.",
+                                toolBadge = "MCP · $toolName",
+                                attachment = ChatAttachment.McpOutputCard(toolName, resultText)
                             )
                         },
-                        onFailure = { err -> appendApiError("MCP ${plan.mcpToolName}", err) }
+                        onFailure = { err -> appendApiError("MCP $toolName", err) }
+                    )
+                } else {
+                    val action = PendingPmsAction.McpToolCall(
+                        actionId = UUID.randomUUID().toString(),
+                        toolName = toolName,
+                        title = "Confirm MCP Tool Call",
+                        summary = "Execute unlisted or state-changing MCP tool `$toolName`.",
+                        details = listOf(
+                            "Action" to "MCP Tool Call (tools/call)",
+                            "Tool Name" to toolName
+                        )
+                    )
+                    stagePendingAction(
+                        action = action,
+                        introText = "MCP tool `$toolName` is not on the read-only allowlist. Please confirm if you want to run it."
                     )
                 }
             }
@@ -711,45 +789,78 @@ class PmsChatViewModel(
                         )
                     )
                 }
+                _streamingReplyState.value = StreamingReplyState(
+                    messageId = msgId,
+                    text = plan.assistantMessage
+                )
+                val buffer = StringBuilder()
+                val bufferLock = Any()
+
+                fun clearStreamingState() {
+                    _streamingReplyState.update { current ->
+                        if (current.messageId == msgId) StreamingReplyState() else current
+                    }
+                }
+
+                fun commitFinalText() {
+                    val finalText = synchronized(bufferLock) {
+                        if (buffer.isNotEmpty()) buffer.toString() else plan.assistantMessage
+                    }
+                    _uiState.update { state ->
+                        state.copy(
+                            messages = state.messages.map {
+                                if (it.id == msgId) it.copy(text = finalText, isStreaming = false) else it
+                            }
+                        )
+                    }
+                    clearStreamingState()
+                }
+
                 try {
                     val adminSettings = _uiState.value.adminSettings
                     val narrationPrompt = buildString {
                         appendLine("Manager asked: $originalUserText")
                         appendLine("Tone: ${adminSettings.assistantTone.label} (${adminSettings.assistantTone.guidance})")
-                        if (adminSettings.automationsEnabled && adminSettings.autoTranslateEnabled) {
-                            appendLine("Respond in ${adminSettings.preferredLanguage}.")
-                        }
                         if (adminSettings.propertyKnowledgeSource.isNotBlank()) {
-                            appendLine("Property knowledge/policies: ${adminSettings.propertyKnowledgeSource.take(500)}")
+                            appendLine("Property knowledge/policies: ${adminSettings.propertyKnowledgeSource.take(AdminAutomationSettings.MAX_POLICY_NOTES_LENGTH)}")
                         }
                         append("Provide a concise, helpful response tailored to Cloudbeds PMS operations.")
                     }
-                    aiOrchestrator.streamConciseReply(narrationPrompt).collect { partial ->
-                        _uiState.update { state ->
-                            state.copy(
-                                messages = state.messages.map {
-                                    if (it.id == msgId) it.copy(text = partial, isStreaming = true) else it
+                    coroutineScope {
+                        var flushJob: Job? = null
+                        try {
+                            aiOrchestrator.streamConciseReply(narrationPrompt).collect { delta ->
+                                if (delta.isEmpty()) return@collect
+                                synchronized(bufferLock) {
+                                    buffer.append(delta)
+                                    if (flushJob == null) {
+                                        flushJob = launch {
+                                            delay(STREAM_FLUSH_INTERVAL_MS)
+                                            val snapshot = synchronized(bufferLock) {
+                                                flushJob = null
+                                                buffer.toString()
+                                            }
+                                            _streamingReplyState.value = StreamingReplyState(
+                                                messageId = msgId,
+                                                text = snapshot
+                                            )
+                                        }
+                                    }
                                 }
-                            )
+                            }
+                        } finally {
+                            synchronized(bufferLock) {
+                                flushJob?.cancel()
+                                flushJob = null
+                            }
                         }
                     }
-                    _uiState.update { state ->
-                        state.copy(
-                            messages = state.messages.map {
-                                if (it.id == msgId) it.copy(isStreaming = false) else it
-                            }
-                        )
-                    }
+                    commitFinalText()
                 } catch (e: CancellationException) {
+                    clearStreamingState()
                     throw e
                 } catch (e: Exception) {
-                    _uiState.update { state ->
-                        state.copy(
-                            messages = state.messages.map {
-                                if (it.id == msgId) it.copy(isStreaming = false) else it
-                            }
-                        )
-                    }
+                    commitFinalText()
                 }
             }
         }
@@ -782,12 +893,11 @@ class PmsChatViewModel(
             (resolvedCheckIn != existingDraft.checkInDate || resolvedCheckOut != existingDraft.checkOutDate)
 
         // Fetch live availability & rate plans for the requested stay window
-        val effectiveRateStart = resolvedCheckIn.ifBlank { currentPropertyDate() }
-        val effectiveRateEnd = if (resolvedCheckOut.isNotBlank() && resolvedCheckOut > effectiveRateStart) {
-            resolvedCheckOut
-        } else {
-            nextPropertyDate(effectiveRateStart)
-        }
+        val (effectiveRateStart, effectiveRateEnd) = PmsDateUtils.normalizeIsoDateRange(
+            startDate = resolvedCheckIn,
+            endDate = resolvedCheckOut,
+            defaultStartDate = currentPropertyDate()
+        )
 
         val refreshRoomTypes = datesChanged || currentState.cachedRoomTypes.isEmpty()
         val refreshRatePlans = datesChanged || currentState.cachedRatePlans.isEmpty()
@@ -819,6 +929,11 @@ class PmsChatViewModel(
 
         val propertyCurrency = currentState.connectionStatus.property?.currencyCode?.ifBlank { "USD" } ?: "USD"
         val adminSettings = currentState.adminSettings
+        val effectiveSubstitutionPolicy = if (adminSettings.automationsEnabled) {
+            adminSettings.roomSubstitutionPolicy
+        } else {
+            RoomSubstitutionPolicy.NOTIFY_ONLY
+        }
         val quoteMatch = if (shouldMatchRoom && roomTypes.isNotEmpty() &&
             (resolvedCheckIn.isNotBlank() || resolvedBedPref.isNotBlank() || plan.draftRoomTypeName.isNotBlank())
         ) {
@@ -833,7 +948,7 @@ class PmsChatViewModel(
                 explicitRoomTypeQuery = plan.draftRoomTypeName,
                 explicitRatePlanQuery = plan.draftRatePlanName.ifBlank { existingDraft.ratePlanName },
                 fallbackCurrency = propertyCurrency,
-                substitutionPolicy = adminSettings.roomSubstitutionPolicy
+                substitutionPolicy = effectiveSubstitutionPolicy
             )
         } else {
             null
@@ -878,15 +993,36 @@ class PmsChatViewModel(
 
         _uiState.update { it.copy(activeBookingDraft = updatedDraft) }
 
-        val newlySubstituted = quoteMatch?.isSubstitution == true && existingDraft.substitutionNote.isBlank()
-        val canAutoSubmit = plan.intent == PmsIntent.SUBMIT_NEW_RESERVATION &&
-            plan.readyToCreateBooking &&
-            updatedDraft.isReadyToCreate &&
-            !newlySubstituted &&
-            (adminSettings.autoBookExactMatches || existingDraft.isRoomTypeSelected)
-
-        if (canAutoSubmit) {
-            submitBookingDraftInternal(updatedDraft)
+        if (plan.intent == PmsIntent.SUBMIT_NEW_RESERVATION && updatedDraft.isReadyToCreate) {
+            val guestName = listOf(updatedDraft.guestFirstName, updatedDraft.guestLastName)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+            val guestContact = listOf(updatedDraft.guestEmail, updatedDraft.guestPhone)
+                .filter { it.isNotBlank() }
+                .joinToString(" • ")
+            val details = buildList {
+                add("Action" to "Create Reservation (postReservation)")
+                add("Guest" to guestName)
+                if (guestContact.isNotBlank()) add("Contact" to guestContact)
+                add("Stay" to "${updatedDraft.checkInDate} → ${updatedDraft.checkOutDate}")
+                add("Room" to "${updatedDraft.roomTypeName} (ID: ${updatedDraft.roomTypeId})")
+                if (updatedDraft.substitutionNote.isNotBlank()) add("Substitution" to updatedDraft.substitutionNote)
+                if (updatedDraft.ratePlanName.isNotBlank()) add("Rate Plan" to updatedDraft.ratePlanName)
+                updatedDraft.quotedTotalAmount?.let { total ->
+                    add("Estimated Total" to PmsDateUtils.formatCurrency(total, updatedDraft.quotedCurrency))
+                }
+            }
+            val action = PendingPmsAction.SubmitNewReservation(
+                actionId = UUID.randomUUID().toString(),
+                draft = updatedDraft,
+                title = "Confirm New Reservation",
+                summary = "Create reservation for $guestName (${updatedDraft.checkInDate} → ${updatedDraft.checkOutDate}).",
+                details = details
+            )
+            stagePendingAction(
+                action = action,
+                introText = "Please review and tap Confirm to create this reservation in Cloudbeds."
+            )
         } else {
             val conversationalReply = buildConversationalBookingReply(
                 draft = updatedDraft,
@@ -919,9 +1055,9 @@ class PmsChatViewModel(
             val nightly = draft.quotedNightlyRate
             val total = draft.quotedTotalAmount
             if (nightly != null) {
-                append(" at ${PmsDateUtils.formatCurrency(nightly, draft.quotedCurrency)}/night")
+                append(" at ${CurrencyFormatter.format(nightly, draft.quotedCurrency)}/night")
                 if (total != null && nights > 0) {
-                    append(" (${PmsDateUtils.formatCurrency(total, draft.quotedCurrency)} est. total)")
+                    append(" (${CurrencyFormatter.format(total, draft.quotedCurrency)} est. total)")
                 }
             }
         }
@@ -938,7 +1074,7 @@ class PmsChatViewModel(
                 "${draft.substitutionNote} Reply with $needGuest and I'll book it for you."
             }
             draft.substitutionNote.isNotBlank() && draft.isReadyToCreate -> {
-                "${draft.substitutionNote} Ready to book for $guestName — reply \"confirm\" or tap Confirm & Book."
+                "${draft.substitutionNote} Ready to book for $guestName — tap Confirm & Book to finalize in Cloudbeds."
             }
             draft.isDatesComplete && draft.isRoomTypeSelected && !draft.isGuestComplete -> {
                 val guestCount = "${draft.adults} ${if (draft.adults == 1) "guest" else "guests"}"
@@ -946,10 +1082,10 @@ class PmsChatViewModel(
                     guestName.isBlank() -> "the guest's name and email or phone"
                     else -> "an email or phone number for $guestName"
                 }
-                "I have ${draft.roomTypeName} lined up for $guestCount from ${draft.checkInDate} → ${draft.checkOutDate} ($nightsLabel)$quoteClause. Reply with $needGuest and I'll complete the reservation."
+                "I have ${draft.roomTypeName} lined up for $guestCount from ${draft.checkInDate} → ${draft.checkOutDate} ($nightsLabel)$quoteClause. Reply with $needGuest and I'll prepare the reservation for your confirmation."
             }
             draft.isReadyToCreate -> {
-                "Ready to book ${draft.roomTypeName} for $guestName (${draft.checkInDate} → ${draft.checkOutDate}$quoteClause). Reply \"confirm\" or tap Confirm & Book to finalize in Cloudbeds."
+                "Ready to book ${draft.roomTypeName} for $guestName (${draft.checkInDate} → ${draft.checkOutDate}$quoteClause). Tap Confirm & Book to finalize in Cloudbeds."
             }
             else -> {
                 val missing = draft.missingFields()
@@ -957,6 +1093,134 @@ class PmsChatViewModel(
                     "Tell me the remaining details in chat (${missing.joinToString(", ")}) and I'll match availability and quote the rate."
                 }
             }
+        }
+    }
+
+    fun confirmPendingAction(actionId: String) {
+        val current = _uiState.value
+        val pending = current.pendingAction ?: return
+        if (pending.actionId != actionId || current.isProcessing) return
+
+        // Clear pending state synchronously before launching so the action cannot replay.
+        _uiState.update { state ->
+            state.copy(
+                pendingAction = null,
+                isProcessing = true,
+                messages = markPendingCardStatus(state.messages, actionId, PendingActionStatus.CONFIRMED)
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                when (pending) {
+                    is PendingPmsAction.CheckIn -> performCheckIn(pending.reservationId)
+                    is PendingPmsAction.CheckOut -> performCheckOut(pending.reservationId)
+                    is PendingPmsAction.EditReservation -> performEditReservation(
+                        reservationId = pending.reservationId,
+                        status = pending.status,
+                        guestFirstName = pending.guestFirstName,
+                        guestLastName = pending.guestLastName,
+                        guestEmail = pending.guestEmail,
+                        guestPhone = pending.guestPhone,
+                        startDate = pending.startDate,
+                        endDate = pending.endDate,
+                        notes = pending.notes
+                    )
+                    is PendingPmsAction.UpdateRatePlan -> performUpdateRatePlan(
+                        rateId = pending.rateId,
+                        startDate = pending.startDate,
+                        endDate = pending.endDate,
+                        rateAmount = pending.rateAmount,
+                        minLos = pending.minLos,
+                        maxLos = pending.maxLos,
+                        stopSell = pending.stopSell
+                    )
+                    is PendingPmsAction.ProcessPayment -> performProcessPayment(
+                        reservationId = pending.reservationId,
+                        amount = pending.amount,
+                        paymentType = pending.paymentType,
+                        description = pending.description,
+                        isDeposit = pending.isDeposit
+                    )
+                    is PendingPmsAction.SubmitNewReservation -> submitBookingDraftInternal(pending.draft)
+                    is PendingPmsAction.McpToolCall -> {
+                        repository.invokeMcpTool(
+                            toolName = pending.toolName,
+                            arguments = JSONObject(),
+                            confirmedByManager = true
+                        ).fold(
+                            onSuccess = { resultText ->
+                                appendAssistantMessage(
+                                    text = "Executed Cloudbeds MCP tool `${pending.toolName}`.",
+                                    toolBadge = "MCP · ${pending.toolName}",
+                                    attachment = ChatAttachment.McpOutputCard(pending.toolName, resultText)
+                                )
+                            },
+                            onFailure = { err -> appendApiError("MCP ${pending.toolName}", err) }
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _uiState.update { it.copy(isProcessing = false) }
+            }
+        }
+    }
+
+    fun cancelPendingAction(actionId: String? = null) {
+        val pending = _uiState.value.pendingAction ?: return
+        if (actionId != null && pending.actionId != actionId) return
+
+        _uiState.update { state ->
+            state.copy(
+                pendingAction = null,
+                messages = markPendingCardStatus(state.messages, pending.actionId, PendingActionStatus.CANCELED)
+            )
+        }
+        appendAssistantMessage(
+            text = "Canceled pending action: ${pending.title}.",
+            toolBadge = "Action Canceled"
+        )
+    }
+
+    private fun stagePendingAction(
+        action: PendingPmsAction,
+        introText: String
+    ) {
+        _uiState.update { state ->
+            val updatedMessages = if (state.pendingAction != null) {
+                markPendingCardStatus(state.messages, state.pendingAction.actionId, PendingActionStatus.CANCELED)
+            } else {
+                state.messages
+            }
+            state.copy(
+                pendingAction = action,
+                messages = updatedMessages + ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    sender = MessageSender.ASSISTANT,
+                    text = introText,
+                    timestampLabel = nowLabel(),
+                    toolBadge = "Confirmation Required",
+                    attachment = ChatAttachment.PendingActionConfirmationCard(
+                        action = action,
+                        status = PendingActionStatus.PENDING
+                    )
+                )
+            )
+        }
+    }
+
+    private fun markPendingCardStatus(
+        messages: List<ChatMessage>,
+        actionId: String,
+        newStatus: PendingActionStatus
+    ): List<ChatMessage> = messages.map { msg ->
+        val att = msg.attachment
+        if (att is ChatAttachment.PendingActionConfirmationCard && att.action.actionId == actionId) {
+            msg.copy(attachment = att.copy(status = newStatus))
+        } else {
+            msg
         }
     }
 
@@ -1182,12 +1446,11 @@ class PmsChatViewModel(
         appendUserMessage("New booking")
         viewModelScope.launch {
             try {
-                val effectiveStart = draft.checkInDate.ifBlank { currentPropertyDate() }
-                val effectiveEnd = if (draft.checkOutDate.isNotBlank() && draft.checkOutDate > effectiveStart) {
-                    draft.checkOutDate
-                } else {
-                    nextPropertyDate(effectiveStart)
-                }
+                val (effectiveStart, effectiveEnd) = PmsDateUtils.normalizeIsoDateRange(
+                    startDate = draft.checkInDate,
+                    endDate = draft.checkOutDate,
+                    defaultStartDate = currentPropertyDate()
+                )
                 loadGuidedBookingCatalog(
                     draft = draft,
                     roomTypesStartDate = draft.checkInDate.takeIf { it.isNotBlank() },
@@ -1340,13 +1603,11 @@ class PmsChatViewModel(
         startDate: String? = null,
         endDate: String? = null
     ) {
-        val effectiveStart = startDate?.trim()?.takeIf { it.isNotBlank() } ?: currentPropertyDate()
-        val candidateEnd = endDate?.trim()?.takeIf { it.isNotBlank() }
-        val effectiveEnd = if (candidateEnd != null && candidateEnd > effectiveStart) {
-            candidateEnd
-        } else {
-            nextPropertyDate(effectiveStart)
-        }
+        val (effectiveStart, effectiveEnd) = PmsDateUtils.normalizeIsoDateRange(
+            startDate = startDate,
+            endDate = endDate,
+            defaultStartDate = currentPropertyDate()
+        )
         repository.getRatePlans(
             startDate = effectiveStart,
             endDate = effectiveEnd
@@ -1400,6 +1661,97 @@ class PmsChatViewModel(
             text = "Selected rate plan \"${ratePlan.name}\" (ID: ${ratePlan.rateId}). It is now active for new bookings and rate adjustments.",
             toolBadge = "Rate Plan Active"
         )
+    }
+
+    fun requestCheckInConfirmation(reservation: ReservationSummary) {
+        if (_uiState.value.isProcessing) return
+        _uiState.update {
+            it.copy(pendingConfirmation = PendingReservationAction.CheckIn(reservation))
+        }
+    }
+
+    fun requestCheckOutConfirmation(reservation: ReservationSummary) {
+        if (_uiState.value.isProcessing) return
+        _uiState.update {
+            it.copy(pendingConfirmation = PendingReservationAction.CheckOut(reservation))
+        }
+    }
+
+    fun requestCancelReservationConfirmation(
+        reservation: ReservationSummary,
+        guestFirstName: String?,
+        guestLastName: String?,
+        guestEmail: String?,
+        guestPhone: String?,
+        startDate: String?,
+        endDate: String?,
+        notes: String?
+    ) {
+        if (_uiState.value.isProcessing) return
+        _uiState.update {
+            it.copy(
+                activeSheet = null,
+                pendingConfirmation = PendingReservationAction.CancelReservation(
+                    reservation = reservation,
+                    guestFirstName = guestFirstName,
+                    guestLastName = guestLastName,
+                    guestEmail = guestEmail,
+                    guestPhone = guestPhone,
+                    startDate = startDate,
+                    endDate = endDate,
+                    notes = notes
+                )
+            )
+        }
+    }
+
+    fun dismissPendingConfirmation() {
+        _uiState.update { it.copy(pendingConfirmation = null) }
+    }
+
+    fun openPaymentFromConfirmation(reservation: ReservationSummary) {
+        _uiState.update {
+            it.copy(
+                pendingConfirmation = null,
+                activeSheet = ActiveSheet.ProcessPayment(reservation)
+            )
+        }
+    }
+
+    fun confirmPendingAction() {
+        val currentState = _uiState.value
+        if (currentState.isProcessing) return
+        val pending = currentState.pendingConfirmation ?: return
+        _uiState.update { it.copy(pendingConfirmation = null, isProcessing = true) }
+        viewModelScope.launch {
+            try {
+                when (pending) {
+                    is PendingReservationAction.CheckIn -> {
+                        performCheckIn(pending.reservation.reservationId)
+                    }
+
+                    is PendingReservationAction.CheckOut -> {
+                        performCheckOut(pending.reservation.reservationId)
+                    }
+
+                    is PendingReservationAction.CancelReservation -> {
+                        performEditReservation(
+                            reservationId = pending.reservation.reservationId,
+                            status = ReservationStatus.CANCELED.apiValue,
+                            guestFirstName = pending.guestFirstName,
+                            guestLastName = pending.guestLastName,
+                            guestEmail = pending.guestEmail,
+                            guestPhone = pending.guestPhone,
+                            startDate = pending.startDate,
+                            endDate = pending.endDate,
+                            notes = pending.notes
+                        )
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isProcessing = false) }
+            }
+        }
     }
 
     fun checkInReservation(reservationId: String) =
@@ -1676,11 +2028,11 @@ class PmsChatViewModel(
                             remainingBalance = refreshed.balanceDue,
                             isBalanceRefreshFailed = false
                         )
-                        val formattedAmount = PaymentReceiptFormatter.formatMoney(
+                        val formattedAmount = CurrencyFormatter.format(
                             enrichedReceipt.amount,
                             enrichedReceipt.currency
                         )
-                        val formattedBalance = PaymentReceiptFormatter.formatMoney(
+                        val formattedBalance = CurrencyFormatter.format(
                             refreshed.balanceDue,
                             enrichedReceipt.currency
                         )
@@ -1697,7 +2049,7 @@ class PmsChatViewModel(
                             remainingBalance = null,
                             isBalanceRefreshFailed = true
                         )
-                        val formattedAmount = PaymentReceiptFormatter.formatMoney(
+                        val formattedAmount = CurrencyFormatter.format(
                             unverifiedReceipt.amount,
                             unverifiedReceipt.currency
                         )
