@@ -70,8 +70,7 @@ class AccessibilitySemanticsRobolectricTest {
                         currency = "USD",
                         paymentType = "credit",
                         isDeposit = true,
-                        note = "Front desk Visa",
-                        statusMessage = "Posted"
+                        note = "Front desk Visa"
                     )
                 )
             }
