@@ -3,6 +3,7 @@ package com.example.data.repository
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
 import com.example.data.model.DailyDashboardSummary
+import com.example.data.model.FolioTransaction
 import com.example.data.model.PaymentReceipt
 import com.example.data.model.PropertySummary
 import com.example.data.model.RatePlan
@@ -173,19 +174,12 @@ open class CloudbedsRepository(
         val propId = explicitId ?: propResult.getOrNull()?.propertyId?.takeIf { it.isNotBlank() }
         val dashResult = apiClient.getDailyDashboardSummary(todayDate, propId)
         if (dashResult.isFailure && propResult.isFailure && explicitId == null) {
-            val dashMsg = dashResult.exceptionOrNull()?.message.orEmpty()
-            val propMsg = propResult.exceptionOrNull()?.message.orEmpty()
-            val dashRoot = dashMsg.substringAfter(":", dashMsg).trim()
-            val propRoot = propMsg.substringAfter(":", propMsg).trim()
-            val combined = if (dashMsg.isNotBlank() && (propRoot.equals(dashRoot, ignoreCase = true) || dashMsg.contains(propMsg))) {
-                dashMsg
-            } else {
-                listOfNotNull(
-                    dashMsg.takeIf { it.isNotBlank() },
-                    propMsg.takeIf { it.isNotBlank() }?.let { "property: $it" }
-                ).joinToString(" | ")
-            }
-            return Result.failure(IllegalStateException(combined.ifBlank { "Unable to sync Cloudbeds dashboard." }))
+            val combined = CloudbedsApiClient.combineDistinctErrorMessages(
+                null to dashResult.exceptionOrNull()?.message,
+                "property" to propResult.exceptionOrNull()?.message,
+                fallback = "Unable to sync Cloudbeds dashboard."
+            )
+            return Result.failure(IllegalStateException(combined))
         }
         return dashResult
     }
@@ -218,7 +212,20 @@ open class CloudbedsRepository(
     }
 
     open suspend fun searchReservations(filter: ReservationSearchFilter): Result<List<ReservationSummary>> {
-        return apiClient.getReservations(filter, resolvePropertyId())
+        return searchReservationsPage(filter, pageNumber = 1).map { it.reservations }
+    }
+
+    open suspend fun searchReservationsPage(
+        filter: ReservationSearchFilter,
+        pageNumber: Int = 1,
+        pageSize: Int = com.example.data.model.ReservationSearchPage.DEFAULT_PAGE_SIZE
+    ): Result<com.example.data.model.ReservationSearchPage> {
+        return apiClient.getReservationsPage(
+            filter = filter,
+            propertyId = resolvePropertyId(),
+            pageNumber = pageNumber,
+            pageSize = pageSize
+        )
     }
 
     open suspend fun getReservationDetails(reservationId: String): Result<ReservationSummary> {
@@ -273,19 +280,13 @@ open class CloudbedsRepository(
         rateId: String,
         startDate: String,
         endDate: String,
-        rateAmount: Double? = null,
-        minLos: Int? = null,
-        maxLos: Int? = null,
-        stopSell: Boolean? = null
+        rateAmount: Double? = null
     ): Result<String> {
         return apiClient.postRateUpdate(
             rateId = rateId,
             startDate = startDate,
             endDate = endDate,
             rateAmount = rateAmount,
-            minLos = minLos,
-            maxLos = maxLos,
-            stopSell = stopSell,
             propertyId = resolvePropertyId()
         )
     }
@@ -295,6 +296,10 @@ open class CloudbedsRepository(
         endDate: String? = null
     ): Result<List<RoomTypeInfo>> {
         return apiClient.getRoomTypes(resolvePropertyId(), startDate, endDate)
+    }
+
+    open suspend fun getTransactions(reservationId: String): Result<List<FolioTransaction>> {
+        return apiClient.getTransactions(reservationId, resolvePropertyId())
     }
 
     open suspend fun processPayment(
