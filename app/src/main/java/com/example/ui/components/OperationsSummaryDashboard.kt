@@ -3,10 +3,12 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,13 +19,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Hotel
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
@@ -38,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -48,6 +50,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -56,13 +59,14 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.CurrencyFormatter
 import com.example.data.model.DailyDashboardSummary
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
+import com.example.ui.state.LocalRecompositionTracker
 import com.example.ui.theme.BedDeskTheme
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -91,6 +95,9 @@ fun OperationsSummaryDashboard(
     onCheckOut: (ReservationSummary) -> Unit = {},
     onPay: (ReservationSummary) -> Unit = {}
 ) {
+    LocalRecompositionTracker.current?.let { track ->
+        SideEffect { track("OperationsSummaryDashboard") }
+    }
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
@@ -101,40 +108,27 @@ fun OperationsSummaryDashboard(
             .testTag("operations_summary_dashboard")
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleExpand),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "DAILY OPERATIONS SUMMARY",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                    val subtitle = when {
-                        summary != null ->
-                            "${summary.dateLabel} • ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} Occupied • ${summary.arrivalsCount} Arrivals"
-                        !apiKeyConfigured -> "Connect Cloudbeds API key in Secrets panel"
-                        isLoading -> "Loading Cloudbeds property metrics…"
-                        errorMessage != null -> errorMessage
-                        else -> "Tap refresh to sync today's occupancy"
-                    }
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = if (errorMessage != null && summary == null) 2 else 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .politeLiveRegion(mergeDescendants = true)
-                            .testTag("dashboard_status_subtitle")
-                    )
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            val subtitle = when {
+                summary != null ->
+                    "${summary.dateLabel} • ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} Occupied • ${summary.arrivalsCount} Arrivals"
+                !apiKeyConfigured -> "Connect Cloudbeds API key in Secrets panel"
+                isLoading -> "Loading Cloudbeds property metrics…"
+                errorMessage != null -> errorMessage
+                else -> "Tap refresh to sync today's occupancy"
+            }
+            ExpandableSectionHeader(
+                title = "DAILY OPERATIONS SUMMARY",
+                subtitle = subtitle,
+                subtitleMaxLines = Int.MAX_VALUE,
+                subtitleModifier = Modifier
+                    .politeLiveRegion(mergeDescendants = true)
+                    .testTag("dashboard_status_subtitle"),
+                expanded = expanded,
+                onToggleExpand = onToggleExpand,
+                expandActionLabel = "Expand summary dashboard",
+                collapseActionLabel = "Collapse summary dashboard",
+                toggleModifier = Modifier.testTag("dashboard_expand_toggle"),
+                trailingActions = {
                     IconButton(
                         onClick = onRefresh,
                         enabled = !isLoading,
@@ -158,29 +152,20 @@ fun OperationsSummaryDashboard(
                             )
                         }
                     }
-                    IconButton(
-                        onClick = onToggleExpand,
-                        modifier = Modifier.testTag("dashboard_expand_toggle")
-                    ) {
-                        Icon(
-                            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = if (expanded) "Collapse summary dashboard" else "Expand summary dashboard"
-                        )
-                    }
                 }
-            }
+            )
 
             AnimatedVisibility(visible = expanded) {
                 Column(modifier = Modifier.padding(top = 10.dp)) {
                     when {
                         !apiKeyConfigured -> {
-                            Surface(
+                            AccessibleActionSurface(
+                                actionLabel = "Open connection status",
+                                onClick = onOpenConnectionSheet,
                                 shape = MaterialTheme.shapes.small,
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(onClick = onOpenConnectionSheet)
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
                                     text = "Add CLOUDBEDS_API_KEY in the AI Studio Secrets panel and rebuild to display live occupancy rates and today's upcoming check-ins.",
@@ -239,6 +224,7 @@ fun OperationsSummaryDashboard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DashboardContent(
     summary: DailyDashboardSummary,
@@ -267,28 +253,26 @@ fun DashboardContent(
     }
     val remainingCount = (activeReservations.size - PREVIEW_QUEUE_LIMIT).coerceAtLeast(0)
     val visibleReservations = if (showAll) activeReservations else activeReservations.take(PREVIEW_QUEUE_LIMIT)
+    val fontScale = LocalDensity.current.fontScale
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Occupancy visualization + interactive KPI row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OccupancyRingGauge(
-                occupancyPercent = summary.occupancyPercent,
-                occupiedRooms = summary.occupiedRooms,
-                totalRooms = summary.totalRooms,
-                modifier = Modifier.size(84.dp)
-            )
-
+        if (fontScale >= 1.3f) {
             Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
+                OccupancyRingGauge(
+                    occupancyPercent = summary.occupancyPercent,
+                    occupiedRooms = summary.occupiedRooms,
+                    totalRooms = summary.totalRooms,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
+
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     DashboardKpiTile(
                         label = "In-House",
@@ -297,7 +281,7 @@ fun DashboardContent(
                         selected = selectedTab == DashboardQueueTab.IN_HOUSE,
                         onClick = { selectedTab = DashboardQueueTab.IN_HOUSE },
                         modifier = Modifier
-                            .weight(1f)
+                            .widthIn(min = 100.dp)
                             .testTag("dashboard_kpi_in_house")
                     )
                     DashboardKpiTile(
@@ -307,7 +291,7 @@ fun DashboardContent(
                         selected = selectedTab == DashboardQueueTab.ARRIVALS,
                         onClick = { selectedTab = DashboardQueueTab.ARRIVALS },
                         modifier = Modifier
-                            .weight(1f)
+                            .widthIn(min = 100.dp)
                             .testTag("dashboard_kpi_arrivals")
                     )
                     DashboardKpiTile(
@@ -317,7 +301,7 @@ fun DashboardContent(
                         selected = selectedTab == DashboardQueueTab.DEPARTURES,
                         onClick = { selectedTab = DashboardQueueTab.DEPARTURES },
                         modifier = Modifier
-                            .weight(1f)
+                            .widthIn(min = 100.dp)
                             .testTag("dashboard_kpi_departures")
                     )
                 }
@@ -327,6 +311,66 @@ fun DashboardContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OccupancyRingGauge(
+                    occupancyPercent = summary.occupancyPercent,
+                    occupiedRooms = summary.occupiedRooms,
+                    totalRooms = summary.totalRooms,
+                    baseDiameter = 84.dp
+                )
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        DashboardKpiTile(
+                            label = "In-House",
+                            value = summary.inHouseCount.toString(),
+                            icon = Icons.Default.Hotel,
+                            selected = selectedTab == DashboardQueueTab.IN_HOUSE,
+                            onClick = { selectedTab = DashboardQueueTab.IN_HOUSE },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("dashboard_kpi_in_house")
+                        )
+                        DashboardKpiTile(
+                            label = "Arrivals",
+                            value = summary.arrivalsCount.toString(),
+                            icon = Icons.AutoMirrored.Filled.Login,
+                            selected = selectedTab == DashboardQueueTab.ARRIVALS,
+                            onClick = { selectedTab = DashboardQueueTab.ARRIVALS },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("dashboard_kpi_arrivals")
+                        )
+                        DashboardKpiTile(
+                            label = "Departures",
+                            value = summary.departuresCount.toString(),
+                            icon = Icons.AutoMirrored.Filled.Logout,
+                            selected = selectedTab == DashboardQueueTab.DEPARTURES,
+                            onClick = { selectedTab = DashboardQueueTab.DEPARTURES },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("dashboard_kpi_departures")
+                        )
+                    }
+
+                    Text(
+                        text = "${summary.occupiedRooms} occupied • ${summary.availableRooms} available of ${summary.totalRooms} rooms",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
@@ -338,7 +382,7 @@ fun DashboardContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
+            SectionHeading(
                 text = sectionTitle,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.secondary,
@@ -404,8 +448,11 @@ private fun OccupancyRingGauge(
     occupancyPercent: Float,
     occupiedRooms: Int,
     totalRooms: Int,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    baseDiameter: Dp = 92.dp
 ) {
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val desiredDiameter = baseDiameter * fontScale
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
     val progressColor = when {
         occupancyPercent >= 85f -> BedDeskTheme.extendedColors.positive
@@ -426,56 +473,71 @@ private fun OccupancyRingGauge(
         stringResource(R.string.cd_occupancy_gauge_empty)
     }
 
-    Box(
-        modifier = modifier
-            .semantics(mergeDescendants = true) {
-                contentDescription = gaugeDescription
-                progressBarRangeInfo = ProgressBarRangeInfo(
-                    current = progressCurrent,
-                    range = 0f..100f
-                )
-            }
-            .testTag("occupancy_ring_gauge"),
+    BoxWithConstraints(
+        modifier = modifier,
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = 9.dp.toPx()
-            val diameter = size.minDimension - strokePx
-            val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
-            val arcSize = Size(diameter, diameter)
-
-            drawArc(
-                color = trackColor,
-                startAngle = 135f,
-                sweepAngle = 270f,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round)
-            )
-            val sweep = (occupancyPercent.coerceIn(0f, 100f) / 100f) * 270f
-            drawArc(
-                color = progressColor,
-                startAngle = 135f,
-                sweepAngle = sweep,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round)
-            )
+        val clampedDiameter = if (maxWidth != Dp.Infinity) {
+            minOf(desiredDiameter, maxWidth)
+        } else {
+            desiredDiameter
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = String.format(Locale.US, "%.0f%%", occupancyPercent),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = "$occupiedRooms/$totalRooms",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+
+        Box(
+            modifier = Modifier
+                .size(clampedDiameter)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = gaugeDescription
+                    progressBarRangeInfo = ProgressBarRangeInfo(
+                        current = progressCurrent,
+                        range = 0f..100f
+                    )
+                }
+                .testTag("occupancy_ring_gauge"),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val strokePx = 9.dp.toPx()
+                val diameter = size.minDimension - strokePx
+                val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
+                val arcSize = Size(diameter, diameter)
+
+                drawArc(
+                    color = trackColor,
+                    startAngle = 135f,
+                    sweepAngle = 270f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                )
+                val sweep = (occupancyPercent.coerceIn(0f, 100f) / 100f) * 270f
+                drawArc(
+                    color = progressColor,
+                    startAngle = 135f,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                )
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 12.dp)
+            ) {
+                Text(
+                    text = String.format(Locale.US, "%.0f%%", occupancyPercent),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "$occupiedRooms/$totalRooms",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -544,19 +606,15 @@ private fun DashboardKpiTile(
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = androidx.compose.ui.unit.TextUnit(11f, androidx.compose.ui.unit.TextUnitType.Sp)
-                ),
+                style = MaterialTheme.typography.bodySmall,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                color = labelColor,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
+                color = labelColor
             )
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DashboardReservationRow(
     reservation: ReservationSummary,
@@ -587,13 +645,14 @@ private fun DashboardReservationRow(
 
     val hasBalanceDue = reservation.balanceDue > 0.0
 
-    Surface(
+    AccessibleActionSurface(
+        actionLabel = "Inspect reservation for ${reservation.guestName}",
+        onClick = onInspect,
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onInspect)
             .testTag(rowTag)
     ) {
         Row(
@@ -605,27 +664,24 @@ private fun DashboardReservationRow(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = reservation.guestName,
                         style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(999.dp)
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     ) {
                         Text(
                             text = "#${reservation.reservationId}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            maxLines = 1,
-                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
@@ -634,9 +690,7 @@ private fun DashboardReservationRow(
                     Text(
                         text = subtitleText,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Surface(
@@ -660,8 +714,6 @@ private fun DashboardReservationRow(
                         } else {
                             BedDeskTheme.extendedColors.onPositiveContainer
                         },
-                        maxLines = 1,
-                        softWrap = false,
                         modifier = Modifier
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                             .testTag("dashboard_balance_badge_${reservation.reservationId}")
