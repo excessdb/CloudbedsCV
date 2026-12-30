@@ -1,9 +1,13 @@
 package com.example
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import com.example.data.model.BookingDraft
 import com.example.data.model.PaymentReceipt
 import com.example.data.model.RatePlan
@@ -97,7 +101,7 @@ class DarkModeThemeRobolectricTest {
 
         composeTestRule.setContent {
             BedDeskTheme(darkTheme = true) {
-                Column {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     ReservationCard(
                         reservation = reservation,
                         onCheckIn = {},
@@ -127,14 +131,14 @@ class DarkModeThemeRobolectricTest {
         composeTestRule.waitForIdle()
 
         // Unified currency formatting across ReservationCard, PaymentReceipt, RatePlans, and Booking Quote
-        composeTestRule.onNodeWithText("Total $420.00").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Balance Due: $150.00").assertIsDisplayed()
-        composeTestRule.onNodeWithText("$150.00 via VISA").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Room: Deluxe King • Base: $150.00").assertIsDisplayed()
-        composeTestRule.onNodeWithText("$300.00").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Total $420.00 • Paid $0.00").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Balance Due: $150.00").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("$150.00 via VISA").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Room: Deluxe King • Base: $150.00").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("$300.00").performScrollTo().assertIsDisplayed()
 
         // Dynamic substitution badge (never hardcoded "2-Bed Upgrade")
-        composeTestRule.onNodeWithText("Room Substitution").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Room Substitution").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("2-Bed Upgrade").assertDoesNotExist()
     }
 }

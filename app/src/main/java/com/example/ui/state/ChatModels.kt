@@ -4,6 +4,7 @@ import com.example.data.model.AdminAutomationSettings
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
 import com.example.data.model.DailyDashboardSummary
+import com.example.data.model.FolioTransaction
 import com.example.data.model.PaymentReceipt
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
@@ -75,10 +76,18 @@ sealed interface ActiveSheet {
     data object SearchReservations : ActiveSheet
     data class EditReservation(val reservation: ReservationSummary) : ActiveSheet
     data class ProcessPayment(val reservation: ReservationSummary?) : ActiveSheet
+    data class ViewFolio(val reservation: ReservationSummary) : ActiveSheet
     data object GuidedBookingEditor : ActiveSheet
     data object ConnectionStatus : ActiveSheet
     data object AdminSettings : ActiveSheet
 }
+
+data class FolioSheetState(
+    val reservation: ReservationSummary,
+    val transactions: List<FolioTransaction> = emptyList(),
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null
+)
 
 data class PmsChatUiState(
     val messages: List<ChatMessage> = emptyList(),
@@ -98,5 +107,6 @@ data class PmsChatUiState(
     val cachedRatePlans: List<RatePlan> = emptyList(),
     val recentReservations: List<ReservationSummary> = emptyList(),
     val adminSettings: AdminAutomationSettings = AdminAutomationSettings(),
-    val activeSheet: ActiveSheet? = null
+    val activeSheet: ActiveSheet? = null,
+    val folioState: FolioSheetState? = null
 )
