@@ -356,13 +356,7 @@ fun EditReservationSheet(
     }
 
     val datesValid = remember(startDate, endDate) {
-        if (startDate.isBlank() && endDate.isBlank()) {
-            true
-        } else {
-            val s = PmsDateUtils.isoToUtcMillis(startDate)
-            val e = PmsDateUtils.isoToUtcMillis(endDate)
-            s != null && e != null && e > s
-        }
+        (startDate.isBlank() && endDate.isBlank()) || PmsDateUtils.isValidStayRange(startDate, endDate)
     }
 
     PmsModalSheet(
@@ -530,9 +524,7 @@ fun GuidedBookingEditorSheet(
     )
 
     val hasValidStayDates = remember(checkIn, checkOut) {
-        val s = PmsDateUtils.isoToUtcMillis(checkIn)
-        val e = PmsDateUtils.isoToUtcMillis(checkOut)
-        s != null && e != null && e > s
+        PmsDateUtils.isValidStayRange(checkIn, checkOut)
     }
 
     PmsModalSheet(

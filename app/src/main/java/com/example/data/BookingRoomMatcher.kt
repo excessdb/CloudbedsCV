@@ -25,6 +25,8 @@ data class RoomQuoteMatch(
 
 object PmsDateUtils {
     private const val ISO_PATTERN = "yyyy-MM-dd"
+    private val ISO_DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
+    private const val MILLIS_PER_DAY = 24L * 60L * 60L * 1000L
     private val utcTimeZone: TimeZone = TimeZone.getTimeZone("UTC")
 
     private val utcIsoFormatter = object : ThreadLocal<SimpleDateFormat>() {
@@ -58,14 +60,28 @@ object PmsDateUtils {
         return "$dateStr (${dayFmt.format(now)})"
     }
 
+    fun parseIsoDateToUtcMillis(isoDate: String): Long? {
+        val cleaned = isoDate.trim()
+        if (!ISO_DATE_REGEX.matches(cleaned)) return null
+        return runCatching { requireNotNull(utcIsoFormatter.get()).parse(cleaned)?.time }.getOrNull()
+    }
+
+    fun isValidIsoDate(isoDate: String): Boolean =
+        parseIsoDateToUtcMillis(isoDate) != null
+
+    fun isValidStayRange(checkInDate: String, checkOutDate: String): Boolean {
+        val startMillis = parseIsoDateToUtcMillis(checkInDate) ?: return false
+        val endMillis = parseIsoDateToUtcMillis(checkOutDate) ?: return false
+        return endMillis > startMillis
+    }
+
     fun addDaysIso(isoDate: String, days: Int): String {
-        val fmt = requireNotNull(utcIsoFormatter.get())
-        val parsed = runCatching { fmt.parse(isoDate.trim()) }.getOrNull() ?: Date()
+        val parsedMillis = parseIsoDateToUtcMillis(isoDate)
         val cal = Calendar.getInstance(utcTimeZone).apply {
-            time = parsed
+            time = if (parsedMillis != null) Date(parsedMillis) else Date()
             add(Calendar.DAY_OF_MONTH, days)
         }
-        return fmt.format(cal.time)
+        return requireNotNull(utcIsoFormatter.get()).format(cal.time)
     }
 
     fun normalizeIsoDateRange(
@@ -85,22 +101,13 @@ object PmsDateUtils {
     }
 
     fun calculateNights(startDate: String, endDate: String): Int {
-        if (startDate.isBlank() || endDate.isBlank()) return 0
-        val fmt = requireNotNull(utcIsoFormatter.get())
-        val start = runCatching { fmt.parse(startDate.trim()) }.getOrNull() ?: return 0
-        val end = runCatching { fmt.parse(endDate.trim()) }.getOrNull() ?: return 0
-        val diffMillis = end.time - start.time
-        return (diffMillis / (24L * 60L * 60L * 1000L)).toInt().coerceAtLeast(0)
+        val startMillis = parseIsoDateToUtcMillis(startDate) ?: return 0
+        val endMillis = parseIsoDateToUtcMillis(endDate) ?: return 0
+        val diffMillis = endMillis - startMillis
+        return (diffMillis / MILLIS_PER_DAY).toInt().coerceAtLeast(0)
     }
 
-    fun isoToUtcMillis(isoDate: String): Long? {
-        if (isoDate.isBlank()) return null
-        val fmt = SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
-            isLenient = false
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
-        return runCatching { fmt.parse(isoDate.trim())?.time }.getOrNull()
-    }
+    fun isoToUtcMillis(isoDate: String): Long? = parseIsoDateToUtcMillis(isoDate)
 
     fun utcMillisToIso(millis: Long): String {
         val fmt = SimpleDateFormat(ISO_PATTERN, Locale.US).apply {

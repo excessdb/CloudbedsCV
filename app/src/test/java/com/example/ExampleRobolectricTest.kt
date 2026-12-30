@@ -54,6 +54,9 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.example.ai.BedDeskActionPlan
 import com.example.ai.BedDeskAiOrchestrator
 import com.example.ai.PmsIntent
@@ -322,6 +325,39 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithTag("reservation_confirmation_dialog").assertDoesNotExist()
         assertEquals(ReservationStatus.CANCELED, fakeRepo.reservations.first { it.reservationId == "RES-101" }.status)
+    }
+
+    @Test
+    fun `edit reservation sheet will not save a reversed or impossible stay range`() {
+        var reservation by mutableStateOf(
+            ReservationSummary(
+                reservationId = "RES-201",
+                guestName = "Maria Lopez",
+                guestFirstName = "Maria",
+                guestLastName = "Lopez",
+                checkInDate = "2026-11-19",
+                checkOutDate = "2026-11-16"
+            )
+        )
+        composeTestRule.setContent {
+            BedDeskTheme {
+                EditReservationSheet(
+                    reservation = reservation,
+                    onDismiss = {},
+                    onSave = { _, _, _, _, _, _, _, _ -> }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("save_reservation_edit_button").performScrollTo().assertIsNotEnabled()
+
+        reservation = reservation.copy(
+            reservationId = "RES-202",
+            checkInDate = "2026-02-30",
+            checkOutDate = "2026-03-02"
+        )
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("save_reservation_edit_button").performScrollTo().assertIsNotEnabled()
     }
 
     @Test
