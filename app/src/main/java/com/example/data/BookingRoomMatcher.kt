@@ -64,15 +64,8 @@ object PmsDateUtils {
         return (diffMillis / (24L * 60L * 60L * 1000L)).toInt().coerceAtLeast(0)
     }
 
-    fun formatCurrency(amount: Double, currencyCode: String): String {
-        val symbol = when (currencyCode.uppercase(Locale.US)) {
-            "USD", "CAD", "AUD" -> "$"
-            "EUR" -> "€"
-            "GBP" -> "£"
-            else -> "$currencyCode "
-        }
-        return "$symbol${String.format(Locale.US, "%.2f", amount)}"
-    }
+    fun formatCurrency(amount: Double, currencyCode: String): String =
+        CurrencyFormatter.format(amount, currencyCode)
 
     private fun isoFormatter(timezoneId: String?): SimpleDateFormat =
         SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
@@ -349,8 +342,8 @@ object BookingRoomMatcher {
         currency: String
     ): String {
         if (nightlyRate == null) return ""
-        val nightStr = PmsDateUtils.formatCurrency(nightlyRate, currency)
-        val totalStr = totalAmount?.let { PmsDateUtils.formatCurrency(it, currency) }
+        val nightStr = CurrencyFormatter.format(nightlyRate, currency)
+        val totalStr = totalAmount?.let { CurrencyFormatter.format(it, currency) }
         val nightWord = if (nights == 1) "night" else "nights"
         return if (totalStr != null) {
             "$nightStr/night, $totalStr est. total for $nights $nightWord"

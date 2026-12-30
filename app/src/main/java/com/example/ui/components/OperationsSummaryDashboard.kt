@@ -41,14 +41,21 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.model.DailyDashboardSummary
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
-import com.example.ui.theme.SageEmerald
+import com.example.ui.theme.BedDeskTheme
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun OperationsSummaryDashboard(
@@ -67,7 +74,7 @@ fun OperationsSummaryDashboard(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 2.dp,
         modifier = modifier
             .fillMaxWidth()
@@ -100,7 +107,10 @@ fun OperationsSummaryDashboard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = if (errorMessage != null && summary == null) 2 else 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .politeLiveRegion(mergeDescendants = true)
+                            .testTag("dashboard_status_subtitle")
                     )
                 }
 
@@ -108,7 +118,13 @@ fun OperationsSummaryDashboard(
                     IconButton(
                         onClick = onRefresh,
                         enabled = !isLoading,
-                        modifier = Modifier.testTag("dashboard_refresh_button")
+                        modifier = Modifier
+                            .testTag("dashboard_refresh_button")
+                            .loadingActionSemantics(
+                                actionLabel = "Refresh daily dashboard",
+                                isLoading = isLoading,
+                                loadingStateDescription = "Refreshing daily dashboard"
+                            )
                     ) {
                         if (isLoading) {
                             CircularProgressIndicator(
@@ -118,7 +134,7 @@ fun OperationsSummaryDashboard(
                         } else {
                             Icon(
                                 imageVector = Icons.Default.Refresh,
-                                contentDescription = "Refresh daily dashboard"
+                                contentDescription = null
                             )
                         }
                     }
@@ -141,7 +157,7 @@ fun OperationsSummaryDashboard(
                             Surface(
                                 shape = MaterialTheme.shapes.small,
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable(onClick = onOpenConnectionSheet)
@@ -257,7 +273,7 @@ fun DashboardContent(
             }
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
 
         // Upcoming Check-ins for today
         Row(
@@ -313,13 +329,34 @@ private fun OccupancyRingGauge(
 ) {
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
     val progressColor = when {
-        occupancyPercent >= 85f -> SageEmerald
+        occupancyPercent >= 85f -> BedDeskTheme.extendedColors.positive
         occupancyPercent >= 50f -> MaterialTheme.colorScheme.secondary
         else -> MaterialTheme.colorScheme.primary
     }
 
+    val clampedPercent = if (occupancyPercent.isNaN()) 0f else occupancyPercent.coerceIn(0f, 100f)
+    val progressCurrent = if (totalRooms > 0) clampedPercent else 0f
+    val gaugeDescription = if (totalRooms > 0) {
+        stringResource(
+            R.string.cd_occupancy_gauge,
+            clampedPercent.roundToInt(),
+            occupiedRooms.coerceAtLeast(0),
+            totalRooms
+        )
+    } else {
+        stringResource(R.string.cd_occupancy_gauge_empty)
+    }
+
     Box(
-        modifier = modifier.testTag("occupancy_ring_gauge"),
+        modifier = modifier
+            .semantics(mergeDescendants = true) {
+                contentDescription = gaugeDescription
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = progressCurrent,
+                    range = 0f..100f
+                )
+            }
+            .testTag("occupancy_ring_gauge"),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -374,7 +411,7 @@ private fun DashboardKpiTile(
     Surface(
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier
     ) {
         Column(
@@ -413,7 +450,7 @@ private fun UpcomingCheckInRow(
     Surface(
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onInspect)
@@ -466,7 +503,10 @@ private fun UpcomingCheckInRow(
             ) {
                 Button(
                     onClick = onCheckIn,
-                    colors = ButtonDefaults.buttonColors(containerColor = SageEmerald),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BedDeskTheme.extendedColors.positive,
+                        contentColor = BedDeskTheme.extendedColors.onPositive
+                    ),
                     modifier = Modifier.testTag("dashboard_checkin_btn_${reservation.reservationId}")
                 ) {
                     Text("Check In")
