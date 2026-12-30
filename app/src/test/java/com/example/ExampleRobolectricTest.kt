@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.BedDeskActionPlan
 import com.example.ai.BedDeskAiOrchestrator
@@ -26,6 +27,8 @@ import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 import com.example.data.repository.CloudbedsRepository
+import com.example.ui.components.EditReservationSheet
+import com.example.ui.components.GuidedBookingEditorSheet
 import com.example.ui.screens.PmsChatScreen
 import com.example.ui.theme.BedDeskTheme
 import com.example.viewmodel.PmsChatViewModel
@@ -301,6 +304,121 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithText("Late checkout until 1 PM is $40.").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `edit reservation sheet renders guest fields and submits updated values`() {
+        val reservation = ReservationSummary(
+            reservationId = "RES-201",
+            guestName = "Maria Lopez",
+            guestFirstName = "Maria",
+            guestLastName = "Lopez",
+            guestEmail = "maria@example.com",
+            guestPhone = "555-0100",
+            status = ReservationStatus.CONFIRMED,
+            checkInDate = "2026-11-16",
+            checkOutDate = "2026-11-19",
+            notes = "Early arrival"
+        )
+        var savedFirstName: String? = null
+        var savedLastName: String? = null
+        var savedEmail: String? = null
+        var savedPhone: String? = null
+        var savedStartDate: String? = null
+        var savedEndDate: String? = null
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                EditReservationSheet(
+                    reservation = reservation,
+                    onDismiss = {},
+                    onSave = { _, first, last, email, phone, start, end, _ ->
+                        savedFirstName = first
+                        savedLastName = last
+                        savedEmail = email
+                        savedPhone = phone
+                        savedStartDate = start
+                        savedEndDate = end
+                    }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Edit Reservation #RES-201").assertIsDisplayed()
+        composeTestRule.onNodeWithText("First Name").performTextReplacement("Elena")
+        composeTestRule.onNodeWithText("Last Name").performTextReplacement("Gomez")
+        composeTestRule.onNodeWithText("Guest Email").performTextReplacement("elena@example.com")
+        composeTestRule.onNodeWithText("Guest Phone").performTextReplacement("555-0199")
+        composeTestRule.onNodeWithText("Check-in (YYYY-MM-DD)").performTextReplacement("2026-11-20")
+        composeTestRule.onNodeWithText("Check-out (YYYY-MM-DD)").performTextReplacement("2026-11-23")
+
+        composeTestRule.onNodeWithTag("save_reservation_edit_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("Elena", savedFirstName)
+        assertEquals("Gomez", savedLastName)
+        assertEquals("elena@example.com", savedEmail)
+        assertEquals("555-0199", savedPhone)
+        assertEquals("2026-11-20", savedStartDate)
+        assertEquals("2026-11-23", savedEndDate)
+    }
+
+    @Test
+    fun `guided booking editor sheet renders required guest labels and invokes callbacks`() {
+        val roomTypes = listOf(
+            RoomTypeInfo(
+                roomTypeId = "RT-KING",
+                roomTypeName = "Deluxe King",
+                maxGuests = 2,
+                roomsAvailable = 4,
+                defaultRate = 189.0
+            )
+        )
+        var savedDraft: BookingDraft? = null
+        var submittedDraft: BookingDraft? = null
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                GuidedBookingEditorSheet(
+                    initialDraft = BookingDraft(roomTypeId = "RT-KING", roomTypeName = "Deluxe King"),
+                    roomTypes = roomTypes,
+                    ratePlans = emptyList(),
+                    onDismiss = {},
+                    onSaveDraft = { savedDraft = it },
+                    onSubmitBooking = { submittedDraft = it }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("New Reservation Details").assertIsDisplayed()
+        composeTestRule.onNodeWithText("First Name *").performTextInput("Devon")
+        composeTestRule.onNodeWithText("Last Name *").performTextInput("Brooks")
+        composeTestRule.onNodeWithText("Guest Email *").performTextInput("devon@example.com")
+        composeTestRule.onNodeWithText("Guest Phone").performTextInput("555-0142")
+        composeTestRule.onNodeWithText("Check-in *").performTextInput("2026-12-01")
+        composeTestRule.onNodeWithText("Check-out *").performTextInput("2026-12-04")
+
+        composeTestRule.onNodeWithText("Update Draft").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("Devon", savedDraft?.guestFirstName)
+        assertEquals("Brooks", savedDraft?.guestLastName)
+        assertEquals("devon@example.com", savedDraft?.guestEmail)
+        assertEquals("555-0142", savedDraft?.guestPhone)
+        assertEquals("2026-12-01", savedDraft?.checkInDate)
+        assertEquals("2026-12-04", savedDraft?.checkOutDate)
+
+        composeTestRule.onNodeWithTag("sheet_create_booking_button").performScrollTo().assertIsEnabled()
+        composeTestRule.onNodeWithTag("sheet_create_booking_button").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("Devon", submittedDraft?.guestFirstName)
+        assertEquals("Brooks", submittedDraft?.guestLastName)
+        assertEquals("devon@example.com", submittedDraft?.guestEmail)
+        assertEquals("2026-12-01", submittedDraft?.checkInDate)
+        assertEquals("2026-12-04", submittedDraft?.checkOutDate)
     }
 }
 
