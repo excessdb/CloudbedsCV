@@ -84,6 +84,7 @@ import com.example.ui.components.ConnectionStatusSheet
 import com.example.ui.components.DashboardContent
 import com.example.ui.components.EditRatePlanSheet
 import com.example.ui.components.EditReservationSheet
+import com.example.ui.components.FolioDetailSheet
 import com.example.ui.components.GuidedBookingAttachmentCard
 import com.example.ui.components.GuidedBookingEditorSheet
 import com.example.ui.components.OperationsSummaryDashboard
@@ -268,6 +269,15 @@ private fun PmsChatScreenContent(
                             },
                             onPayReservation = { res ->
                                 viewModel.openSheet(ActiveSheet.ProcessPayment(res))
+                            },
+                            onViewFolio = { res ->
+                                viewModel.openFolioSheet(res)
+                            },
+                            onRetryRefreshBalance = { receipt ->
+                                viewModel.retryRefreshBalanceForReceipt(
+                                    reservationId = receipt.reservationId,
+                                    transactionId = receipt.transactionId
+                                )
                             },
                             onRefineSearch = { viewModel.openSheet(ActiveSheet.SearchReservations) },
                             onSelectRoomType = { room -> viewModel.selectBookingRoomType(room) },
@@ -542,6 +552,19 @@ private fun PmsChatScreenContent(
                         maxLos = maxLos,
                         stopSell = stopSell
                     )
+                }
+            )
+        }
+
+        is ActiveSheet.ViewFolio -> {
+            val folioState = uiState.folioState
+                ?: com.example.ui.state.FolioSheetState(reservation = sheet.reservation)
+            FolioDetailSheet(
+                folioState = folioState,
+                onDismiss = { viewModel.closeSheet() },
+                onRetry = { viewModel.retryLoadFolio() },
+                onPay = { res ->
+                    viewModel.openSheet(ActiveSheet.ProcessPayment(res))
                 }
             )
         }
@@ -849,6 +872,8 @@ private fun ChatMessageRow(
     onCheckOut: (com.example.data.model.ReservationSummary) -> Unit,
     onEditReservation: (com.example.data.model.ReservationSummary) -> Unit,
     onPayReservation: (com.example.data.model.ReservationSummary) -> Unit,
+    onViewFolio: (com.example.data.model.ReservationSummary) -> Unit,
+    onRetryRefreshBalance: (com.example.data.model.PaymentReceipt) -> Unit,
     onRefineSearch: () -> Unit,
     onSelectRoomType: (com.example.data.model.RoomTypeInfo) -> Unit,
     onSelectBookingRatePlan: (com.example.data.model.RatePlan) -> Unit,
@@ -930,6 +955,7 @@ private fun ChatMessageRow(
                         onCheckOut = onCheckOut,
                         onEdit = onEditReservation,
                         onPay = onPayReservation,
+                        onViewFolio = onViewFolio,
                         onRefineSearch = onRefineSearch
                     )
                 }
@@ -940,7 +966,8 @@ private fun ChatMessageRow(
                         onCheckIn = { onCheckIn(attachment.reservation) },
                         onCheckOut = { onCheckOut(attachment.reservation) },
                         onEdit = { onEditReservation(attachment.reservation) },
-                        onPay = { onPayReservation(attachment.reservation) }
+                        onPay = { onPayReservation(attachment.reservation) },
+                        onViewFolio = { onViewFolio(attachment.reservation) }
                     )
                 }
 
@@ -967,7 +994,10 @@ private fun ChatMessageRow(
                 }
 
                 is ChatAttachment.PaymentReceiptCard -> {
-                    PaymentReceiptAttachmentCard(receipt = attachment.receipt)
+                    PaymentReceiptAttachmentCard(
+                        receipt = attachment.receipt,
+                        onRetryRefreshBalance = onRetryRefreshBalance
+                    )
                 }
 
                 is ChatAttachment.DashboardSummaryCard -> {

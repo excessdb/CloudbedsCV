@@ -24,9 +24,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
@@ -65,15 +68,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.PaymentReceiptFormatter
 import com.example.data.PmsDateUtils
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
+import com.example.data.model.FolioTransaction
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
+import com.example.ui.state.FolioSheetState
 import com.example.ui.theme.SageEmerald
+import com.example.ui.theme.TerracottaRed
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -1237,164 +1244,481 @@ fun EditRatePlanSheet(
     ) {
         SheetHeader(title = "Edit Rate Plan", onDismiss = onDismiss)
 
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("edit_rate_plan_context_card")
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("edit_rate_plan_context_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Text(
+                        text = ratePlan.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
                     ) {
                         Text(
-                            text = ratePlan.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Text(
-                                text = "ID ${ratePlan.rateId}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-                    val meta = buildList {
-                        if (ratePlan.roomTypeName.isNotBlank()) add(ratePlan.roomTypeName)
-                        ratePlan.baseRate?.let {
-                            add("Current: ${PmsDateUtils.formatCurrency(it, ratePlan.currency)}/night")
-                        }
-                    }
-                    if (meta.isNotEmpty()) {
-                        Text(
-                            text = meta.joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "ID ${ratePlan.rateId}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                         )
                     }
                 }
-            }
-
-            StayDateRangeField(
-                label = "Effective Date Range *",
-                startDate = startDate,
-                endDate = endDate,
-                onRangeSelected = { start, end ->
-                    startDate = start
-                    endDate = end
-                },
-                placeholder = "Select effective dates",
-                allowSameDay = true,
-                clearable = false,
-                showNights = true,
-                timezoneId = timezoneId,
-                fieldTestTag = "edit_rate_date_range_field",
-                presetTagPrefix = "edit_rate_preset"
-            )
-
-            OutlinedTextField(
-                value = rateAmountText,
-                onValueChange = { rateAmountText = it },
-                label = { Text("Nightly Rate (${ratePlan.currency})") },
-                placeholder = { Text("e.g. 219.00") },
-                isError = rateInvalid,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("edit_rate_amount_input")
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = minLosText,
-                    onValueChange = { minLosText = it },
-                    label = { Text("Min LOS (nights)") },
-                    placeholder = { Text("e.g. 2") },
-                    isError = minLosInvalid || losOrderInvalid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("edit_rate_min_los_input")
-                )
-                OutlinedTextField(
-                    value = maxLosText,
-                    onValueChange = { maxLosText = it },
-                    label = { Text("Max LOS (nights)") },
-                    placeholder = { Text("e.g. 7") },
-                    isError = maxLosInvalid || losOrderInvalid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("edit_rate_max_los_input")
-                )
-            }
-
-            if (losOrderInvalid) {
-                Text(
-                    text = "Max LOS must be greater than or equal to Min LOS.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Stop Sell", style = MaterialTheme.typography.bodyLarge)
+                val meta = buildList {
+                    if (ratePlan.roomTypeName.isNotBlank()) add(ratePlan.roomTypeName)
+                    ratePlan.baseRate?.let {
+                        add("Current: ${PmsDateUtils.formatCurrency(it, ratePlan.currency)}/night")
+                    }
+                }
+                if (meta.isNotEmpty()) {
                     Text(
-                        text = "Prevent new bookings on these dates",
+                        text = meta.joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Switch(
-                    checked = stopSell,
-                    onCheckedChange = { stopSell = it },
-                    modifier = Modifier.testTag("edit_rate_stop_sell_switch")
+            }
+        }
+
+        StayDateRangeField(
+            label = "Effective Date Range *",
+            startDate = startDate,
+            endDate = endDate,
+            onRangeSelected = { start, end ->
+                startDate = start
+                endDate = end
+            },
+            placeholder = "Select effective dates",
+            allowSameDay = true,
+            clearable = false,
+            showNights = true,
+            timezoneId = timezoneId,
+            fieldTestTag = "edit_rate_date_range_field",
+            presetTagPrefix = "edit_rate_preset"
+        )
+
+        OutlinedTextField(
+            value = rateAmountText,
+            onValueChange = { rateAmountText = it },
+            label = { Text("Nightly Rate (${ratePlan.currency})") },
+            placeholder = { Text("e.g. 219.00") },
+            isError = rateInvalid,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("edit_rate_amount_input")
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(
+                value = minLosText,
+                onValueChange = { minLosText = it },
+                label = { Text("Min LOS (nights)") },
+                placeholder = { Text("e.g. 2") },
+                isError = minLosInvalid || losOrderInvalid,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("edit_rate_min_los_input")
+            )
+            OutlinedTextField(
+                value = maxLosText,
+                onValueChange = { maxLosText = it },
+                label = { Text("Max LOS (nights)") },
+                placeholder = { Text("e.g. 7") },
+                isError = maxLosInvalid || losOrderInvalid,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("edit_rate_max_los_input")
+            )
+        }
+
+        if (losOrderInvalid) {
+            Text(
+                text = "Max LOS must be greater than or equal to Min LOS.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Stop Sell", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = "Prevent new bookings on these dates",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Switch(
+                checked = stopSell,
+                onCheckedChange = { stopSell = it },
+                modifier = Modifier.testTag("edit_rate_stop_sell_switch")
+            )
+        }
 
-            Button(
-                onClick = {
-                    if (canSubmit) {
-                        onSubmitRateUpdate(
-                            ratePlan.rateId,
-                            startDate.trim(),
-                            endDate.trim(),
-                            parsedRate,
-                            parsedMinLos,
-                            parsedMaxLos,
-                            stopSell
-                        )
-                    }
-                },
-                enabled = canSubmit,
+        Button(
+            onClick = {
+                if (canSubmit) {
+                    onSubmitRateUpdate(
+                        ratePlan.rateId,
+                        startDate.trim(),
+                        endDate.trim(),
+                        parsedRate,
+                        parsedMinLos,
+                        parsedMaxLos,
+                        stopSell
+                    )
+                }
+            },
+            enabled = canSubmit,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("submit_rate_plan_update_button")
+        ) {
+            Text("Update Rate Plan")
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FolioDetailSheet(
+    folioState: FolioSheetState,
+    onDismiss: () -> Unit,
+    onRetry: () -> Unit,
+    onPay: (ReservationSummary) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    PmsBottomSheetContainer(
+        onDismiss = onDismiss,
+        sheetState = sheetState,
+        verticalSpacing = 12.dp
+    ) {
+        FolioDetailSheetContent(
+            folioState = folioState,
+            onDismiss = onDismiss,
+            onRetry = onRetry,
+            onPay = onPay
+        )
+    }
+}
+
+@Composable
+internal fun FolioDetailSheetContent(
+    folioState: FolioSheetState,
+    onDismiss: () -> Unit,
+    onRetry: () -> Unit,
+    onPay: (ReservationSummary) -> Unit
+) {
+    val reservation = folioState.reservation
+    SheetHeader(title = "Folio #${reservation.reservationId}", onDismiss = onDismiss)
+
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = reservation.guestName,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        if (reservation.checkInDate.isNotBlank() || reservation.checkOutDate.isNotBlank()) {
+            Text(
+                text = "${reservation.checkInDate.ifBlank { "—" }} → ${reservation.checkOutDate.ifBlank { "—" }}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+
+    // Summary totals
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("folio_summary_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            FolioSummaryMetric(
+                label = "Total",
+                value = PaymentReceiptFormatter.formatMoney(reservation.totalAmount, reservation.currency),
+                valueColor = MaterialTheme.colorScheme.onSurface
+            )
+            FolioSummaryMetric(
+                label = "Paid",
+                value = PaymentReceiptFormatter.formatMoney(reservation.paidAmount, reservation.currency),
+                valueColor = SageEmerald
+            )
+            FolioSummaryMetric(
+                label = "Balance Due",
+                value = PaymentReceiptFormatter.formatMoney(reservation.balanceDue, reservation.currency),
+                valueColor = if (reservation.balanceDue > 0.0) TerracottaRed else SageEmerald
+            )
+        }
+    }
+
+    when {
+        folioState.isLoading -> {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("submit_rate_plan_update_button")
+                    .padding(vertical = 20.dp)
+                    .testTag("folio_loading"),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Update Rate Plan")
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = "Loading itemized folio…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-            Spacer(modifier = Modifier.height(16.dp))
+        }
+
+        folioState.errorMessage != null -> {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.errorContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("folio_error")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ErrorOutline,
+                            contentDescription = "Folio error",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = folioState.errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onRetry,
+                        modifier = Modifier.testTag("folio_retry_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Retry")
+                    }
+                }
+            }
+        }
+
+        folioState.transactions.isEmpty() -> {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("folio_empty")
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "No itemized charges or payments were returned for this reservation.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        else -> {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("folio_transaction_list"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "ITEMIZED TRANSACTIONS (${folioState.transactions.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+                folioState.transactions.forEachIndexed { index, txn ->
+                    FolioTransactionRow(transaction = txn)
+                    if (index < folioState.transactions.lastIndex) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                    }
+                }
+            }
+        }
+    }
+
+    Button(
+        onClick = { onPay(reservation) },
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("folio_pay_button")
+    ) {
+        Icon(
+            imageVector = Icons.Default.Payments,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            if (reservation.balanceDue > 0.0) {
+                "Pay Balance (${PaymentReceiptFormatter.formatMoney(reservation.balanceDue, reservation.currency)})"
+            } else {
+                "Process Payment"
+            }
+        )
+    }
+    Spacer(modifier = Modifier.height(16.dp))
+}
+
+@Composable
+private fun FolioSummaryMetric(
+    label: String,
+    value: String,
+    valueColor: androidx.compose.ui.graphics.Color
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = valueColor
+        )
+    }
+}
+
+@Composable
+private fun FolioTransactionRow(transaction: FolioTransaction) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = transaction.description,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = if (transaction.isDebit) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    }
+                ) {
+                    Text(
+                        text = transaction.transactionType.displayLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (transaction.isDebit) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        },
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+                val metaText = listOf(
+                    transaction.category.takeIf {
+                        it.isNotBlank() && !it.equals(transaction.transactionType.displayLabel, ignoreCase = true)
+                    },
+                    transaction.dateTime.takeIf { it.isNotBlank() }
+                ).filterNotNull().joinToString(" • ")
+                if (metaText.isNotBlank()) {
+                    Text(
+                        text = metaText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        val prefix = if (transaction.isDebit) "" else "-"
+        Text(
+            text = "$prefix${PaymentReceiptFormatter.formatMoney(transaction.amount, transaction.currency)}",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = if (transaction.isDebit) MaterialTheme.colorScheme.onSurface else SageEmerald
+        )
     }
 }
 
