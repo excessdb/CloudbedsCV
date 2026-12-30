@@ -3,6 +3,7 @@ package com.example.data.repository
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
 import com.example.data.model.DailyDashboardSummary
+import com.example.data.model.FolioTransaction
 import com.example.data.model.PaymentReceipt
 import com.example.data.model.PropertySummary
 import com.example.data.model.RatePlan
@@ -308,6 +309,10 @@ open class CloudbedsRepository(
         endDate: String? = null
     ): Result<List<RoomTypeInfo>> {
         return apiClient.getRoomTypes(resolvePropertyId(), startDate, endDate)
+    }
+
+    open suspend fun getTransactions(reservationId: String): Result<List<FolioTransaction>> {
+        return apiClient.getTransactions(reservationId, resolvePropertyId())
     }
 
     open suspend fun processPayment(
