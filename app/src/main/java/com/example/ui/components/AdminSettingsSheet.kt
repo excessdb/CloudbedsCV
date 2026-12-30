@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,7 +60,7 @@ fun AdminSettingsSheet(
     onResetDefaults: () -> Unit
 ) {
     val maxPolicyLength = AdminAutomationSettings.MAX_POLICY_NOTES_LENGTH
-    var knowledgeDraft by remember(settings.propertyKnowledgeSource) {
+    var knowledgeDraft by rememberSaveable(settings.propertyKnowledgeSource) {
         mutableStateOf(settings.propertyKnowledgeSource.take(maxPolicyLength))
     }
     val containsUrl = remember(knowledgeDraft) {

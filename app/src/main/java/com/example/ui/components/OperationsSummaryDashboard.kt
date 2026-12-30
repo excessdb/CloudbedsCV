@@ -79,6 +79,7 @@ import com.example.data.CurrencyFormatter
 import com.example.data.model.DailyDashboardSummary
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
+import com.example.ui.presenter.HospitalityCopyPresenter
 import com.example.ui.state.LocalRecompositionTracker
 import com.example.ui.theme.BedDeskTheme
 import java.util.Locale
@@ -128,8 +129,8 @@ fun OperationsSummaryDashboard(
                 summary != null ->
                     "${summary.dateLabel} • ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} Occupied • ${summary.arrivalsCount} Arrivals"
                 !apiKeyConfigured -> "Connect your Cloudbeds property to view live metrics"
-                isLoading -> "Loading Cloudbeds property metrics…"
-                errorMessage != null -> errorMessage
+                isLoading -> "Refreshing today's property summary…"
+                errorMessage != null -> "Could not refresh today's summary"
                 else -> "Tap refresh to sync today's occupancy"
             }
             ExpandableSectionHeader(
@@ -211,11 +212,13 @@ fun OperationsSummaryDashboard(
                         }
 
                         errorMessage != null && summary == null -> {
+                            val presentedError = HospitalityCopyPresenter.presentDashboardError(errorMessage)
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 SimpleInfoAttachmentCard(
-                                    title = "Dashboard Sync Error",
-                                    body = errorMessage,
-                                    isError = true
+                                    title = presentedError.title,
+                                    body = presentedError.guidance,
+                                    isError = true,
+                                    technicalDetails = presentedError.technicalDetails
                                 )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),

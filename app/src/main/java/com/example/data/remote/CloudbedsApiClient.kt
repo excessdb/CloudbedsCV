@@ -49,6 +49,9 @@ class CloudbedsApiClient(
     internal fun httpClientForTesting(): OkHttpClient = httpClient
 
     companion object {
+        private val HTML_TAG_REGEX = Regex("<[^>]*>")
+        private val WHITESPACE_REGEX = Regex("\\s+")
+
         internal val sharedHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectTimeout(20, TimeUnit.SECONDS)
@@ -1533,8 +1536,8 @@ class CloudbedsApiClient(
             .ifBlank { obj.optNonNullString("roomTypeNameShort", "Room Type") }
         val rawDesc = obj.optNonNullString("roomTypeDescription")
             .ifBlank { obj.optNonNullString("description") }
-            .replace(Regex("<[^>]*>"), " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(HTML_TAG_REGEX, " ")
+            .replace(WHITESPACE_REGEX, " ")
             .trim()
         val featuresText = buildString {
             val featuresArr = obj.optJSONArray("roomTypeFeatures")
