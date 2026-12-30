@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -33,8 +34,6 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Dashboard
-import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PriceChange
 import androidx.compose.material.icons.filled.Search
@@ -42,6 +41,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -49,6 +49,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -60,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -127,6 +129,9 @@ private fun PmsChatScreenContent(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val streamingReplyState by viewModel.streamingReplyState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
+    var isHeroBannerDismissed by rememberSaveable { mutableStateOf(false) }
+    val hasUserSentMessage = uiState.messages.any { it.sender == MessageSender.USER }
+    val showHeroBanner = !isHeroBannerDismissed && !hasUserSentMessage
     val latestAssistantMessage = remember(uiState.messages) {
         uiState.messages.lastOrNull {
             it.sender == MessageSender.ASSISTANT && !it.isStreaming && it.text.isNotBlank()
@@ -210,8 +215,6 @@ private fun PmsChatScreenContent(
                         ?: "Cloudbeds PMS",
                     apiConfigured = uiState.connectionStatus.apiKeyConfigured,
                     mcpReachable = uiState.connectionStatus.mcpReachable,
-                    onSearchClick = { viewModel.openSheet(ActiveSheet.SearchReservations) },
-                    onRatePlansClick = { viewModel.loadRatePlans() },
                     onConnectionClick = { viewModel.openSheet(ActiveSheet.ConnectionStatus) },
                     onAdminSettingsClick = { viewModel.openSheet(ActiveSheet.AdminSettings) }
                 )
@@ -265,10 +268,13 @@ private fun PmsChatScreenContent(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    item(key = "hero_welcome") {
-                        ConciergeHeroBanner(
-                            onPromptClick = { prompt -> viewModel.sendUserMessage(prompt) }
-                        )
+                    if (showHeroBanner) {
+                        item(key = "hero_welcome") {
+                            ConciergeHeroBanner(
+                                onPromptClick = { prompt -> viewModel.sendUserMessage(prompt) },
+                                onDismiss = { isHeroBannerDismissed = true }
+                            )
+                        }
                     }
 
                     item(key = "operations_dashboard") {
@@ -383,18 +389,6 @@ private fun PmsChatScreenContent(
                                 .padding(horizontal = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            AssistChip(
-                                onClick = { viewModel.refreshDashboard(postToChat = true) },
-                                label = { Text("Dashboard") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Dashboard,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("quick_dashboard_chip")
-                            )
                             AssistChip(
                                 onClick = { viewModel.openSheet(ActiveSheet.SearchReservations) },
                                 label = { Text("Search") },
@@ -602,8 +596,6 @@ private fun TopOperationsBar(
     propertyName: String,
     apiConfigured: Boolean,
     mcpReachable: Boolean,
-    onSearchClick: () -> Unit,
-    onRatePlansClick: () -> Unit,
     onConnectionClick: () -> Unit,
     onAdminSettingsClick: () -> Unit
 ) {
@@ -697,43 +689,29 @@ private fun TopOperationsBar(
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = onSearchClick,
-                        modifier = Modifier.testTag("topbar_search_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = stringResource(R.string.cd_search_reservations)
-                        )
-                    }
-                    IconButton(
-                        onClick = onRatePlansClick,
-                        modifier = Modifier.testTag("topbar_rates_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PriceChange,
-                            contentDescription = stringResource(R.string.cd_rate_plans)
-                        )
-                    }
-                    IconButton(
-                        onClick = onConnectionClick,
-                        modifier = Modifier.testTag("topbar_mcp_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Hub,
-                            contentDescription = stringResource(R.string.cd_mcp_status)
-                        )
-                    }
-                    IconButton(
-                        onClick = onAdminSettingsClick,
-                        modifier = Modifier.testTag("topbar_admin_settings_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = stringResource(R.string.cd_admin_settings)
-                        )
-                    }
+                Spacer(modifier = Modifier.width(12.dp))
+
+                OutlinedButton(
+                    onClick = onAdminSettingsClick,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.primary
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("topbar_admin_settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.labelLarge
+                    )
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -743,19 +721,22 @@ private fun TopOperationsBar(
 
 @Composable
 private fun ConciergeHeroBanner(
-    onPromptClick: (String) -> Unit
+    onPromptClick: (String) -> Unit,
+    onDismiss: () -> Unit
 ) {
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("concierge_hero_banner")
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_concierge_emblem),
@@ -778,6 +759,17 @@ private fun ConciergeHeroBanner(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("hero_banner_dismiss_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = stringResource(R.string.cd_dismiss_welcome_banner),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(12.dp))
             Row(
@@ -788,8 +780,6 @@ private fun ConciergeHeroBanner(
             ) {
                 listOf(
                     "Show confirmed arrivals today",
-                    "View all rate plans",
-                    "Create a new reservation",
                     "Check property details"
                 ).forEach { prompt ->
                     Surface(

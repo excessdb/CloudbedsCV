@@ -110,6 +110,13 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("operations_summary_dashboard").performScrollTo().assertIsDisplayed()
+        // Dashboard starts collapsed by default
+        composeTestRule.onNodeWithTag("occupancy_ring_gauge").assertDoesNotExist()
+
+        // Expand inline to view occupancy gauge and upcoming check-ins
+        composeTestRule.onNodeWithTag("dashboard_expand_toggle").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
         composeTestRule.onNodeWithTag("occupancy_ring_gauge").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("75%").assertIsDisplayed()
         composeTestRule.onNodeWithText("15/20").assertIsDisplayed()
@@ -121,6 +128,84 @@ class ExampleRobolectricTest {
 
         assertEquals(ReservationStatus.CHECKED_IN, fakeRepo.reservations.first { it.reservationId == "RES-101" }.status)
         composeTestRule.onNodeWithText("Checked in reservation #RES-101 (Maria Lopez).").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `top bar and quick actions enforce single-owner triggers without duplicate dashboard posts`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Top bar keeps only property status row and labeled Settings button
+        composeTestRule.onNodeWithTag("connection_status_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("topbar_admin_settings_button")
+            .assertIsDisplayed()
+            .assertTextContains("Settings")
+        composeTestRule.onNodeWithTag("topbar_search_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("topbar_rates_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("topbar_mcp_button").assertDoesNotExist()
+
+        // Bottom quick-action strip has Search, New Booking, Rate Plans, Payment — no Dashboard chip
+        composeTestRule.onNodeWithTag("quick_dashboard_chip").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("quick_search_chip").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("quick_new_booking_chip").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("quick_rate_plans_chip").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("quick_payment_chip").assertIsDisplayed()
+
+        // Refreshing inline dashboard never appends a duplicate dashboard card in chat
+        composeTestRule.onNodeWithTag("dashboard_refresh_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chat_dashboard_summary_card").assertDoesNotExist()
+    }
+
+    @Test
+    fun `concierge hero banner omits duplicate pills and can be dismissed manually`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("concierge_hero_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Show confirmed arrivals today").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Check property details").assertIsDisplayed()
+        composeTestRule.onNodeWithText("View all rate plans").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Create a new reservation").assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("hero_banner_dismiss_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("concierge_hero_banner").assertDoesNotExist()
+    }
+
+    @Test
+    fun `concierge hero banner hides automatically after first user message`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("concierge_hero_banner").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("chat_input_field").performTextInput("Hello BedDesk")
+        composeTestRule.onNodeWithTag("send_message_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("concierge_hero_banner").assertDoesNotExist()
     }
 
     @Test
@@ -870,8 +955,8 @@ class ExampleRobolectricTest {
         ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS)
         composeTestRule.waitForIdle()
 
-        // Auto-scroll should skip while scrolled away, keeping the top hero banner visible
-        composeTestRule.onNodeWithText("Cloudbeds Operations Desk").assertIsDisplayed()
+        // Auto-scroll should skip while scrolled away, keeping the top operations summary bar visible
+        composeTestRule.onNodeWithTag("dashboard_expand_toggle").assertIsDisplayed()
     }
 
     @Test
@@ -1255,6 +1340,9 @@ class ExampleRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
+        composeTestRule.onNodeWithTag("dashboard_expand_toggle").performClick()
+        composeTestRule.waitForIdle()
+
         composeTestRule.onNodeWithTag("occupancy_ring_gauge")
             .performScrollTo()
             .assertIsDisplayed()
@@ -1278,6 +1366,9 @@ class ExampleRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
+        composeTestRule.onNodeWithTag("dashboard_expand_toggle").performClick()
+        composeTestRule.waitForIdle()
+
         composeTestRule.onNodeWithTag("occupancy_ring_gauge")
             .performScrollTo()
             .assertIsDisplayed()
@@ -1299,6 +1390,9 @@ class ExampleRobolectricTest {
                 PmsChatScreen(viewModel = viewModel)
             }
         }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("dashboard_expand_toggle").performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("occupancy_ring_gauge")
