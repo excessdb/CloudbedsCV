@@ -1,5 +1,7 @@
 package com.example.ui.state
 
+import androidx.compose.runtime.Immutable
+import com.example.data.model.ReservationStatus
 import com.example.data.model.AdminAutomationSettings
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
@@ -17,6 +19,7 @@ enum class MessageSender {
     ASSISTANT
 }
 
+@Immutable
 sealed interface ErrorRecoveryAction {
     data class RetryUserMessage(val prompt: String) : ErrorRecoveryAction
     data class RetryReservationSearch(val filter: ReservationSearchFilter) : ErrorRecoveryAction
@@ -69,7 +72,99 @@ sealed interface ErrorRecoveryAction {
     ) : ErrorRecoveryAction
 }
 
+enum class PendingActionStatus {
+    PENDING,
+    CONFIRMED,
+    CANCELED
+}
+
+sealed interface PendingPmsAction {
+    val actionId: String
+    val title: String
+    val summary: String
+    val details: List<Pair<String, String>>
+
+    data class CheckIn(
+        override val actionId: String,
+        val reservationId: String,
+        override val title: String = "Confirm Check-In",
+        override val summary: String = "Check in reservation #$reservationId in Cloudbeds.",
+        override val details: List<Pair<String, String>> = listOf(
+            "Action" to "Check In (putReservation)",
+            "Reservation ID" to "#$reservationId"
+        )
+    ) : PendingPmsAction
+
+    data class CheckOut(
+        override val actionId: String,
+        val reservationId: String,
+        override val title: String = "Confirm Check-Out",
+        override val summary: String = "Check out reservation #$reservationId in Cloudbeds.",
+        override val details: List<Pair<String, String>> = listOf(
+            "Action" to "Check Out (putReservation)",
+            "Reservation ID" to "#$reservationId"
+        )
+    ) : PendingPmsAction
+
+    data class EditReservation(
+        override val actionId: String,
+        val reservationId: String,
+        val status: String?,
+        val guestFirstName: String?,
+        val guestLastName: String?,
+        val guestEmail: String?,
+        val guestPhone: String?,
+        val startDate: String?,
+        val endDate: String?,
+        val notes: String?,
+        override val title: String,
+        override val summary: String,
+        override val details: List<Pair<String, String>>
+    ) : PendingPmsAction
+
+    data class UpdateRatePlan(
+        override val actionId: String,
+        val rateId: String,
+        val startDate: String,
+        val endDate: String,
+        val rateAmount: Double?,
+        override val title: String,
+        override val summary: String,
+        override val details: List<Pair<String, String>>
+    ) : PendingPmsAction
+
+    data class ProcessPayment(
+        override val actionId: String,
+        val reservationId: String,
+        val amount: Double,
+        val paymentType: String,
+        val description: String?,
+        val isDeposit: Boolean,
+        override val title: String,
+        override val summary: String,
+        override val details: List<Pair<String, String>>
+    ) : PendingPmsAction
+
+    data class SubmitNewReservation(
+        override val actionId: String,
+        val draft: BookingDraft,
+        override val title: String,
+        override val summary: String,
+        override val details: List<Pair<String, String>>
+    ) : PendingPmsAction
+
+    data class McpToolCall(
+        override val actionId: String,
+        val toolName: String,
+        override val title: String,
+        override val summary: String,
+        override val details: List<Pair<String, String>>
+    ) : PendingPmsAction
+}
+
+@Immutable
 sealed interface ChatAttachment {
+    @Immutable
     data class ReservationsList(
         val reservations: List<ReservationSummary>,
         val filter: ReservationSearchFilter,
@@ -83,10 +178,12 @@ sealed interface ChatAttachment {
         val loadMoreError: String? = null
     ) : ChatAttachment
 
+    @Immutable
     data class ReservationDetail(
         val reservation: ReservationSummary
     ) : ChatAttachment
 
+    @Immutable
     data class GuidedBookingCard(
         val draft: BookingDraft,
         val availableRoomTypes: List<RoomTypeInfo>,
@@ -94,29 +191,41 @@ sealed interface ChatAttachment {
         val isSubmitting: Boolean = false
     ) : ChatAttachment
 
+    @Immutable
     data class RatePlansList(
         val ratePlans: List<RatePlan>,
         val selectedRateId: String?
     ) : ChatAttachment
 
+    @Immutable
     data class PaymentReceiptCard(
         val receipt: PaymentReceipt
     ) : ChatAttachment
 
+    @Immutable
     data class DashboardSummaryCard(
         val summary: DailyDashboardSummary
     ) : ChatAttachment
 
+    @Immutable
     data class RateUpdateConfirmation(
         val rateId: String,
         val summary: String
     ) : ChatAttachment
 
+    @Immutable
     data class McpOutputCard(
         val toolName: String,
         val output: String
     ) : ChatAttachment
 
+    @Immutable
+    data class PendingActionConfirmationCard(
+        val action: PendingPmsAction,
+        val status: PendingActionStatus = PendingActionStatus.PENDING
+    ) : ChatAttachment
+
+    @Immutable
     data class ErrorNotice(
         val title: String,
         val message: String,
@@ -127,6 +236,7 @@ sealed interface ChatAttachment {
     ) : ChatAttachment
 }
 
+@Immutable
 data class ChatMessage(
     val id: String,
     val sender: MessageSender,
@@ -147,6 +257,29 @@ sealed interface ActiveSheet {
     data object AdminSettings : ActiveSheet
 }
 
+sealed interface PendingReservationAction {
+    val reservation: ReservationSummary
+
+    data class CheckIn(
+        override val reservation: ReservationSummary
+    ) : PendingReservationAction
+
+    data class CheckOut(
+        override val reservation: ReservationSummary
+    ) : PendingReservationAction
+
+    data class CancelReservation(
+        override val reservation: ReservationSummary,
+        val guestFirstName: String?,
+        val guestLastName: String?,
+        val guestEmail: String?,
+        val guestPhone: String?,
+        val startDate: String?,
+        val endDate: String?,
+        val notes: String?
+    ) : PendingReservationAction
+}
+
 data class FolioSheetState(
     val reservation: ReservationSummary,
     val transactions: List<FolioTransaction> = emptyList(),
@@ -156,8 +289,10 @@ data class FolioSheetState(
 
 data class PmsChatUiState(
     val messages: List<ChatMessage> = emptyList(),
-    val inputText: String = "",
     val isProcessing: Boolean = false,
+    val pendingReservationIds: Set<String> = emptySet(),
+    /** Target of an in-flight check-in or check-out; null while another kind of update runs. */
+    val pendingStatusChange: ReservationStatus? = null,
     val connectionStatus: CloudbedsConnectionStatus = CloudbedsConnectionStatus(
         apiKeyConfigured = false,
         maskedApiKey = "Checking…"
@@ -167,15 +302,17 @@ data class PmsChatUiState(
     val dashboardSummary: DailyDashboardSummary? = null,
     val isDashboardLoading: Boolean = false,
     val dashboardError: String? = null,
-    val isDashboardExpanded: Boolean = true,
+    val isDashboardExpanded: Boolean = false,
     val selectedRatePlan: RatePlan? = null,
     val activeBookingDraft: BookingDraft? = null,
     val cachedRoomTypes: List<RoomTypeInfo> = emptyList(),
     val cachedRatePlans: List<RatePlan> = emptyList(),
     val recentReservations: List<ReservationSummary> = emptyList(),
     val adminSettings: AdminAutomationSettings = AdminAutomationSettings(),
+    val pendingAction: PendingPmsAction? = null,
     val activeSheet: ActiveSheet? = null,
     val isSheetSubmitting: Boolean = false,
     val sheetError: String? = null,
+    val pendingConfirmation: PendingReservationAction? = null,
     val folioState: FolioSheetState? = null
 )

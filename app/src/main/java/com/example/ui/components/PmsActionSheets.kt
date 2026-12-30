@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -11,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -75,8 +75,10 @@ fun SearchReservationsSheet(
     onSearch: (ReservationSearchFilter) -> Unit,
     isSubmitting: Boolean = false,
     errorMessage: String? = null,
-    onCheckConnection: () -> Unit = {}
+    onCheckConnection: () -> Unit = {},
+    isProcessing: Boolean = false
 ) {
+    val isBusy = isSubmitting || isProcessing
     var guestName by rememberSaveable { mutableStateOf("") }
     var reservationId by rememberSaveable { mutableStateOf("") }
     var checkInFrom by rememberSaveable { mutableStateOf("") }
@@ -131,7 +133,7 @@ fun SearchReservationsSheet(
             SheetInlineErrorBanner(
                 title = "Could not search reservations",
                 message = "$errorMessage Your search filters are still here.",
-                isBusy = isSubmitting,
+                isBusy = isBusy,
                 onRetry = submitSearch,
                 onCheckConnection = onCheckConnection
             )
@@ -221,12 +223,13 @@ fun SearchReservationsSheet(
         Spacer(modifier = Modifier.height(4.dp))
         Button(
             onClick = submitSearch,
-            enabled = !isSubmitting,
+            enabled = !isBusy,
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .testTag("execute_search_button")
         ) {
-            if (isSubmitting) {
+            if (isBusy) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(16.dp),
                     strokeWidth = 2.dp,
@@ -258,8 +261,10 @@ fun EditReservationSheet(
     ) -> Unit,
     isSubmitting: Boolean = false,
     errorMessage: String? = null,
-    onCheckConnection: () -> Unit = {}
+    onCheckConnection: () -> Unit = {},
+    isProcessing: Boolean = false
 ) {
+    val isBusy = isSubmitting || isProcessing
     var firstName by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.guestFirstName) }
     var lastName by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.guestLastName) }
     var email by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.guestEmail) }
@@ -318,7 +323,7 @@ fun EditReservationSheet(
             SheetInlineErrorBanner(
                 title = "Could not save changes",
                 message = "$errorMessage Your edits are still here.",
-                isBusy = isSubmitting,
+                isBusy = isBusy,
                 onRetry = submitEdit,
                 onCheckConnection = onCheckConnection
             )
@@ -393,19 +398,20 @@ fun EditReservationSheet(
 
         Button(
             onClick = submitEdit,
-            enabled = !isSubmitting,
+            enabled = !isBusy,
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .testTag("save_reservation_edit_button")
         ) {
-            if (isSubmitting) {
+            if (isBusy) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(16.dp),
                     strokeWidth = 2.dp,
                     color = MaterialTheme.colorScheme.onPrimary
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Saving to Cloudbeds…")
+                Text("Saving…")
             } else {
                 Text("Save Changes to Cloudbeds")
             }
@@ -423,8 +429,10 @@ fun GuidedBookingEditorSheet(
     onSubmitBooking: (BookingDraft) -> Unit,
     isSubmitting: Boolean = false,
     errorMessage: String? = null,
-    onCheckConnection: () -> Unit = {}
+    onCheckConnection: () -> Unit = {},
+    isProcessing: Boolean = false
 ) {
+    val isBusy = isSubmitting || isProcessing
     var firstName by rememberSaveable { mutableStateOf(initialDraft.guestFirstName) }
     var lastName by rememberSaveable { mutableStateOf(initialDraft.guestLastName) }
     var email by rememberSaveable { mutableStateOf(initialDraft.guestEmail) }
@@ -519,7 +527,7 @@ fun GuidedBookingEditorSheet(
             SheetInlineErrorBanner(
                 title = "Could not create booking",
                 message = "$errorMessage Your booking details are still here.",
-                isBusy = isSubmitting,
+                isBusy = isBusy,
                 onRetry = submitBooking,
                 onCheckConnection = onCheckConnection
             )
@@ -619,24 +627,16 @@ fun GuidedBookingEditorSheet(
                     MaterialTheme.colorScheme.onSurfaceVariant
                 }
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                roomTypes.forEach { room ->
-                    FilterChip(
-                        selected = selectedRoomId == room.roomTypeId,
-                        onClick = {
-                            selectedRoomId = room.roomTypeId
-                            selectedRoomName = room.roomTypeName
-                            if (roomTypeError != null) roomTypeError = null
-                        },
-                        label = { Text(room.roomTypeName) }
-                    )
-                }
-            }
+            HorizontalFilterChipRow(
+                items = roomTypes,
+                selected = { selectedRoomId == it.roomTypeId },
+                onSelect = { room ->
+                    selectedRoomId = room.roomTypeId
+                    selectedRoomName = room.roomTypeName
+                    if (roomTypeError != null) roomTypeError = null
+                },
+                labelText = { it.roomTypeName }
+            )
             roomTypeError?.let { err ->
                 Text(
                     text = err,
@@ -664,28 +664,17 @@ fun GuidedBookingEditorSheet(
         }
 
         if (ratePlans.isNotEmpty()) {
-            Text(
-                text = "Rate Plan",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            HorizontalFilterChipRow(
+                items = ratePlans,
+                selected = { selectedRateId == it.rateId },
+                onSelect = { plan ->
+                    selectedRateId = plan.rateId
+                    selectedRateName = plan.name
+                },
+                labelText = { it.name },
+                sectionLabel = "Rate Plan",
+                labelSpacing = 10.dp
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ratePlans.forEach { plan ->
-                    FilterChip(
-                        selected = selectedRateId == plan.rateId,
-                        onClick = {
-                            selectedRateId = plan.rateId
-                            selectedRateName = plan.name
-                        },
-                        label = { Text(plan.name) }
-                    )
-                }
-            }
         }
 
         AccessibleOutlinedTextField(
@@ -701,26 +690,29 @@ fun GuidedBookingEditorSheet(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(
                 onClick = { onSaveDraft(currentDraft) },
-                enabled = !isSubmitting,
-                modifier = Modifier.weight(1f)
+                enabled = !isBusy,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
             ) {
                 Text("Update Draft")
             }
             Button(
                 onClick = submitBooking,
-                enabled = !isSubmitting,
+                enabled = !isBusy,
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 48.dp)
                     .testTag("sheet_create_booking_button")
             ) {
-                if (isSubmitting) {
+                if (isBusy) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.onPrimary
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Creating…")
+                    Text("Booking…")
                 } else {
                     Text("Create Booking")
                 }
@@ -743,8 +735,10 @@ fun ProcessPaymentSheet(
     ) -> Unit,
     isSubmitting: Boolean = false,
     errorMessage: String? = null,
-    onCheckConnection: () -> Unit = {}
+    onCheckConnection: () -> Unit = {},
+    isProcessing: Boolean = false
 ) {
+    val isBusy = isSubmitting || isProcessing
     var reservationId by rememberSaveable(reservation?.reservationId) {
         mutableStateOf(reservation?.reservationId.orEmpty())
     }
@@ -793,7 +787,7 @@ fun ProcessPaymentSheet(
             SheetInlineErrorBanner(
                 title = "Could not post payment",
                 message = "$errorMessage Your payment details are still here.",
-                isBusy = isSubmitting,
+                isBusy = isBusy,
                 onRetry = submitPayment,
                 onCheckConnection = onCheckConnection
             )
@@ -873,19 +867,20 @@ fun ProcessPaymentSheet(
 
         Button(
             onClick = submitPayment,
-            enabled = !isSubmitting,
+            enabled = !isBusy,
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .testTag("submit_payment_button")
         ) {
-            if (isSubmitting) {
+            if (isBusy) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(16.dp),
                     strokeWidth = 2.dp,
                     color = MaterialTheme.colorScheme.onPrimary
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Posting Payment…")
+                Text("Processing…")
             } else {
                 Text("Post Payment to Cloudbeds")
             }
@@ -1654,7 +1649,7 @@ private fun SheetHeader(title: String, onDismiss: () -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
+        SectionHeading(
             text = title,
             style = MaterialTheme.typography.titleLarge,
             modifier = Modifier.weight(1f)

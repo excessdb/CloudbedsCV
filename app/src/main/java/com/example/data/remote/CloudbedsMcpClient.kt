@@ -67,11 +67,46 @@ class CloudbedsMcpClient(
         }.onFailure { if (it is CancellationException) throw it }
     }
 
-    suspend fun callTool(toolName: String, arguments: JSONObject): Result<String> =
+    companion object {
+        val READ_ONLY_TOOL_ALLOWLIST: Set<String> = setOf(
+            "search_docs",
+            "get_docs",
+            "list_endpoints",
+            "get_endpoint",
+            "get_dashboard",
+            "get_hotel_details",
+            "get_property_details",
+            "get_reservations",
+            "get_reservation",
+            "get_rate_plans",
+            "get_room_types",
+            "get_rooms"
+        )
+
+        fun isReadOnlyToolAllowed(toolName: String): Boolean {
+            val normalized = toolName.trim().lowercase()
+            return normalized.isNotBlank() && normalized in READ_ONLY_TOOL_ALLOWLIST
+        }
+    }
+
+    suspend fun callTool(
+        toolName: String,
+        arguments: JSONObject,
+        confirmedByManager: Boolean = false
+    ): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
+                val normalizedName = toolName.trim()
+                if (normalizedName.isBlank()) {
+                    error("MCP tool name cannot be blank.")
+                }
+                if (!confirmedByManager && !isReadOnlyToolAllowed(normalizedName)) {
+                    throw SecurityException(
+                        "MCP tool '$normalizedName' is not in the read-only allowlist and requires explicit manager confirmation."
+                    )
+                }
                 val params = JSONObject().apply {
-                    put("name", toolName)
+                    put("name", normalizedName)
                     put("arguments", arguments)
                 }
                 val response = sendJsonRpc("tools/call", params)
