@@ -352,6 +352,8 @@ private fun PmsChatScreenContent(
                             onToggleExpand = { viewModel.toggleDashboardExpanded() },
                             onRefresh = { viewModel.refreshDashboard(postToChat = false) },
                             onCheckIn = { res -> viewModel.requestCheckInConfirmation(res) },
+                            onCheckOut = { res -> viewModel.requestCheckOutConfirmation(res) },
+                            onPay = { res -> viewModel.openSheet(ActiveSheet.ProcessPayment(res)) },
                             onInspectReservation = { res ->
                                 viewModel.openSheet(ActiveSheet.EditReservation(res))
                             },
@@ -1404,6 +1406,8 @@ internal fun ChatMessageRow(
                             DashboardContent(
                                 summary = attachment.summary,
                                 onCheckIn = onCheckIn,
+                                onCheckOut = onCheckOut,
+                                onPay = onPayReservation,
                                 onInspectReservation = onEditReservation
                             )
                         }

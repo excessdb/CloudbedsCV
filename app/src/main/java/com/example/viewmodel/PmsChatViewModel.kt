@@ -320,7 +320,11 @@ class PmsChatViewModel(
             val result = repository.getDailyDashboard(today)
             val summary = result.getOrNull()
             val err = result.exceptionOrNull()
-            if (summary != null) cacheReservations(summary.upcomingCheckIns)
+            if (summary != null) {
+                cacheReservations(
+                    summary.upcomingCheckIns + summary.departures + summary.inHouseGuests
+                )
+            }
             val resolvedProp = if (fallbackToCachedProperty) repository.getCachedProperty() else null
             _uiState.update { state ->
                 state.copy(
@@ -1911,6 +1915,9 @@ class PmsChatViewModel(
             isDeposit = isDeposit
         ).fold(
             onSuccess = { receipt ->
+                if (repository.isApiKeyConfigured()) {
+                    refreshDashboard(postToChat = false)
+                }
                 val propertyName = resolveCachedPropertyName()
                 val existingReservation = findCachedReservation(receipt.reservationId)
                 val refreshResult = try {
@@ -2066,9 +2073,18 @@ class PmsChatViewModel(
             }
 
             val updatedDashboard = state.dashboardSummary?.let { dash ->
-                if (dash.upcomingCheckIns.any { it.reservationId == updated.reservationId }) {
+                val hasMatch = dash.upcomingCheckIns.any { it.reservationId == updated.reservationId } ||
+                    dash.departures.any { it.reservationId == updated.reservationId } ||
+                    dash.inHouseGuests.any { it.reservationId == updated.reservationId }
+                if (hasMatch) {
                     dash.copy(
                         upcomingCheckIns = dash.upcomingCheckIns.map { res ->
+                            if (res.reservationId == updated.reservationId) updated else res
+                        },
+                        departures = dash.departures.map { res ->
+                            if (res.reservationId == updated.reservationId) updated else res
+                        },
+                        inHouseGuests = dash.inHouseGuests.map { res ->
                             if (res.reservationId == updated.reservationId) updated else res
                         }
                     )

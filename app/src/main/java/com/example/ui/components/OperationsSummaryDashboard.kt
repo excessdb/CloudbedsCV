@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Login
@@ -31,13 +34,20 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
@@ -46,13 +56,17 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.CurrencyFormatter
 import com.example.data.model.DailyDashboardSummary
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
@@ -60,6 +74,14 @@ import com.example.ui.state.LocalRecompositionTracker
 import com.example.ui.theme.BedDeskTheme
 import java.util.Locale
 import kotlin.math.roundToInt
+
+private const val PREVIEW_QUEUE_LIMIT = 4
+
+enum class DashboardQueueTab {
+    IN_HOUSE,
+    ARRIVALS,
+    DEPARTURES
+}
 
 @Composable
 fun OperationsSummaryDashboard(
@@ -73,7 +95,9 @@ fun OperationsSummaryDashboard(
     onCheckIn: (ReservationSummary) -> Unit,
     onInspectReservation: (ReservationSummary) -> Unit,
     onOpenConnectionSheet: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onCheckOut: (ReservationSummary) -> Unit = {},
+    onPay: (ReservationSummary) -> Unit = {}
 ) {
     LocalRecompositionTracker.current?.let { track ->
         SideEffect { track("OperationsSummaryDashboard") }
@@ -192,6 +216,8 @@ fun OperationsSummaryDashboard(
                             DashboardContent(
                                 summary = summary,
                                 onCheckIn = onCheckIn,
+                                onCheckOut = onCheckOut,
+                                onPay = onPay,
                                 onInspectReservation = onInspectReservation
                             )
                         }
@@ -207,9 +233,33 @@ fun OperationsSummaryDashboard(
 fun DashboardContent(
     summary: DailyDashboardSummary,
     onCheckIn: (ReservationSummary) -> Unit,
-    onInspectReservation: (ReservationSummary) -> Unit
+    onInspectReservation: (ReservationSummary) -> Unit,
+    onCheckOut: (ReservationSummary) -> Unit = {},
+    onPay: (ReservationSummary) -> Unit = {}
 ) {
     val fontScale = LocalDensity.current.fontScale
+
+    var selectedTab by rememberSaveable { mutableStateOf(DashboardQueueTab.ARRIVALS) }
+    var showAll by rememberSaveable(selectedTab) { mutableStateOf(false) }
+
+    val activeReservations = when (selectedTab) {
+        DashboardQueueTab.ARRIVALS -> summary.upcomingCheckIns
+        DashboardQueueTab.DEPARTURES -> summary.departures
+        DashboardQueueTab.IN_HOUSE -> summary.inHouseGuests
+    }
+    val sectionTitle = when (selectedTab) {
+        DashboardQueueTab.ARRIVALS -> "ARRIVALS TODAY (${activeReservations.size})"
+        DashboardQueueTab.DEPARTURES -> "DEPARTURES TODAY (${activeReservations.size})"
+        DashboardQueueTab.IN_HOUSE -> "IN-HOUSE GUESTS (${activeReservations.size})"
+    }
+    val emptyStateMessage = when (selectedTab) {
+        DashboardQueueTab.ARRIVALS -> "No arrivals scheduled for today (${summary.dateLabel})."
+        DashboardQueueTab.DEPARTURES -> "No departures scheduled for today (${summary.dateLabel})."
+        DashboardQueueTab.IN_HOUSE -> "No in-house guests currently checked in (${summary.dateLabel})."
+    }
+    val remainingCount = (activeReservations.size - PREVIEW_QUEUE_LIMIT).coerceAtLeast(0)
+    val visibleReservations =
+        if (showAll) activeReservations else activeReservations.take(PREVIEW_QUEUE_LIMIT)
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Occupancy visualization + KPI row
@@ -230,23 +280,11 @@ fun DashboardContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    DashboardKpiTile(
-                        label = "In-House",
-                        value = summary.inHouseCount.toString(),
-                        icon = Icons.Default.Hotel,
-                        modifier = Modifier.widthIn(min = 100.dp)
-                    )
-                    DashboardKpiTile(
-                        label = "Arrivals",
-                        value = summary.arrivalsCount.toString(),
-                        icon = Icons.AutoMirrored.Filled.Login,
-                        modifier = Modifier.widthIn(min = 100.dp)
-                    )
-                    DashboardKpiTile(
-                        label = "Departures",
-                        value = summary.departuresCount.toString(),
-                        icon = Icons.AutoMirrored.Filled.Logout,
-                        modifier = Modifier.widthIn(min = 100.dp)
+                    DashboardKpiTiles(
+                        summary = summary,
+                        selectedTab = selectedTab,
+                        onSelect = { selectedTab = it },
+                        tileModifier = Modifier.widthIn(min = 100.dp)
                     )
                 }
 
@@ -259,13 +297,14 @@ fun DashboardContent(
         } else {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OccupancyRingGauge(
                     occupancyPercent = summary.occupancyPercent,
                     occupiedRooms = summary.occupiedRooms,
-                    totalRooms = summary.totalRooms
+                    totalRooms = summary.totalRooms,
+                    baseDiameter = 84.dp
                 )
 
                 Column(
@@ -274,25 +313,13 @@ fun DashboardContent(
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        DashboardKpiTile(
-                            label = "In-House",
-                            value = summary.inHouseCount.toString(),
-                            icon = Icons.Default.Hotel,
-                            modifier = Modifier.weight(1f)
-                        )
-                        DashboardKpiTile(
-                            label = "Arrivals",
-                            value = summary.arrivalsCount.toString(),
-                            icon = Icons.AutoMirrored.Filled.Login,
-                            modifier = Modifier.weight(1f)
-                        )
-                        DashboardKpiTile(
-                            label = "Departures",
-                            value = summary.departuresCount.toString(),
-                            icon = Icons.AutoMirrored.Filled.Logout,
-                            modifier = Modifier.weight(1f)
+                        DashboardKpiTiles(
+                            summary = summary,
+                            selectedTab = selectedTab,
+                            onSelect = { selectedTab = it },
+                            tileModifier = Modifier.weight(1f)
                         )
                     }
 
@@ -307,43 +334,67 @@ fun DashboardContent(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
 
-        // Upcoming Check-ins for today
-        Row(
+        // Active queue header + View All / Show Less toggle
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
             SectionHeading(
-                text = "UPCOMING CHECK-INS TODAY (${summary.upcomingCheckIns.size})",
+                text = sectionTitle,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier
+                    .align(Alignment.CenterVertically)
+                    .testTag("dashboard_queue_heading")
             )
-            Text(
-                text = summary.dateLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (activeReservations.size > PREVIEW_QUEUE_LIMIT) {
+                TextButton(
+                    onClick = { showAll = !showAll },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier
+                        .align(Alignment.CenterVertically)
+                        .testTag("dashboard_view_all_toggle")
+                ) {
+                    Text(
+                        text = if (showAll) "Show Less" else "View All ($remainingCount more)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            } else {
+                Text(
+                    text = summary.dateLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.CenterVertically)
+                )
+            }
         }
 
-        if (summary.upcomingCheckIns.isEmpty()) {
+        if (activeReservations.isEmpty()) {
             Surface(
                 shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "No upcoming check-ins scheduled for today (${summary.dateLabel}).",
+                    text = emptyStateMessage,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(12.dp)
+                    modifier = Modifier
+                        .padding(12.dp)
+                        .testTag("dashboard_queue_empty_state")
                 )
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                summary.upcomingCheckIns.take(4).forEach { res ->
-                    UpcomingCheckInRow(
+                visibleReservations.forEach { res ->
+                    DashboardReservationRow(
                         reservation = res,
+                        tab = selectedTab,
                         onCheckIn = { onCheckIn(res) },
+                        onCheckOut = { onCheckOut(res) },
+                        onPay = { onPay(res) },
                         onInspect = { onInspectReservation(res) }
                     )
                 }
@@ -452,38 +503,93 @@ private fun OccupancyRingGauge(
 }
 
 @Composable
+private fun DashboardKpiTiles(
+    summary: DailyDashboardSummary,
+    selectedTab: DashboardQueueTab,
+    onSelect: (DashboardQueueTab) -> Unit,
+    tileModifier: Modifier
+) {
+    DashboardKpiTile(
+        label = "In-House",
+        value = summary.inHouseCount.toString(),
+        icon = Icons.Default.Hotel,
+        selected = selectedTab == DashboardQueueTab.IN_HOUSE,
+        onClick = { onSelect(DashboardQueueTab.IN_HOUSE) },
+        modifier = tileModifier.testTag("dashboard_kpi_in_house")
+    )
+    DashboardKpiTile(
+        label = "Arrivals",
+        value = summary.arrivalsCount.toString(),
+        icon = Icons.AutoMirrored.Filled.Login,
+        selected = selectedTab == DashboardQueueTab.ARRIVALS,
+        onClick = { onSelect(DashboardQueueTab.ARRIVALS) },
+        modifier = tileModifier.testTag("dashboard_kpi_arrivals")
+    )
+    DashboardKpiTile(
+        label = "Departures",
+        value = summary.departuresCount.toString(),
+        icon = Icons.AutoMirrored.Filled.Logout,
+        selected = selectedTab == DashboardQueueTab.DEPARTURES,
+        onClick = { onSelect(DashboardQueueTab.DEPARTURES) },
+        modifier = tileModifier.testTag("dashboard_kpi_departures")
+    )
+}
+
+@Composable
 private fun DashboardKpiTile(
     label: String,
     value: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val accent = MaterialTheme.colorScheme.primary
+    val shape = MaterialTheme.shapes.small
+
     Surface(
-        shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = shape,
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = if (selected) {
+            BorderStroke(2.dp, accent)
+        } else {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        },
         modifier = modifier
+            .clip(shape)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .minimumInteractiveComponentSize()
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.Start
         ) {
+            // Decorative: the label below already names the tile for screen readers
             Icon(
                 imageVector = icon,
-                contentDescription = label,
-                tint = MaterialTheme.colorScheme.secondary,
+                contentDescription = null,
+                tint = if (selected) accent else MaterialTheme.colorScheme.secondary,
                 modifier = Modifier.size(15.dp)
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = value,
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                color = if (selected) accent else MaterialTheme.colorScheme.onSurface
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                // Never break "Departures" mid-word in the narrow three-tile row
+                softWrap = false,
+                overflow = TextOverflow.Visible
             )
         }
     }
@@ -491,11 +597,35 @@ private fun DashboardKpiTile(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun UpcomingCheckInRow(
+private fun DashboardReservationRow(
     reservation: ReservationSummary,
+    tab: DashboardQueueTab,
     onCheckIn: () -> Unit,
+    onCheckOut: () -> Unit,
+    onPay: () -> Unit,
     onInspect: () -> Unit
 ) {
+    val rowTag = when (tab) {
+        DashboardQueueTab.ARRIVALS -> "dashboard_checkin_row_${reservation.reservationId}"
+        DashboardQueueTab.DEPARTURES -> "dashboard_departure_row_${reservation.reservationId}"
+        DashboardQueueTab.IN_HOUSE -> "dashboard_inhouse_row_${reservation.reservationId}"
+    }
+    val formattedRoomName = reservation.roomName.trim().takeIf { it.isNotBlank() }?.let { name ->
+        if (name.startsWith("Room", ignoreCase = true)) name else "Room $name"
+    }
+    val stayDates = if (reservation.checkInDate.isNotBlank() || reservation.checkOutDate.isNotBlank()) {
+        "${reservation.checkInDate} → ${reservation.checkOutDate}"
+    } else {
+        null
+    }
+    val subtitleText = listOfNotNull(
+        reservation.roomTypeName.takeIf { it.isNotBlank() },
+        formattedRoomName,
+        stayDates
+    ).joinToString(" • ")
+    // At large text sizes the actions move below the details so neither side gets squeezed
+    val stackActions = LocalDensity.current.fontScale >= 1.3f
+
     AccessibleActionSurface(
         actionLabel = "Inspect reservation for ${reservation.guestName}",
         onClick = onInspect,
@@ -504,64 +634,159 @@ private fun UpcomingCheckInRow(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("dashboard_checkin_row_${reservation.reservationId}")
+            .testTag(rowTag)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
+        val rowModifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+        if (stackActions) {
+            Column(
+                modifier = rowModifier,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DashboardReservationDetails(reservation, subtitleText)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = reservation.guestName,
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.align(Alignment.CenterVertically)
-                    )
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(4.dp),
-                        modifier = Modifier.align(Alignment.CenterVertically)
-                    ) {
-                        Text(
-                            text = "#${reservation.reservationId}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                        )
-                    }
+                    DashboardReservationActions(reservation, tab, onCheckIn, onCheckOut, onPay)
                 }
-                Text(
-                    text = listOfNotNull(
-                        reservation.roomTypeName.takeIf { it.isNotBlank() },
-                        "${reservation.checkInDate} → ${reservation.checkOutDate}"
-                    ).joinToString(" • "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            if (reservation.status == ReservationStatus.CONFIRMED ||
-                reservation.status == ReservationStatus.PENDING
+        } else {
+            Row(
+                modifier = rowModifier,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(
-                    onClick = onCheckIn,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = BedDeskTheme.extendedColors.positive,
-                        contentColor = BedDeskTheme.extendedColors.onPositive
-                    ),
-                    modifier = Modifier.testTag("dashboard_checkin_btn_${reservation.reservationId}")
+                DashboardReservationDetails(reservation, subtitleText, Modifier.weight(1f))
+                Spacer(modifier = Modifier.width(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Check In")
+                    DashboardReservationActions(reservation, tab, onCheckIn, onCheckOut, onPay)
                 }
-            } else {
-                ReservationStatusPill(status = reservation.status)
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DashboardReservationDetails(
+    reservation: ReservationSummary,
+    subtitleText: String,
+    modifier: Modifier = Modifier
+) {
+    val hasBalanceDue = reservation.balanceDue > 0.0
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = reservation.guestName,
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.align(Alignment.CenterVertically)
+            )
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.align(Alignment.CenterVertically)
+            ) {
+                Text(
+                    text = "#${reservation.reservationId}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
+        if (subtitleText.isNotBlank()) {
+            Text(
+                text = subtitleText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Surface(
+            color = if (hasBalanceDue) {
+                BedDeskTheme.extendedColors.negativeContainer
+            } else {
+                BedDeskTheme.extendedColors.positiveContainer
+            },
+            shape = RoundedCornerShape(999.dp)
+        ) {
+            Text(
+                text = if (hasBalanceDue) {
+                    "${CurrencyFormatter.format(reservation.balanceDue, reservation.currency)} due"
+                } else {
+                    "Paid"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (hasBalanceDue) {
+                    BedDeskTheme.extendedColors.onNegativeContainer
+                } else {
+                    BedDeskTheme.extendedColors.onPositiveContainer
+                },
+                modifier = Modifier
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                    .testTag("dashboard_balance_badge_${reservation.reservationId}")
+            )
+        }
+    }
+}
+
+@Composable
+private fun DashboardReservationActions(
+    reservation: ReservationSummary,
+    tab: DashboardQueueTab,
+    onCheckIn: () -> Unit,
+    onCheckOut: () -> Unit,
+    onPay: () -> Unit
+) {
+    val buttonModifier = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = 34.dp)
+
+    if (reservation.balanceDue > 0.0) {
+        OutlinedButton(
+            onClick = onPay,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            modifier = buttonModifier.testTag("dashboard_pay_btn_${reservation.reservationId}")
+        ) {
+            Text("Pay")
+        }
+    }
+
+    when {
+        tab == DashboardQueueTab.ARRIVALS &&
+            (reservation.status == ReservationStatus.CONFIRMED ||
+                reservation.status == ReservationStatus.PENDING) -> {
+            Button(
+                onClick = onCheckIn,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = BedDeskTheme.extendedColors.positive,
+                    contentColor = BedDeskTheme.extendedColors.onPositive
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = buttonModifier.testTag("dashboard_checkin_btn_${reservation.reservationId}")
+            ) {
+                Text("Check In")
+            }
+        }
+
+        tab != DashboardQueueTab.ARRIVALS && reservation.status == ReservationStatus.CHECKED_IN -> {
+            Button(
+                onClick = onCheckOut,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = buttonModifier.testTag("dashboard_checkout_btn_${reservation.reservationId}")
+            ) {
+                Text("Check Out")
+            }
+        }
+
+        else -> ReservationStatusPill(status = reservation.status)
     }
 }
