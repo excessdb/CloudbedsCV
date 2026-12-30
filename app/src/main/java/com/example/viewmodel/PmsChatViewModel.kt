@@ -27,6 +27,8 @@ import com.example.ui.state.FolioSheetState
 import com.example.ui.state.MessageSender
 import com.example.ui.state.PmsChatUiState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,19 +36,24 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "PmsChatViewModel"
 
 class PmsChatViewModel(
     private val repository: CloudbedsRepository = CloudbedsRepository(),
     private val aiOrchestrator: BedDeskAiOrchestrator = BedDeskAiOrchestrator(),
-    private val adminSettingsStore: AdminSettingsStore? = null
+    private val adminSettingsStore: AdminSettingsStore? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : ViewModel() {
+
+    private val hasLocalAdminSettingsEdit = AtomicBoolean(false)
 
     private val _uiState = MutableStateFlow(
         PmsChatUiState(
@@ -55,12 +62,13 @@ class PmsChatViewModel(
                 maskedApiKey = repository.maskedApiKey(),
                 overridePropertyId = repository.getOverridePropertyId()
             ),
-            adminSettings = adminSettingsStore?.load() ?: AdminAutomationSettings()
+            adminSettings = AdminAutomationSettings()
         )
     )
     val uiState: StateFlow<PmsChatUiState> = _uiState.asStateFlow()
 
     init {
+        loadSavedAdminSettings()
         appendAssistantMessage(
             text = "Welcome to BedDesk. I'm connected to Cloudbeds PMS and the Cloudbeds MCP hub. Ask me to search reservations, start a guided booking, review rate plans, check guests in/out, or post a payment.",
             toolBadge = "BedDesk Ready"
@@ -68,6 +76,18 @@ class PmsChatViewModel(
         refreshConnectionStatus()
         if (repository.isApiKeyConfigured()) {
             refreshDashboard(postToChat = false)
+        }
+    }
+
+    private fun loadSavedAdminSettings() {
+        val store = adminSettingsStore ?: return
+        viewModelScope.launch {
+            val loaded = withContext(ioDispatcher) {
+                store.load()
+            }
+            if (!hasLocalAdminSettingsEdit.get()) {
+                _uiState.update { it.copy(adminSettings = loaded) }
+            }
         }
     }
 
@@ -199,6 +219,7 @@ class PmsChatViewModel(
     }
 
     fun updateAdminSettings(updated: AdminAutomationSettings) {
+        hasLocalAdminSettingsEdit.set(true)
         adminSettingsStore?.save(updated)
         _uiState.update { it.copy(adminSettings = updated) }
     }
