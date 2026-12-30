@@ -12,9 +12,19 @@ import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 import com.example.data.remote.CloudbedsApiClient
 import com.example.data.remote.CloudbedsMcpClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicLong
 
 open class CloudbedsRepository(
     private val apiClient: CloudbedsApiClient = CloudbedsApiClient(),
@@ -23,11 +33,24 @@ open class CloudbedsRepository(
 ) {
     private val initialConnection = connectionStore?.load()
 
+    private class InFlightLookup(
+        val key: String,
+        val deferred: Deferred<Result<PropertySummary>>,
+        var activeWaiters: Int = 0
+    )
+
+    @Volatile
     private var cachedProperty: PropertySummary? = initialConnection?.verifiedProperty
+
+    @Volatile
     private var manualPropertyId: String? =
         initialConnection?.propertyId?.takeIf { it.isNotBlank() }
             ?: CloudbedsApiClient.resolveOptionalPropertyId()
+
+    private val propertyEpoch = AtomicLong(0L)
     private val propertyMutex = Mutex()
+    private val lookupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightLookups = mutableMapOf<String, InFlightLookup>()
 
     open fun isApiKeyConfigured(): Boolean = apiClient.isApiKeyConfigured()
 
@@ -41,7 +64,11 @@ open class CloudbedsRepository(
 
     open fun setOverridePropertyId(propertyId: String) {
         val cleaned = propertyId.trim().takeIf { it.isNotBlank() }
+        val previous = manualPropertyId
         manualPropertyId = cleaned
+        if (cleaned != previous) {
+            propertyEpoch.incrementAndGet()
+        }
         if (cleaned != cachedProperty?.propertyId) {
             cachedProperty = null
         }
@@ -78,6 +105,7 @@ open class CloudbedsRepository(
             }
             manualPropertyId = resolvedPropertyId.takeIf { it.isNotBlank() }
             cachedProperty = verifiedProperty
+            propertyEpoch.incrementAndGet()
             apiClient.resetAuthPreferences()
         }
     }
@@ -86,31 +114,95 @@ open class CloudbedsRepository(
         connectionStore?.clear()
         manualPropertyId = null
         cachedProperty = null
+        propertyEpoch.incrementAndGet()
         apiClient.resetAuthPreferences()
     }
 
     private suspend fun resolvePropertyDetails(forceRefresh: Boolean = false): Result<PropertySummary> {
-        val targetId = manualPropertyId?.takeIf { it.isNotBlank() }
+        val fastTargetId = manualPropertyId?.takeIf { it.isNotBlank() }
         if (!forceRefresh) {
             cachedProperty?.takeIf {
-                it.propertyId.isNotBlank() && (targetId == null || it.propertyId == targetId)
+                it.propertyId.isNotBlank() && (fastTargetId == null || it.propertyId == fastTargetId)
             }?.let { return Result.success(it) }
         }
-        return propertyMutex.withLock {
+
+        val lookup = propertyMutex.withLock {
+            val targetId = manualPropertyId?.takeIf { it.isNotBlank() }
+            val startEpoch = propertyEpoch.get()
             if (!forceRefresh) {
                 cachedProperty?.takeIf {
                     it.propertyId.isNotBlank() && (targetId == null || it.propertyId == targetId)
-                }?.let { return@withLock Result.success(it) }
+                }?.let { return Result.success(it) }
             }
-            val result = apiClient.getHotelDetails(targetId ?: cachedProperty?.propertyId)
-            result.getOrNull()?.let { verified ->
-                cachedProperty = verified
-                val activeId = manualPropertyId ?: verified.propertyId.takeIf { it.isNotBlank() }
-                if (activeId != null) {
-                    connectionStore?.savePropertySelection(activeId, verified)
+            val lookupKey = targetId.orEmpty()
+            val existing = if (!forceRefresh) {
+                inFlightLookups[lookupKey]?.takeIf { it.deferred.isActive }
+            } else {
+                null
+            }
+
+            if (existing != null) {
+                existing.activeWaiters++
+                existing
+            } else {
+                val requestPropertyId = targetId ?: cachedProperty?.propertyId
+                lateinit var created: InFlightLookup
+                val deferred = lookupScope.async(start = CoroutineStart.LAZY) {
+                    var result: Result<PropertySummary>? = null
+                    try {
+                        val fetched = apiClient.getHotelDetails(requestPropertyId)
+                        result = fetched
+                        fetched
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Result.failure<PropertySummary>(t).also { result = it }
+                    } finally {
+                        withContext(NonCancellable) {
+                            propertyMutex.withLock {
+                                if (inFlightLookups[lookupKey] === created) {
+                                    inFlightLookups.remove(lookupKey)
+                                }
+                                result?.getOrNull()?.let { summary ->
+                                    val currentTargetId = manualPropertyId?.takeIf { it.isNotBlank() }
+                                    if (currentTargetId == targetId && propertyEpoch.get() == startEpoch) {
+                                        cachedProperty = summary
+                                        val activeId = currentTargetId ?: summary.propertyId.takeIf { it.isNotBlank() }
+                                        if (activeId != null) {
+                                            connectionStore?.savePropertySelection(activeId, summary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                created = InFlightLookup(
+                    key = lookupKey,
+                    deferred = deferred,
+                    activeWaiters = 1
+                )
+                inFlightLookups[lookupKey] = created
+                deferred.start()
+                created
+            }
+        }
+
+        return try {
+            lookup.deferred.await()
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                propertyMutex.withLock {
+                    lookup.activeWaiters--
+                    if (lookup.activeWaiters <= 0) {
+                        if (inFlightLookups[lookup.key] === lookup) {
+                            inFlightLookups.remove(lookup.key)
+                        }
+                        lookup.deferred.cancel()
+                    }
                 }
             }
-            result
+            throw e
         }
     }
 
@@ -151,7 +243,7 @@ open class CloudbedsRepository(
     open suspend fun refreshConnectionStatus(): CloudbedsConnectionStatus {
         val keyConfigured = apiClient.isApiKeyConfigured()
         val property = if (keyConfigured) {
-            resolvePropertyDetails(forceRefresh = cachedProperty == null).getOrNull()
+            resolvePropertyDetails(forceRefresh = false).getOrNull()
         } else {
             null
         }
