@@ -1,18 +1,20 @@
 package com.example.ui.components
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -50,6 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.BookingDraft
@@ -61,9 +65,6 @@ import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 import com.example.ui.presenter.HospitalityCopyPresenter
 import com.example.ui.theme.SageEmerald
-import com.example.ui.theme.SageEmeraldContainer
-import com.example.ui.theme.TerracottaContainer
-import com.example.ui.theme.TerracottaRed
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -71,7 +72,6 @@ fun SearchReservationsSheet(
     onDismiss: () -> Unit,
     onSearch: (ReservationSearchFilter) -> Unit
 ) {
-    BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var guestName by remember { mutableStateOf("") }
     var reservationId by remember { mutableStateOf("") }
@@ -79,18 +79,12 @@ fun SearchReservationsSheet(
     var checkInTo by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
+    PmsBottomSheetContainer(
+        onDismiss = onDismiss,
+        sheetState = sheetState,
+        verticalSpacing = 12.dp
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            SheetHeader(title = "Search Cloudbeds Reservations", onDismiss = onDismiss)
+        SheetHeader(title = "Search Cloudbeds Reservations", onDismiss = onDismiss)
 
             OutlinedTextField(
                 value = guestName,
@@ -175,7 +169,6 @@ fun SearchReservationsSheet(
                 Text("Search Reservations")
             }
             Spacer(modifier = Modifier.height(16.dp))
-        }
     }
 }
 
@@ -195,7 +188,6 @@ fun EditReservationSheet(
         notes: String?
     ) -> Unit
 ) {
-    BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var firstName by remember { mutableStateOf(reservation.guestFirstName) }
     var lastName by remember { mutableStateOf(reservation.guestLastName) }
@@ -206,18 +198,12 @@ fun EditReservationSheet(
     var status by remember { mutableStateOf(reservation.status.apiValue) }
     var notes by remember { mutableStateOf(reservation.notes) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
+    PmsBottomSheetContainer(
+        onDismiss = onDismiss,
+        sheetState = sheetState,
+        verticalSpacing = 10.dp
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            SheetHeader(title = "Edit Reservation #${reservation.reservationId}", onDismiss = onDismiss)
+        SheetHeader(title = "Edit Reservation #${reservation.reservationId}", onDismiss = onDismiss)
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
@@ -314,7 +300,6 @@ fun EditReservationSheet(
                 Text("Save Changes to Cloudbeds")
             }
             Spacer(modifier = Modifier.height(16.dp))
-        }
     }
 }
 
@@ -328,7 +313,6 @@ fun GuidedBookingEditorSheet(
     onSaveDraft: (BookingDraft) -> Unit,
     onSubmitBooking: (BookingDraft) -> Unit
 ) {
-    BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var firstName by remember { mutableStateOf(initialDraft.guestFirstName) }
     var lastName by remember { mutableStateOf(initialDraft.guestLastName) }
@@ -360,18 +344,12 @@ fun GuidedBookingEditorSheet(
         notes = notes.trim()
     )
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
+    PmsBottomSheetContainer(
+        onDismiss = onDismiss,
+        sheetState = sheetState,
+        verticalSpacing = 10.dp
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            SheetHeader(title = "New Reservation Details", onDismiss = onDismiss)
+        SheetHeader(title = "New Reservation Details", onDismiss = onDismiss)
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
@@ -527,7 +505,6 @@ fun GuidedBookingEditorSheet(
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
-        }
     }
 }
 
@@ -544,7 +521,6 @@ fun ProcessPaymentSheet(
         isDeposit: Boolean
     ) -> Unit
 ) {
-    BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var reservationId by remember { mutableStateOf(reservation?.reservationId.orEmpty()) }
     var amountText by remember {
@@ -558,18 +534,12 @@ fun ProcessPaymentSheet(
     var note by remember { mutableStateOf("") }
     var isDeposit by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
+    PmsBottomSheetContainer(
+        onDismiss = onDismiss,
+        sheetState = sheetState,
+        verticalSpacing = 12.dp
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            SheetHeader(title = "Process Cloudbeds Payment", onDismiss = onDismiss)
+        SheetHeader(title = "Process Cloudbeds Payment", onDismiss = onDismiss)
 
             OutlinedTextField(
                 value = reservationId,
@@ -647,7 +617,6 @@ fun ProcessPaymentSheet(
                 Text("Post Payment to Cloudbeds")
             }
             Spacer(modifier = Modifier.height(16.dp))
-        }
     }
 }
 
@@ -659,23 +628,16 @@ fun ConnectionStatusSheet(
     onRefresh: () -> Unit,
     onApplyPropertyId: (String) -> Unit = {}
 ) {
-    BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var propertyIdInput by remember(status.overridePropertyId) { mutableStateOf(status.overridePropertyId) }
     var showTechnicalDetails by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
+    PmsBottomSheetContainer(
+        onDismiss = onDismiss,
+        sheetState = sheetState,
+        verticalSpacing = 12.dp
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            SheetHeader(title = "Property Connection", onDismiss = onDismiss)
+        SheetHeader(title = "Property Connection", onDismiss = onDismiss)
 
             Surface(
                 shape = MaterialTheme.shapes.small,
@@ -879,7 +841,31 @@ fun ConnectionStatusSheet(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
-        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PmsBottomSheetContainer(
+    onDismiss: () -> Unit,
+    sheetState: SheetState,
+    verticalSpacing: Dp = 12.dp,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(verticalSpacing),
+            content = content
+        )
     }
 }
 
