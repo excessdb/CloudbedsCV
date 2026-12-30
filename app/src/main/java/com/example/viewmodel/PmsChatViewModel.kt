@@ -12,6 +12,7 @@ import com.example.data.PmsDateUtils
 import com.example.data.model.AdminAutomationSettings
 import com.example.data.model.AdminSettingsStore
 import com.example.data.model.BookingDraft
+import com.example.data.model.DailyDashboardSummary
 import com.example.data.model.KeywordCommandRule
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
@@ -256,54 +257,62 @@ class PmsChatViewModel(
         if (_uiState.value.isDashboardLoading) return
         val today = currentPropertyDate()
         viewModelScope.launch {
+            fetchDailyDashboard(
+                today = today,
+                manageLoadingFlag = true,
+                fallbackToCachedProperty = true,
+                expandDashboard = false,
+                postToChat = postToChat,
+                summaryTextBuilder = { summary ->
+                    "Daily occupancy is ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} (${summary.occupiedRooms}/${summary.totalRooms} rooms) with ${summary.arrivalsCount} arrivals today."
+                }
+            )
+        }
+    }
+
+    private suspend fun fetchDailyDashboard(
+        today: String,
+        manageLoadingFlag: Boolean,
+        fallbackToCachedProperty: Boolean,
+        expandDashboard: Boolean,
+        postToChat: Boolean,
+        summaryTextBuilder: (DailyDashboardSummary) -> String
+    ) {
+        if (manageLoadingFlag) {
             _uiState.update { it.copy(isDashboardLoading = true, dashboardError = null) }
-            try {
-                repository.getDailyDashboard(today).fold(
-                    onSuccess = { summary ->
-                        cacheReservations(summary.upcomingCheckIns)
-                        val resolvedProp = repository.getCachedProperty()
-                        _uiState.update {
-                            it.copy(
-                                dashboardSummary = summary,
-                                isDashboardLoading = false,
-                                dashboardError = null,
-                                connectionStatus = if (resolvedProp != null && it.connectionStatus.property == null) {
-                                    it.connectionStatus.copy(property = resolvedProp)
-                                } else {
-                                    it.connectionStatus
-                                }
-                            )
-                        }
-                        if (postToChat) {
-                            appendAssistantMessage(
-                                text = "Daily occupancy is ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} (${summary.occupiedRooms}/${summary.totalRooms} rooms) with ${summary.arrivalsCount} arrivals today.",
-                                toolBadge = "Cloudbeds · Dashboard",
-                                attachment = ChatAttachment.DashboardSummaryCard(summary)
-                            )
-                        }
-                    },
-                    onFailure = { err ->
-                        val msg = err.localizedMessage ?: "Failed to load daily summary."
-                        val resolvedProp = repository.getCachedProperty()
-                        _uiState.update {
-                            it.copy(
-                                isDashboardLoading = false,
-                                dashboardError = msg,
-                                connectionStatus = if (resolvedProp != null && it.connectionStatus.property == null) {
-                                    it.connectionStatus.copy(property = resolvedProp)
-                                } else {
-                                    it.connectionStatus
-                                }
-                            )
-                        }
-                        if (postToChat) {
-                            appendApiError("getDashboard", err)
-                        }
+        }
+        try {
+            val result = repository.getDailyDashboard(today)
+            val summary = result.getOrNull()
+            val err = result.exceptionOrNull()
+            if (summary != null) cacheReservations(summary.upcomingCheckIns)
+            val resolvedProp = if (fallbackToCachedProperty) repository.getCachedProperty() else null
+            _uiState.update { state ->
+                state.copy(
+                    dashboardSummary = summary ?: state.dashboardSummary,
+                    isDashboardLoading = if (manageLoadingFlag) false else state.isDashboardLoading,
+                    dashboardError = if (err != null) err.localizedMessage ?: "Failed to load daily summary." else null,
+                    isDashboardExpanded = if (expandDashboard) true else state.isDashboardExpanded,
+                    connectionStatus = if (resolvedProp != null && state.connectionStatus.property == null) {
+                        state.connectionStatus.copy(property = resolvedProp)
+                    } else {
+                        state.connectionStatus
                     }
                 )
-            } catch (e: CancellationException) {
-                throw e
             }
+            if (postToChat) {
+                if (summary != null) {
+                    appendAssistantMessage(
+                        text = summaryTextBuilder(summary),
+                        toolBadge = "Cloudbeds · Dashboard",
+                        attachment = ChatAttachment.DashboardSummaryCard(summary)
+                    )
+                } else if (err != null) {
+                    appendApiError("getDashboard", err)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
         }
     }
 
@@ -439,26 +448,13 @@ class PmsChatViewModel(
             }
             AdminAutomationSettings.ACTION_BOOK -> {
                 val today = currentPropertyDate()
-                val catalog = fetchBookingCatalog(
-                    rateStartDate = today,
-                    rateEndDate = nextPropertyDate(today)
-                )
-                val draft = _uiState.value.activeBookingDraft ?: BookingDraft()
-                _uiState.update {
-                    it.copy(
-                        activeBookingDraft = draft,
-                        cachedRoomTypes = catalog.roomTypes,
-                        cachedRatePlans = catalog.ratePlans
-                    )
-                }
-                appendAssistantMessage(
-                    text = "Tell me what you'd like to book in plain language — for example: \"Book a room for 2 people in one bed for tomorrow for 2 nights\" — and I'll match availability and quote the rate.",
-                    toolBadge = "Command · /book",
-                    attachment = ChatAttachment.GuidedBookingCard(
-                        draft = draft,
-                        availableRoomTypes = catalog.roomTypes,
-                        availableRatePlans = catalog.ratePlans
-                    )
+                loadGuidedBookingCatalog(
+                    draft = _uiState.value.activeBookingDraft ?: BookingDraft(),
+                    ratePlansStartDate = today,
+                    ratePlansEndDate = nextPropertyDate(today),
+                    updateActiveDraft = true,
+                    promptText = "Tell me what you'd like to book in plain language — for example: \"Book a room for 2 people in one bed for tomorrow for 2 nights\" — and I'll match availability and quote the rate.",
+                    toolBadge = "Command · /book"
                 )
             }
             else -> {
@@ -638,32 +634,14 @@ class PmsChatViewModel(
             }
 
             PmsIntent.VIEW_DASHBOARD -> {
-                val today = currentPropertyDate()
-                repository.getDailyDashboard(today).fold(
-                    onSuccess = { summary ->
-                        cacheReservations(summary.upcomingCheckIns)
-                        _uiState.update {
-                            it.copy(
-                                dashboardSummary = summary,
-                                dashboardError = null,
-                                isDashboardExpanded = true
-                            )
-                        }
-                        appendAssistantMessage(
-                            text = "Daily occupancy is ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} (${summary.occupiedRooms}/${summary.totalRooms} rooms) with ${summary.upcomingCheckIns.size} check-in(s) scheduled today.",
-                            toolBadge = "Cloudbeds · Dashboard",
-                            attachment = ChatAttachment.DashboardSummaryCard(summary)
-                        )
-                    },
-                    onFailure = { err ->
-                        val msg = err.localizedMessage ?: "Failed to load daily summary."
-                        _uiState.update {
-                            it.copy(
-                                dashboardError = msg,
-                                isDashboardExpanded = true
-                            )
-                        }
-                        appendApiError("getDashboard", err)
+                fetchDailyDashboard(
+                    today = currentPropertyDate(),
+                    manageLoadingFlag = false,
+                    fallbackToCachedProperty = false,
+                    expandDashboard = true,
+                    postToChat = true,
+                    summaryTextBuilder = { summary ->
+                        "Daily occupancy is ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} (${summary.occupiedRooms}/${summary.totalRooms} rooms) with ${summary.upcomingCheckIns.size} check-in(s) scheduled today."
                     }
                 )
             }
@@ -959,17 +937,30 @@ class PmsChatViewModel(
     }
 
     // Direct UI actions
-    fun searchReservations(filter: ReservationSearchFilter) {
+    private fun launchProcessingAction(
+        beforeLaunch: (() -> Unit)? = null,
+        block: suspend () -> Unit
+    ) {
         if (_uiState.value.isProcessing) return
-        closeSheet()
-        appendUserMessage("Search reservations (${filter.describe()})")
+        beforeLaunch?.invoke()
         viewModelScope.launch {
             _uiState.update { it.copy(isProcessing = true) }
             try {
-                performReservationSearch(filter = filter)
+                block()
             } finally {
                 _uiState.update { it.copy(isProcessing = false) }
             }
+        }
+    }
+
+    fun searchReservations(filter: ReservationSearchFilter) {
+        launchProcessingAction(
+            beforeLaunch = {
+                closeSheet()
+                appendUserMessage("Search reservations (${filter.describe()})")
+            }
+        ) {
+            performReservationSearch(filter = filter)
         }
     }
 
@@ -1173,31 +1164,54 @@ class PmsChatViewModel(
                 } else {
                     nextPropertyDate(effectiveStart)
                 }
-                val catalog = fetchBookingCatalog(
-                    roomStartDate = draft.checkInDate.takeIf { it.isNotBlank() },
-                    roomEndDate = draft.checkOutDate.takeIf { it.isNotBlank() },
-                    rateStartDate = effectiveStart,
-                    rateEndDate = effectiveEnd
-                )
-                _uiState.update {
-                    it.copy(
-                        cachedRoomTypes = catalog.roomTypes,
-                        cachedRatePlans = catalog.ratePlans
-                    )
-                }
-                appendAssistantMessage(
-                    text = "Tell me what you'd like to book in plain language — for example: \"Book a room for 2 people in one bed for tomorrow for 2 nights\" — and I'll check live availability, match the room, and quote the rate.",
-                    toolBadge = "Conversational Booking",
-                    attachment = ChatAttachment.GuidedBookingCard(
-                        draft = draft,
-                        availableRoomTypes = catalog.roomTypes,
-                        availableRatePlans = catalog.ratePlans
-                    )
+                loadGuidedBookingCatalog(
+                    draft = draft,
+                    roomTypesStartDate = draft.checkInDate.takeIf { it.isNotBlank() },
+                    roomTypesEndDate = draft.checkOutDate.takeIf { it.isNotBlank() },
+                    ratePlansStartDate = effectiveStart,
+                    ratePlansEndDate = effectiveEnd,
+                    updateActiveDraft = false,
+                    promptText = "Tell me what you'd like to book in plain language — for example: \"Book a room for 2 people in one bed for tomorrow for 2 nights\" — and I'll check live availability, match the room, and quote the rate.",
+                    toolBadge = "Conversational Booking"
                 )
             } finally {
                 _uiState.update { it.copy(isProcessing = false) }
             }
         }
+    }
+
+    private suspend fun loadGuidedBookingCatalog(
+        draft: BookingDraft,
+        roomTypesStartDate: String? = null,
+        roomTypesEndDate: String? = null,
+        ratePlansStartDate: String,
+        ratePlansEndDate: String,
+        updateActiveDraft: Boolean,
+        promptText: String,
+        toolBadge: String
+    ) {
+        val catalog = fetchBookingCatalog(
+            roomStartDate = roomTypesStartDate,
+            roomEndDate = roomTypesEndDate,
+            rateStartDate = ratePlansStartDate,
+            rateEndDate = ratePlansEndDate
+        )
+        _uiState.update { state ->
+            state.copy(
+                activeBookingDraft = if (updateActiveDraft) draft else state.activeBookingDraft,
+                cachedRoomTypes = catalog.roomTypes,
+                cachedRatePlans = catalog.ratePlans
+            )
+        }
+        appendAssistantMessage(
+            text = promptText,
+            toolBadge = toolBadge,
+            attachment = ChatAttachment.GuidedBookingCard(
+                draft = draft,
+                availableRoomTypes = catalog.roomTypes,
+                availableRatePlans = catalog.ratePlans
+            )
+        )
     }
 
     fun updateBookingDraft(updated: BookingDraft) {
@@ -1262,15 +1276,9 @@ class PmsChatViewModel(
 
     fun submitBookingDraft() {
         val draft = _uiState.value.activeBookingDraft ?: return
-        if (!draft.isReadyToCreate || _uiState.value.isProcessing) return
-        closeSheet()
-        viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true) }
-            try {
-                submitBookingDraftInternal(draft)
-            } finally {
-                _uiState.update { it.copy(isProcessing = false) }
-            }
+        if (!draft.isReadyToCreate) return
+        launchProcessingAction(beforeLaunch = { closeSheet() }) {
+            submitBookingDraftInternal(draft)
         }
     }
 
@@ -1290,20 +1298,17 @@ class PmsChatViewModel(
     }
 
     fun loadRatePlans() {
-        if (_uiState.value.isProcessing) return
-        closeSheet()
-        appendUserMessage("Show today's rate plans")
-        viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true) }
-            try {
-                val today = currentPropertyDate()
-                performLoadRatePlans(
-                    startDate = today,
-                    endDate = nextPropertyDate(today)
-                )
-            } finally {
-                _uiState.update { it.copy(isProcessing = false) }
+        launchProcessingAction(
+            beforeLaunch = {
+                closeSheet()
+                appendUserMessage("Show today's rate plans")
             }
+        ) {
+            val today = currentPropertyDate()
+            performLoadRatePlans(
+                startDate = today,
+                endDate = nextPropertyDate(today)
+            )
         }
     }
 
@@ -1373,57 +1378,42 @@ class PmsChatViewModel(
         )
     }
 
-    fun checkInReservation(reservationId: String) {
-        if (_uiState.value.isProcessing) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true) }
-            try {
-                performCheckIn(reservationId)
-            } finally {
-                _uiState.update { it.copy(isProcessing = false) }
-            }
-        }
-    }
+    fun checkInReservation(reservationId: String) =
+        launchProcessingAction { performCheckIn(reservationId) }
 
-    private suspend fun performCheckIn(reservationId: String) {
-        repository.checkInReservation(reservationId).fold(
-            onSuccess = { updated ->
-                cacheReservations(listOf(updated))
-                refreshDashboard(postToChat = false)
-                appendAssistantMessage(
-                    text = "Checked in reservation #${updated.reservationId} (${updated.guestName}).",
-                    toolBadge = "Cloudbeds · putReservation",
-                    attachment = ChatAttachment.ReservationDetail(updated)
-                )
-            },
-            onFailure = { err -> appendApiError("putReservation (Check-In)", err) }
+    private suspend fun performCheckIn(reservationId: String) =
+        performReservationStatusTransition(
+            action = { repository.checkInReservation(reservationId) },
+            pastTenseVerb = "Checked in",
+            errorLabel = "putReservation (Check-In)"
         )
-    }
 
-    fun checkOutReservation(reservationId: String) {
-        if (_uiState.value.isProcessing) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true) }
-            try {
-                performCheckOut(reservationId)
-            } finally {
-                _uiState.update { it.copy(isProcessing = false) }
-            }
-        }
-    }
+    fun checkOutReservation(reservationId: String) =
+        launchProcessingAction { performCheckOut(reservationId) }
 
-    private suspend fun performCheckOut(reservationId: String) {
-        repository.checkOutReservation(reservationId).fold(
+    private suspend fun performCheckOut(reservationId: String) =
+        performReservationStatusTransition(
+            action = { repository.checkOutReservation(reservationId) },
+            pastTenseVerb = "Checked out",
+            errorLabel = "putReservation (Check-Out)"
+        )
+
+    private suspend fun performReservationStatusTransition(
+        action: suspend () -> Result<ReservationSummary>,
+        pastTenseVerb: String,
+        errorLabel: String
+    ) {
+        action().fold(
             onSuccess = { updated ->
                 cacheReservations(listOf(updated))
                 refreshDashboard(postToChat = false)
                 appendAssistantMessage(
-                    text = "Checked out reservation #${updated.reservationId} (${updated.guestName}).",
+                    text = "$pastTenseVerb reservation #${updated.reservationId} (${updated.guestName}).",
                     toolBadge = "Cloudbeds · putReservation",
                     attachment = ChatAttachment.ReservationDetail(updated)
                 )
             },
-            onFailure = { err -> appendApiError("putReservation (Check-Out)", err) }
+            onFailure = { err -> appendApiError(errorLabel, err) }
         )
     }
 
@@ -1438,25 +1428,18 @@ class PmsChatViewModel(
         endDate: String?,
         notes: String?
     ) {
-        if (_uiState.value.isProcessing) return
-        closeSheet()
-        viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true) }
-            try {
-                performEditReservation(
-                    reservationId = reservationId,
-                    status = status,
-                    guestFirstName = guestFirstName,
-                    guestLastName = guestLastName,
-                    guestEmail = guestEmail,
-                    guestPhone = guestPhone,
-                    startDate = startDate,
-                    endDate = endDate,
-                    notes = notes
-                )
-            } finally {
-                _uiState.update { it.copy(isProcessing = false) }
-            }
+        launchProcessingAction(beforeLaunch = { closeSheet() }) {
+            performEditReservation(
+                reservationId = reservationId,
+                status = status,
+                guestFirstName = guestFirstName,
+                guestLastName = guestLastName,
+                guestEmail = guestEmail,
+                guestPhone = guestPhone,
+                startDate = startDate,
+                endDate = endDate,
+                notes = notes
+            )
         }
     }
 
@@ -1524,21 +1507,14 @@ class PmsChatViewModel(
         description: String?,
         isDeposit: Boolean
     ) {
-        if (_uiState.value.isProcessing) return
-        closeSheet()
-        viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true) }
-            try {
-                performProcessPayment(
-                    reservationId = reservationId,
-                    amount = amount,
-                    paymentType = paymentType,
-                    description = description,
-                    isDeposit = isDeposit
-                )
-            } finally {
-                _uiState.update { it.copy(isProcessing = false) }
-            }
+        launchProcessingAction(beforeLaunch = { closeSheet() }) {
+            performProcessPayment(
+                reservationId = reservationId,
+                amount = amount,
+                paymentType = paymentType,
+                description = description,
+                isDeposit = isDeposit
+            )
         }
     }
 

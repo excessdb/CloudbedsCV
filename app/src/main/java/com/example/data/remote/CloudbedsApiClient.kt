@@ -37,20 +37,22 @@ class CloudbedsApiClient(
     private val apiKeyProvider: () -> String = { resolveDefaultCloudbedsApiKey() }
 ) {
     companion object {
-        internal fun resolveDefaultCloudbedsApiKey(): String {
-            val rawPrimary = BuildConfig.CLOUDBEDS_API_KEY.trim()
-            val sanitizedPrimary = sanitizeApiKey(rawPrimary)
-            if (sanitizedPrimary.isNotEmpty() && sanitizedPrimary != "MY_CLOUDBEDS_API_KEY") {
-                return sanitizedPrimary
-            }
-            val alt = BuildConfig::class.java.fields
+        private fun readBuildConfigStringField(fieldName: String): String =
+            BuildConfig::class.java.fields
                 .firstOrNull { field ->
-                    field.name.equals("CLOUDBEDS_API_KEY", ignoreCase = true) &&
+                    field.name.equals(fieldName, ignoreCase = true) &&
                         field.type == String::class.java
                 }
                 ?.let { runCatching { it.get(null) as? String }.getOrNull() }
                 ?.let(::sanitizeApiKey)
                 .orEmpty()
+
+        internal fun resolveDefaultCloudbedsApiKey(): String {
+            val sanitizedPrimary = sanitizeApiKey(BuildConfig.CLOUDBEDS_API_KEY)
+            if (sanitizedPrimary.isNotEmpty() && sanitizedPrimary != "MY_CLOUDBEDS_API_KEY") {
+                return sanitizedPrimary
+            }
+            val alt = readBuildConfigStringField("CLOUDBEDS_API_KEY")
             return if (alt.isNotEmpty() && alt != "MY_CLOUDBEDS_API_KEY") alt else ""
         }
 
@@ -67,16 +69,29 @@ class CloudbedsApiClient(
             return cleaned
         }
 
-        internal fun resolveOptionalPropertyId(): String? {
-            val raw = BuildConfig::class.java.fields
-                .firstOrNull { field ->
-                    field.name.equals("CLOUDBEDS_PROPERTY_ID", ignoreCase = true) &&
-                        field.type == String::class.java
-                }
-                ?.let { runCatching { it.get(null) as? String }.getOrNull() }
-                ?.let(::sanitizeApiKey)
-                .orEmpty()
-            return raw.takeIf { it.isNotBlank() && !it.startsWith("MY_") }
+        internal fun resolveOptionalPropertyId(): String? =
+            readBuildConfigStringField("CLOUDBEDS_PROPERTY_ID")
+                .takeIf { it.isNotBlank() && !it.startsWith("MY_") }
+
+        private fun sameRootCause(a: String, b: String): Boolean {
+            val normA = a.substringAfter(":", a).trim()
+            val normB = b.substringAfter(":", b).trim()
+            return normA.isNotBlank() && normA.equals(normB, ignoreCase = true)
+        }
+
+        internal fun combineDistinctErrorMessages(
+            vararg entries: Pair<String?, String?>,
+            fallback: String
+        ): String {
+            val seen = mutableListOf<String>()
+            val parts = mutableListOf<String>()
+            for ((label, rawMessage) in entries) {
+                val msg = rawMessage.orEmpty()
+                if (msg.isBlank() || seen.any { sameRootCause(it, msg) || it.contains(msg) }) continue
+                seen += msg
+                parts += if (label.isNullOrBlank()) msg else "$label: $msg"
+            }
+            return parts.joinToString(" | ").ifBlank { fallback }
         }
     }
 
@@ -169,7 +184,7 @@ class CloudbedsApiClient(
 
             // If property lookup hit a terminal account/auth failure (e.g., user has no property access), surface it immediately
             val propErr = propAttempt?.exceptionOrNull()
-            if (propErr is CloudbedsHttpException && (propErr.isTerminal || propErr.httpCode == 401 || propErr.httpCode == 429)) {
+            if (propErr != null && propErr.isTerminalOrAuthFailure(includeForbidden = false)) {
                 throw propErr
             }
 
@@ -179,8 +194,7 @@ class CloudbedsApiClient(
 
             // Skip cascading fallback queries if auth/rate-limit/property-access already failed terminally on getDashboard
             val dashErr = dashboardResult.exceptionOrNull()
-            val dashHardFailure = dashErr is CloudbedsHttpException &&
-                (dashErr.isTerminal || dashErr.httpCode == 401 || dashErr.httpCode == 429)
+            val dashHardFailure = dashErr.isTerminalOrAuthFailure(includeForbidden = false)
 
             // 2. Fetch rooms count for accurate denominator if getDashboard omits totals
             val roomsCount = if (dashHardFailure) {
@@ -221,8 +235,7 @@ class CloudbedsApiClient(
 
             // 4. Fetch currently checked-in / in-house count if arrivals didn't fail terminally
             val arrivalsErr = todayArrivalsResult.exceptionOrNull()
-            val arrivalsHardFailure = arrivalsErr is CloudbedsHttpException &&
-                (arrivalsErr.isTerminal || arrivalsErr.httpCode == 401 || arrivalsErr.httpCode == 429)
+            val arrivalsHardFailure = arrivalsErr.isTerminalOrAuthFailure(includeForbidden = false)
             val inHouseResult = if (dashHardFailure || arrivalsHardFailure) {
                 Result.failure(arrivalsErr ?: dashErr!!)
             } else {
@@ -234,18 +247,14 @@ class CloudbedsApiClient(
 
             // Surface root failure only if getDashboard failed AND fallback reservation endpoints also failed
             if (dashboardResult.isFailure && todayArrivalsResult.isFailure && inHouseResult.isFailure) {
-                val primaryMsg = dashboardResult.exceptionOrNull()?.message.orEmpty()
-                val arrivalsMsg = todayArrivalsResult.exceptionOrNull()?.message.orEmpty()
-                val propMsg = propAttempt?.exceptionOrNull()?.message.orEmpty()
-                val parts = mutableListOf<String>()
-                if (primaryMsg.isNotBlank()) parts += primaryMsg
-                if (arrivalsMsg.isNotBlank() && !sameRootCause(primaryMsg, arrivalsMsg)) {
-                    parts += "arrivals: $arrivalsMsg"
-                }
-                if (propMsg.isNotBlank() && !sameRootCause(primaryMsg, propMsg) && !sameRootCause(arrivalsMsg, propMsg)) {
-                    parts += "property: $propMsg"
-                }
-                error(parts.joinToString(" | ").ifBlank { "Unable to fetch Cloudbeds dashboard metrics." })
+                error(
+                    combineDistinctErrorMessages(
+                        null to dashboardResult.exceptionOrNull()?.message,
+                        "arrivals" to todayArrivalsResult.exceptionOrNull()?.message,
+                        "property" to propAttempt?.exceptionOrNull()?.message,
+                        fallback = "Unable to fetch Cloudbeds dashboard metrics."
+                    )
+                )
             }
 
             val todayArrivals = todayArrivalsResult.getOrDefault(emptyList())
@@ -353,47 +362,19 @@ class CloudbedsApiClient(
         val withoutDateParams = buildMap {
             if (!propertyId.isNullOrBlank()) put("propertyID", propertyId)
         }
-        val baseUrls = orderedDashboardBaseUrls()
-
-        var primaryError: Throwable? = null
-        var lastError: Throwable? = null
-
-        for (targetBase in baseUrls) {
-            val attempt = runCatching {
-                val json = getJsonAtBase(targetBase, "getDashboard", withDateParams)
-                extractDashboardObject(json)
-                    ?: error("Cloudbeds getDashboard returned an empty payload.")
+        fun fetchAtBase(targetBase: String, params: Map<String, String>): JSONObject =
+            extractDashboardObject(getJsonAtBase(targetBase, "getDashboard", params))
+                ?: error("Cloudbeds getDashboard returned an empty payload.")
+        return executeAcrossBaseUrls(
+            baseUrls = orderedDashboardBaseUrls(),
+            fallbackErrorMessage = "Cloudbeds getDashboard failed.",
+            onAttemptFailure = { targetBase, err ->
+                // If parameter validation (HTTP 400) or empty payload occurred with date param, retry once without date on same base
+                val shouldRetryWithoutDate = withDateParams != withoutDateParams &&
+                    (err !is CloudbedsHttpException || err.httpCode == 400)
+                if (shouldRetryWithoutDate) runCatching { fetchAtBase(targetBase, withoutDateParams) } else null
             }
-            if (attempt.isSuccess) {
-                preferredBaseUrl = targetBase
-                return attempt
-            }
-            val err = attempt.exceptionOrNull()
-            if (primaryError == null) primaryError = err
-            lastError = err
-
-            // Do not hammer alternate hosts on explicit auth (401/403), rate-limit (429), or account/property access rejections
-            if (err is CloudbedsHttpException && (err.isTerminal || err.httpCode in setOf(401, 403, 429))) {
-                return Result.failure(err)
-            }
-
-            // If parameter validation (HTTP 400) or empty payload occurred with date param, retry once without date on same base
-            val shouldRetryWithoutDate = withDateParams != withoutDateParams &&
-                (err !is CloudbedsHttpException || err.httpCode == 400)
-            if (shouldRetryWithoutDate) {
-                val noDateAttempt = runCatching {
-                    val json = getJsonAtBase(targetBase, "getDashboard", withoutDateParams)
-                    extractDashboardObject(json)
-                        ?: error("Cloudbeds getDashboard returned an empty payload.")
-                }
-                if (noDateAttempt.isSuccess) {
-                    preferredBaseUrl = targetBase
-                    return noDateAttempt
-                }
-                lastError = noDateAttempt.exceptionOrNull()
-            }
-        }
-        return Result.failure(primaryError ?: lastError ?: IllegalStateException("Cloudbeds getDashboard failed."))
+        ) { targetBase -> fetchAtBase(targetBase, withDateParams) }
     }
 
     private fun extractDashboardObject(json: JSONObject): JSONObject? {
@@ -442,7 +423,7 @@ class CloudbedsApiClient(
                     } else {
                         // Only skip getHotelDetails if getHotels failed with auth/rate-limit/property-access rejection
                         val err = hotelsResult.exceptionOrNull()
-                        if (err is CloudbedsHttpException && (err.isTerminal || err.httpCode in setOf(401, 403, 429))) {
+                        if (err != null && err.isTerminalOrAuthFailure(includeForbidden = true)) {
                             throw err
                         }
                         null
@@ -537,7 +518,6 @@ class CloudbedsApiClient(
                 guestParams = guestParams,
                 onGuestParamFallback = { usedGuestParamFallback = true }
             )
-
             val dataArray = json.optJSONArray("data") ?: JSONArray()
             val all = buildList {
                 for (i in 0 until dataArray.length()) {
@@ -616,7 +596,7 @@ class CloudbedsApiClient(
         return runCatching {
             getJson("getReservations", primaryParams, allowEmptyResultError = true)
         }.getOrElse { err ->
-            if (err.isNonRetryableCloudbedsError()) throw err
+            if (err.isTerminalOrAuthFailure(includeForbidden = true)) throw err
 
             val errMessage = err.message.orEmpty()
             val mentionsIncludeGuests = errMessage.contains("includeGuestsDetails", ignoreCase = true)
@@ -629,7 +609,7 @@ class CloudbedsApiClient(
                 return runCatching {
                     getJson("getReservations", baseParams + guestParams, allowEmptyResultError = true)
                 }.getOrElse { secondErr ->
-                    if (secondErr.isNonRetryableCloudbedsError()) throw secondErr
+                    if (secondErr.isTerminalOrAuthFailure(includeForbidden = true)) throw secondErr
                     onGuestParamFallback()
                     getJson("getReservations", baseParams, allowEmptyResultError = true)
                 }
@@ -639,14 +619,11 @@ class CloudbedsApiClient(
             runCatching {
                 getJson("getReservations", baseParams + ("includeGuestsDetails" to "true"), allowEmptyResultError = true)
             }.getOrElse { secondErr ->
-                if (secondErr.isNonRetryableCloudbedsError()) throw secondErr
+                if (secondErr.isTerminalOrAuthFailure(includeForbidden = true)) throw secondErr
                 getJson("getReservations", baseParams, allowEmptyResultError = true)
             }
         }
     }
-
-    private fun Throwable.isNonRetryableCloudbedsError(): Boolean =
-        this is CloudbedsHttpException && (isTerminal || httpCode in setOf(401, 403, 429))
 
     suspend fun getReservation(
         reservationId: String,
@@ -960,36 +937,48 @@ class CloudbedsApiClient(
         val isAuthOrAccessRejection: Boolean = false
     ) : IllegalStateException(message)
 
-    private fun sameRootCause(a: String, b: String): Boolean {
-        val normA = a.substringAfter(":", a).trim()
-        val normB = b.substringAfter(":", b).trim()
-        return normA.isNotBlank() && normA.equals(normB, ignoreCase = true)
+    private fun Throwable?.isTerminalOrAuthFailure(includeForbidden: Boolean = true): Boolean =
+        this is CloudbedsHttpException &&
+            (isTerminal || httpCode == 401 || httpCode == 429 || (includeForbidden && httpCode == 403))
+
+    private fun <T> executeAcrossBaseUrls(
+        baseUrls: List<String>,
+        fallbackErrorMessage: String,
+        onAttemptFailure: ((targetBase: String, error: Throwable?) -> Result<T>?)? = null,
+        block: (targetBase: String) -> T
+    ): Result<T> {
+        var primaryError: Throwable? = null
+        var lastError: Throwable? = null
+        for (targetBase in baseUrls) {
+            val attempt = runCatching { block(targetBase) }
+            if (attempt.isSuccess) {
+                preferredBaseUrl = targetBase
+                return attempt
+            }
+            val err = attempt.exceptionOrNull()
+            if (primaryError == null) primaryError = err
+            lastError = err
+            // Do not hammer alternate hosts on explicit auth (401/403), rate-limit (429), or account/property access rejections
+            if (err != null && err.isTerminalOrAuthFailure(includeForbidden = true)) return Result.failure(err)
+            onAttemptFailure?.invoke(targetBase, err)?.let { fallbackAttempt ->
+                if (fallbackAttempt.isSuccess) {
+                    preferredBaseUrl = targetBase
+                    return fallbackAttempt
+                }
+                lastError = fallbackAttempt.exceptionOrNull()
+            }
+        }
+        return Result.failure(primaryError ?: lastError ?: IllegalStateException(fallbackErrorMessage))
     }
 
     private fun getJson(
         endpoint: String,
         params: Map<String, String>,
         allowEmptyResultError: Boolean = false
-    ): JSONObject {
-        var primaryError: Throwable? = null
-        var lastError: Throwable? = null
-        for (targetBase in orderedBaseUrls()) {
-            val attempt = runCatching {
-                getJsonAtBase(targetBase, endpoint, params, allowEmptyResultError)
-            }
-            if (attempt.isSuccess) {
-                preferredBaseUrl = targetBase
-                return attempt.getOrThrow()
-            }
-            val err = attempt.exceptionOrNull()
-            if (primaryError == null) primaryError = err
-            lastError = err
-            if (err is CloudbedsHttpException && (err.isTerminal || err.httpCode in setOf(401, 403, 429))) {
-                throw err
-            }
-        }
-        throw (primaryError ?: lastError ?: IllegalStateException("Cloudbeds $endpoint failed."))
-    }
+    ): JSONObject = executeAcrossBaseUrls(
+        baseUrls = orderedBaseUrls(),
+        fallbackErrorMessage = "Cloudbeds $endpoint failed."
+    ) { targetBase -> getJsonAtBase(targetBase, endpoint, params, allowEmptyResultError) }.getOrThrow()
 
     private fun getJsonAtBase(
         targetBaseUrl: String,
