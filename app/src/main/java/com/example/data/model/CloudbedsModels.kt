@@ -46,11 +46,9 @@ data class ReservationSummary(
     val roomTypeName: String = "",
     val roomName: String = "",
     val ratePlanName: String = "",
-    val sourceName: String = "",
     val adults: Int = 1,
     val children: Int = 0,
     val totalAmount: Double = 0.0,
-    val paidAmount: Double = 0.0,
     val balanceDue: Double = 0.0,
     val currency: String = "USD",
     val notes: String = ""
@@ -97,8 +95,7 @@ data class PaymentReceipt(
     val currency: String,
     val paymentType: String,
     val isDeposit: Boolean,
-    val note: String,
-    val statusMessage: String
+    val note: String
 )
 
 data class ReservationSearchFilter(

@@ -342,7 +342,6 @@ class PmsChatViewModel(
             AdminAutomationSettings.ACTION_RATES -> {
                 val today = currentPropertyDate()
                 performLoadRatePlans(
-                    introText = "Fetching today's rate plans from Cloudbeds…",
                     startDate = today,
                     endDate = nextPropertyDate(today)
                 )
@@ -354,8 +353,7 @@ class PmsChatViewModel(
                         checkInFrom = today,
                         checkInTo = today,
                         status = "confirmed"
-                    ),
-                    introText = "Searching today's confirmed arrivals…"
+                    )
                 )
             }
             AdminAutomationSettings.ACTION_BOOK -> {
@@ -400,7 +398,7 @@ class PmsChatViewModel(
                     checkInTo = plan.checkInTo,
                     status = plan.statusFilter
                 )
-                performReservationSearch(filter, introText = plan.assistantMessage)
+                performReservationSearch(filter)
             }
 
             PmsIntent.GET_RESERVATION_DETAILS -> {
@@ -495,7 +493,6 @@ class PmsChatViewModel(
 
             PmsIntent.LIST_RATE_PLANS -> {
                 performLoadRatePlans(
-                    introText = plan.assistantMessage,
                     startDate = plan.rateStartDate.takeIf { it.isNotBlank() },
                     endDate = plan.rateEndDate.takeIf { it.isNotBlank() }
                 )
@@ -514,10 +511,7 @@ class PmsChatViewModel(
                         rateId = targetRateId,
                         startDate = plan.rateStartDate,
                         endDate = plan.rateEndDate,
-                        rateAmount = plan.rateAmount,
-                        minLos = plan.minLos,
-                        maxLos = plan.maxLos,
-                        stopSell = plan.stopSell
+                        rateAmount = plan.rateAmount
                     )
                 }
             }
@@ -605,10 +599,7 @@ class PmsChatViewModel(
                         toolBadge = "Cloudbeds MCP"
                     )
                 } else {
-                    val args = runCatching {
-                        if (plan.mcpToolArgsJson.isBlank()) JSONObject() else JSONObject(plan.mcpToolArgsJson)
-                    }.getOrDefault(JSONObject())
-                    repository.invokeMcpTool(plan.mcpToolName, args).fold(
+                    repository.invokeMcpTool(plan.mcpToolName, JSONObject()).fold(
                         onSuccess = { resultText ->
                             appendAssistantMessage(
                                 text = "Executed Cloudbeds MCP tool `${plan.mcpToolName}`.",
@@ -631,8 +622,7 @@ class PmsChatViewModel(
                             sender = MessageSender.ASSISTANT,
                             text = plan.assistantMessage,
                             timestampLabel = timestamp,
-                            toolBadge = "Gemini 3.8 Flash",
-                            isStreaming = true
+                            toolBadge = "Gemini 3.8 Flash"
                         )
                     )
                 }
@@ -653,28 +643,15 @@ class PmsChatViewModel(
                         _uiState.update { state ->
                             state.copy(
                                 messages = state.messages.map {
-                                    if (it.id == msgId) it.copy(text = partial, isStreaming = true) else it
+                                    if (it.id == msgId) it.copy(text = partial) else it
                                 }
                             )
                         }
                     }
-                    _uiState.update { state ->
-                        state.copy(
-                            messages = state.messages.map {
-                                if (it.id == msgId) it.copy(isStreaming = false) else it
-                            }
-                        )
-                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    _uiState.update { state ->
-                        state.copy(
-                            messages = state.messages.map {
-                                if (it.id == msgId) it.copy(isStreaming = false) else it
-                            }
-                        )
-                    }
+                    // Leave plan.assistantMessage visible if streaming fails.
                 }
             }
         }
@@ -701,7 +678,6 @@ class PmsChatViewModel(
         }
 
         val resolvedAdults = plan.draftAdults ?: existingDraft.adults
-        val resolvedChildren = plan.draftChildren ?: existingDraft.children
         val resolvedBedPref = plan.draftBedPreference.trim().ifBlank { existingDraft.bedPreference }
 
         val datesChanged = resolvedCheckIn.isNotBlank() && resolvedCheckOut.isNotBlank() &&
@@ -753,7 +729,7 @@ class PmsChatViewModel(
                 roomTypes = roomTypes,
                 ratePlans = ratePlans,
                 adults = resolvedAdults,
-                children = resolvedChildren,
+                children = existingDraft.children,
                 checkInDate = resolvedCheckIn,
                 checkOutDate = resolvedCheckOut,
                 bedPreference = resolvedBedPref,
@@ -781,7 +757,7 @@ class PmsChatViewModel(
             checkInDate = resolvedCheckIn,
             checkOutDate = resolvedCheckOut,
             adults = resolvedAdults,
-            children = resolvedChildren,
+            children = existingDraft.children,
             bedPreference = resolvedBedPref,
             roomTypeId = if (applyAutoMatch) quoteMatch!!.roomType.roomTypeId else existingDraft.roomTypeId,
             roomTypeName = if (applyAutoMatch) {
@@ -895,10 +871,7 @@ class PmsChatViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isProcessing = true) }
             try {
-                performReservationSearch(
-                    filter = filter,
-                    introText = "Searching Cloudbeds reservations for ${filter.describe()}…"
-                )
+                performReservationSearch(filter = filter)
             } finally {
                 _uiState.update { it.copy(isProcessing = false) }
             }
@@ -906,8 +879,7 @@ class PmsChatViewModel(
     }
 
     private suspend fun performReservationSearch(
-        filter: ReservationSearchFilter,
-        introText: String
+        filter: ReservationSearchFilter
     ) {
         repository.searchReservations(filter).fold(
             onSuccess = { reservations ->
@@ -918,7 +890,7 @@ class PmsChatViewModel(
                     "Found ${reservations.size} reservation${if (reservations.size == 1) "" else "s"} matching ${filter.describe()}."
                 }
                 appendAssistantMessage(
-                    text = summary.ifBlank { introText },
+                    text = summary,
                     toolBadge = "Cloudbeds · getReservations",
                     attachment = ChatAttachment.ReservationsList(reservations, filter)
                 )
@@ -1072,7 +1044,6 @@ class PmsChatViewModel(
             try {
                 val today = currentPropertyDate()
                 performLoadRatePlans(
-                    introText = "Fetching today's rate plans from Cloudbeds…",
                     startDate = today,
                     endDate = nextPropertyDate(today)
                 )
@@ -1083,7 +1054,6 @@ class PmsChatViewModel(
     }
 
     private suspend fun performLoadRatePlans(
-        introText: String,
         startDate: String? = null,
         endDate: String? = null
     ) {
@@ -1106,7 +1076,7 @@ class PmsChatViewModel(
                     "Loaded ${plans.size} rate plan${if (plans.size == 1) "" else "s"} for $effectiveStart → $effectiveEnd. Tap Select Plan on any rate plan to attach it to bookings or rate updates."
                 }
                 appendAssistantMessage(
-                    text = summary.ifBlank { introText },
+                    text = summary,
                     toolBadge = "Cloudbeds · getRatePlans",
                     attachment = ChatAttachment.RatePlansList(
                         ratePlans = plans,
@@ -1274,19 +1244,13 @@ class PmsChatViewModel(
         rateId: String,
         startDate: String,
         endDate: String,
-        rateAmount: Double?,
-        minLos: Int?,
-        maxLos: Int?,
-        stopSell: Boolean?
+        rateAmount: Double?
     ) {
         repository.updateRatePlan(
             rateId = rateId,
             startDate = startDate,
             endDate = endDate,
-            rateAmount = rateAmount,
-            minLos = minLos,
-            maxLos = maxLos,
-            stopSell = stopSell
+            rateAmount = rateAmount
         ).fold(
             onSuccess = { msg ->
                 appendAssistantMessage(

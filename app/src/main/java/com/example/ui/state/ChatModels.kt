@@ -67,7 +67,6 @@ data class ChatMessage(
     val text: String,
     val timestampLabel: String,
     val toolBadge: String? = null,
-    val isStreaming: Boolean = false,
     val attachment: ChatAttachment? = null
 )
 
