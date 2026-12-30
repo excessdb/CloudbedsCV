@@ -98,7 +98,34 @@ data class PaymentReceipt(
     val paymentType: String,
     val isDeposit: Boolean,
     val note: String,
-    val statusMessage: String
+    val statusMessage: String,
+    val guestName: String? = null,
+    val propertyName: String? = null,
+    val remainingBalance: Double? = null,
+    val isBalanceRefreshFailed: Boolean = false
+)
+
+enum class FolioTransactionType(val displayLabel: String) {
+    CHARGE("Charge"),
+    PAYMENT("Payment"),
+    TAX("Tax"),
+    FEE("Fee"),
+    ADJUSTMENT("Adjustment"),
+    REFUND("Refund"),
+    OTHER("Item")
+}
+
+data class FolioTransaction(
+    val transactionId: String,
+    val reservationId: String,
+    val dateTime: String = "",
+    val description: String = "Folio item",
+    val category: String = "",
+    val amount: Double = 0.0,
+    val currency: String = "USD",
+    val transactionType: FolioTransactionType = FolioTransactionType.CHARGE,
+    val isDebit: Boolean = true,
+    val isDeleted: Boolean = false
 )
 
 data class ReservationSearchFilter(
