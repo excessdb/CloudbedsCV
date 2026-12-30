@@ -1,26 +1,38 @@
 package com.example.data.remote
 
 import com.example.data.model.McpToolInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class CloudbedsMcpClient(
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+    private val httpClient: OkHttpClient = CloudbedsApiClient.sharedHttpClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 ) {
+    internal fun httpClientForTesting(): OkHttpClient = httpClient
+
     private val mcpEndpoint = "https://developers.cloudbeds.com/mcp"
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val requestCounter = AtomicInteger(1)
+
+    @Volatile
     private var sessionId: String? = null
 
     suspend fun initializeAndListTools(): Result<List<McpToolInfo>> = withContext(Dispatchers.IO) {
@@ -52,14 +64,49 @@ class CloudbedsMcpClient(
                     }
                 }
             }
+        }.onFailure { if (it is CancellationException) throw it }
+    }
+
+    companion object {
+        val READ_ONLY_TOOL_ALLOWLIST: Set<String> = setOf(
+            "search_docs",
+            "get_docs",
+            "list_endpoints",
+            "get_endpoint",
+            "get_dashboard",
+            "get_hotel_details",
+            "get_property_details",
+            "get_reservations",
+            "get_reservation",
+            "get_rate_plans",
+            "get_room_types",
+            "get_rooms"
+        )
+
+        fun isReadOnlyToolAllowed(toolName: String): Boolean {
+            val normalized = toolName.trim().lowercase()
+            return normalized.isNotBlank() && normalized in READ_ONLY_TOOL_ALLOWLIST
         }
     }
 
-    suspend fun callTool(toolName: String, arguments: JSONObject): Result<String> =
+    suspend fun callTool(
+        toolName: String,
+        arguments: JSONObject,
+        confirmedByManager: Boolean = false
+    ): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
+                val normalizedName = toolName.trim()
+                if (normalizedName.isBlank()) {
+                    error("MCP tool name cannot be blank.")
+                }
+                if (!confirmedByManager && !isReadOnlyToolAllowed(normalizedName)) {
+                    throw SecurityException(
+                        "MCP tool '$normalizedName' is not in the read-only allowlist and requires explicit manager confirmation."
+                    )
+                }
                 val params = JSONObject().apply {
-                    put("name", toolName)
+                    put("name", normalizedName)
                     put("arguments", arguments)
                 }
                 val response = sendJsonRpc("tools/call", params)
@@ -79,10 +126,10 @@ class CloudbedsMcpClient(
                 } else {
                     response.toString(2)
                 }
-            }
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
-    private fun sendJsonRpc(method: String, params: JSONObject): JSONObject {
+    private suspend fun sendJsonRpc(method: String, params: JSONObject): JSONObject {
         val payload = JSONObject().apply {
             put("jsonrpc", "2.0")
             put("id", requestCounter.getAndIncrement())
@@ -103,13 +150,42 @@ class CloudbedsMcpClient(
         }
         sessionId?.let { requestBuilder.header("Mcp-Session-Id", it) }
 
-        httpClient.newCall(requestBuilder.build()).execute().use { response ->
-            response.header("Mcp-Session-Id")?.let { sessionId = it }
-            val bodyText = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                error("MCP HTTP ${response.code}: ${bodyText.take(240)}")
+        val call = httpClient.newCall(requestBuilder.build())
+        return suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation {
+                call.cancel()
             }
-            return parseMcpBody(bodyText)
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(e)
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (!continuation.isActive) {
+                        response.close()
+                        return
+                    }
+                    try {
+                        val parsed = response.use { res ->
+                            res.header("Mcp-Session-Id")?.let { sessionId = it }
+                            val bodyText = res.body?.string().orEmpty()
+                            if (!res.isSuccessful) {
+                                error("MCP HTTP ${res.code}: ${bodyText.take(240)}")
+                            }
+                            parseMcpBody(bodyText)
+                        }
+                        if (continuation.isActive) {
+                            continuation.resume(parsed)
+                        }
+                    } catch (t: Throwable) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(t)
+                        }
+                    }
+                }
+            })
         }
     }
 

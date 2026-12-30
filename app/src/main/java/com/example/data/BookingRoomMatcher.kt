@@ -25,6 +25,25 @@ data class RoomQuoteMatch(
 
 object PmsDateUtils {
     private const val ISO_PATTERN = "yyyy-MM-dd"
+    private val utcTimeZone: TimeZone = TimeZone.getTimeZone("UTC")
+
+    private val utcIsoFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
+                isLenient = false
+                timeZone = utcTimeZone
+            }
+    }
+
+    private val localIsoFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat(ISO_PATTERN, Locale.US)
+    }
+
+    private val weekdayFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat("EEEE", Locale.US)
+    }
 
     fun todayIso(timezoneId: String? = null, now: Date = Date()): String {
         val fmt = isoFormatter(timezoneId)
@@ -33,31 +52,41 @@ object PmsDateUtils {
 
     fun todayWithWeekday(timezoneId: String? = null, now: Date = Date()): String {
         val dateStr = todayIso(timezoneId, now)
-        val dayFmt = SimpleDateFormat("EEEE", Locale.US).apply {
-            resolveTimeZone(timezoneId)?.let { timeZone = it }
+        val dayFmt = requireNotNull(weekdayFormatter.get()).apply {
+            timeZone = resolveTimeZone(timezoneId) ?: TimeZone.getDefault()
         }
         return "$dateStr (${dayFmt.format(now)})"
     }
 
     fun addDaysIso(isoDate: String, days: Int): String {
-        val fmt = SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
-            isLenient = false
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
+        val fmt = requireNotNull(utcIsoFormatter.get())
         val parsed = runCatching { fmt.parse(isoDate.trim()) }.getOrNull() ?: Date()
-        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+        val cal = Calendar.getInstance(utcTimeZone).apply {
             time = parsed
             add(Calendar.DAY_OF_MONTH, days)
         }
         return fmt.format(cal.time)
     }
 
+    fun normalizeIsoDateRange(
+        startDate: String?,
+        endDate: String?,
+        defaultStartDate: String = todayIso()
+    ): Pair<String, String> {
+        val effectiveStart = startDate?.trim()?.takeIf { it.isNotBlank() }
+            ?: defaultStartDate.trim().ifBlank { todayIso() }
+        val candidateEnd = endDate?.trim()?.takeIf { it.isNotBlank() }
+        val effectiveEnd = if (candidateEnd != null && candidateEnd > effectiveStart) {
+            candidateEnd
+        } else {
+            addDaysIso(effectiveStart, 1)
+        }
+        return effectiveStart to effectiveEnd
+    }
+
     fun calculateNights(startDate: String, endDate: String): Int {
         if (startDate.isBlank() || endDate.isBlank()) return 0
-        val fmt = SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
-            isLenient = false
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
+        val fmt = requireNotNull(utcIsoFormatter.get())
         val start = runCatching { fmt.parse(startDate.trim()) }.getOrNull() ?: return 0
         val end = runCatching { fmt.parse(endDate.trim()) }.getOrNull() ?: return 0
         val diffMillis = end.time - start.time
@@ -68,8 +97,8 @@ object PmsDateUtils {
         CurrencyFormatter.format(amount, currencyCode)
 
     private fun isoFormatter(timezoneId: String?): SimpleDateFormat =
-        SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
-            resolveTimeZone(timezoneId)?.let { timeZone = it }
+        requireNotNull(localIsoFormatter.get()).apply {
+            timeZone = resolveTimeZone(timezoneId) ?: TimeZone.getDefault()
         }
 
     private fun resolveTimeZone(timezoneId: String?): TimeZone? {
@@ -101,30 +130,34 @@ object BookingRoomMatcher {
         RegexOption.IGNORE_CASE
     )
 
-    fun inferBedCount(roomTypeName: String, description: String = ""): Int? {
-        val text = "$roomTypeName $description".trim()
+    fun inferBedCount(roomTypeName: String, description: String = ""): Int? =
+        extractBedCount(roomTypeName, description, distinguishFourBeds = true)
+
+    fun parseRequestedBedCount(bedPreference: String, roomQuery: String = ""): Int? =
+        extractBedCount(bedPreference, roomQuery, distinguishFourBeds = false)
+
+    private fun extractBedCount(
+        primary: String,
+        secondary: String,
+        distinguishFourBeds: Boolean
+    ): Int? {
+        val text = "$primary $secondary".trim()
         if (text.isBlank()) return null
 
         val threeMatch = threePlusBedRegex.find(text)
         if (threeMatch != null) {
-            return when (threeMatch.groupValues[1].lowercase(Locale.US)) {
-                "4", "four" -> 4
-                else -> 3
+            return if (distinguishFourBeds) {
+                when (threeMatch.groupValues[1].lowercase(Locale.US)) {
+                    "4", "four" -> 4
+                    else -> 3
+                }
+            } else {
+                3
             }
         }
         if (explicitOneBedRegex.containsMatchIn(text)) return 1
         if (twoBedRegex.containsMatchIn(text)) return 2
         if (oneBedRegex.containsMatchIn(text)) return 1
-        return null
-    }
-
-    fun parseRequestedBedCount(bedPreference: String, roomQuery: String = ""): Int? {
-        val combined = "$bedPreference $roomQuery".trim()
-        if (combined.isBlank()) return null
-        if (threePlusBedRegex.containsMatchIn(combined)) return 3
-        if (explicitOneBedRegex.containsMatchIn(combined)) return 1
-        if (twoBedRegex.containsMatchIn(combined)) return 2
-        if (oneBedRegex.containsMatchIn(combined)) return 1
         return null
     }
 
