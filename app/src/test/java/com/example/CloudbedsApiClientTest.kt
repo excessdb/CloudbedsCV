@@ -167,6 +167,73 @@ class CloudbedsApiClientTest {
         assertEquals(1, summary.departuresCount)
         assertEquals(1, summary.upcomingCheckIns.size)
         assertEquals("R-10", summary.upcomingCheckIns.first().reservationId)
+        assertEquals(1, summary.departures.size)
+        assertEquals("R-03", summary.departures.first().reservationId)
+        assertEquals(2, summary.inHouseGuests.size)
+        assertEquals(listOf("R-01", "R-02"), summary.inHouseGuests.map { it.reservationId })
+    }
+
+    @Test
+    fun `getDailyDashboardSummary always fetches departures, excludes canceled and no-show, and returns sorted queues`() = runBlocking {
+        val requestedUrls = CopyOnWriteArrayList<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                requestedUrls += url
+                when {
+                    url.contains("getDashboard") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":{"occupiedRooms":2,"totalRooms":10,"availableRooms":8,"percentageOccupied":20.0,"arrivalsToday":2,"departuresToday":2,"inHouseCount":2}}"""
+                    )
+                    url.contains("getRooms") -> jsonResponse(req, 200, """{"success":true,"data":[]}""")
+                    url.contains("checkInFrom=") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[
+                            {"reservationID":"A-2","guestName":"Zara West","status":"checked_in","startDate":"2026-12-29","endDate":"2026-12-31"},
+                            {"reservationID":"A-1","guestName":"Liam Ortiz","status":"confirmed","startDate":"2026-12-29","endDate":"2026-12-30"},
+                            {"reservationID":"A-3","guestName":"Canceled Guest","status":"canceled","startDate":"2026-12-29","endDate":"2026-12-30"}
+                        ]}"""
+                    )
+                    url.contains("status=checked_in") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[
+                            {"reservationID":"IH-2","guestName":"Marcus Vance","status":"checked_in","startDate":"2026-12-27","endDate":"2026-12-30","roomName":"214"},
+                            {"reservationID":"IH-1","guestName":"Elena Rostova","status":"checked_in","startDate":"2026-12-26","endDate":"2026-12-29","roomName":"402","balance":240.0}
+                        ]}"""
+                    )
+                    url.contains("checkOutFrom=") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[
+                            {"reservationID":"D-4","guestName":"No Show Guest","status":"no_show","startDate":"2026-12-28","endDate":"2026-12-29"},
+                            {"reservationID":"D-3","guestName":"Canceled Departure","status":"canceled","startDate":"2026-12-28","endDate":"2026-12-29"},
+                            {"reservationID":"D-2","guestName":"Daniel Cho","status":"checked_out","startDate":"2026-12-27","endDate":"2026-12-29"},
+                            {"reservationID":"D-1","guestName":"Priya Nair","status":"checked_in","startDate":"2026-12-27","endDate":"2026-12-29","balance":85.0}
+                        ]}"""
+                    )
+                    else -> jsonResponse(req, 200, """{"success":true,"data":[]}""")
+                }
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_valid_test_token" }
+        )
+
+        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-12-29", propertyId = "55")
+        assertTrue("Expected success, got ${result.exceptionOrNull()}", result.isSuccess)
+        val summary = result.getOrThrow()
+
+        assertTrue("Expected departures query even when getDashboard provided departuresToday", requestedUrls.any { it.contains("checkOutFrom=2026-12-29") })
+        assertEquals(listOf("A-1", "A-2"), summary.upcomingCheckIns.map { it.reservationId })
+        assertEquals(listOf("D-1", "D-2"), summary.departures.map { it.reservationId })
+        assertEquals(listOf("IH-1", "IH-2"), summary.inHouseGuests.map { it.reservationId })
     }
 
     @Test
@@ -863,7 +930,7 @@ class CloudbedsApiClientTest {
     }
 
     @Test
-    fun `getDailyDashboardSummary dispatches getDashboard, getRooms, and arrivals concurrently and skips checked_in when dashboard has totals`() = runBlocking {
+    fun `getDailyDashboardSummary dispatches getDashboard, getRooms, and arrivals concurrently and keeps dashboard totals while loading the tab queues`() = runBlocking {
         val allThreeStarted = CountDownLatch(3)
         val requestedUrls = CopyOnWriteArrayList<String>()
         val client = OkHttpClient.Builder()
@@ -908,6 +975,16 @@ class CloudbedsApiClientTest {
                             """{"success":true,"data":[{"reservationID":"R-301","guestFirstName":"Mia","guestLastName":"Park","status":"confirmed","startDate":"2026-11-24","endDate":"2026-11-26"}]}"""
                         )
                     }
+                    url.contains("getReservations") && url.contains("status=checked_in") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[{"reservationID":"R-302","guestFirstName":"Nora","guestLastName":"Vance","status":"checked_in","startDate":"2026-11-22","endDate":"2026-11-26"}]}"""
+                    )
+                    url.contains("getReservations") && url.contains("checkOutFrom=") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[{"reservationID":"R-303","guestFirstName":"Theo","guestLastName":"Reyes","status":"checked_in","startDate":"2026-11-22","endDate":"2026-11-24"}]}"""
+                    )
                     else -> jsonResponse(req, 404, """{"success":false,"message":"Unexpected call: $url"}""")
                 }
             })
@@ -931,14 +1008,10 @@ class CloudbedsApiClientTest {
         assertEquals(2, summary.departuresCount)
         assertEquals(1, summary.upcomingCheckIns.size)
         assertEquals("R-301", summary.upcomingCheckIns.first().reservationId)
-        assertFalse(
-            "Should skip checked_in query when getDashboard returns roomsOccupied and inHouse",
-            requestedUrls.any { it.contains("status=checked_in") }
-        )
-        assertFalse(
-            "Should skip departures query when getDashboard returns departures",
-            requestedUrls.any { it.contains("checkOutFrom=") }
-        )
+        assertEquals(listOf("R-302"), summary.inHouseGuests.map { it.reservationId })
+        assertEquals(listOf("R-303"), summary.departures.map { it.reservationId })
+        assertEquals(1, requestedUrls.count { it.contains("status=checked_in") })
+        assertEquals(1, requestedUrls.count { it.contains("checkOutFrom=") })
     }
 
     @Test
@@ -2109,7 +2182,7 @@ class CloudbedsApiClientTest {
     }
 
     @Test
-    fun `getDailyDashboardSummary skips checked_in reservation fallback when getDashboard supplies roomsOccupied and inHouse`() = runBlocking {
+    fun `getDailyDashboardSummary preserves getDashboard counts while populating in-house guests and omitting includeGuestsDetails`() = runBlocking {
         val requestedUrls = CopyOnWriteArrayList<String>()
         val client = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
@@ -2132,10 +2205,15 @@ class CloudbedsApiClientTest {
                         200,
                         """{"success":true,"data":[{"reservationID":"R-301","guestFirstName":"Liam","guestLastName":"Park","status":"confirmed","startDate":"2026-11-21","endDate":"2026-11-23"}]}"""
                     )
-                    url.contains("status=checked_in") -> jsonResponse(
+                    url.contains("getReservations") && url.contains("status=checked_in") -> jsonResponse(
                         req,
-                        500,
-                        """{"success":false,"message":"Unexpected checked_in fallback call"}"""
+                        200,
+                        """{"success":true,"data":[{"reservationID":"R-302","guestFirstName":"Nora","guestLastName":"Vance","status":"checked_in","startDate":"2026-11-20","endDate":"2026-11-23"}]}"""
+                    )
+                    url.contains("getReservations") && url.contains("checkOutFrom=") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[]}"""
                     )
                     else -> jsonResponse(req, 404, """{"success":false,"message":"Unhandled $url"}""")
                 }
@@ -2159,8 +2237,9 @@ class CloudbedsApiClientTest {
         assertEquals(3, summary.arrivalsCount)
         assertEquals(2, summary.departuresCount)
         assertEquals(1, summary.upcomingCheckIns.size)
-        assertFalse(
-            "Expected status=checked_in fallback to be skipped when dashboard provides counts, urls=$requestedUrls",
+        assertEquals(listOf("R-302"), summary.inHouseGuests.map { it.reservationId })
+        assertTrue(
+            "Expected status=checked_in query to populate in-house queue, urls=$requestedUrls",
             requestedUrls.any { it.contains("status=checked_in") }
         )
         assertFalse(
