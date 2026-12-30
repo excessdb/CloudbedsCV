@@ -31,6 +31,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Close
@@ -41,7 +43,10 @@ import androidx.compose.material.icons.filled.PriceChange
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -49,11 +54,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,6 +84,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.data.model.AdminSettingsStore
+import com.example.data.model.ReservationStatus
+import com.example.data.model.ReservationSummary
 import com.example.ui.components.AdminSettingsSheet
 import com.example.ui.components.ConnectionStatusSheet
 import com.example.ui.components.DashboardContent
@@ -95,10 +104,14 @@ import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
 import com.example.ui.state.MessageSender
+import com.example.ui.state.PendingReservationAction
 import com.example.ui.theme.AmberStatus
 import com.example.ui.theme.AmberStatusContainer
 import com.example.ui.theme.SageEmerald
+import com.example.ui.theme.TerracottaContainer
+import com.example.ui.theme.TerracottaRed
 import com.example.viewmodel.PmsChatViewModel
+import java.util.Locale
 
 @Composable
 fun PmsChatScreen(
@@ -221,7 +234,7 @@ private fun PmsChatScreenContent(
                             expanded = uiState.isDashboardExpanded,
                             onToggleExpand = { viewModel.toggleDashboardExpanded() },
                             onRefresh = { viewModel.refreshDashboard(postToChat = false) },
-                            onCheckIn = { res -> viewModel.checkInReservation(res.reservationId) },
+                            onCheckIn = { res -> viewModel.requestCheckInConfirmation(res) },
                             onInspectReservation = { res ->
                                 viewModel.openSheet(ActiveSheet.EditReservation(res))
                             },
@@ -235,8 +248,8 @@ private fun PmsChatScreenContent(
                         ChatMessageRow(
                             message = message,
                             isProcessing = uiState.isProcessing,
-                            onCheckIn = { res -> viewModel.checkInReservation(res.reservationId) },
-                            onCheckOut = { res -> viewModel.checkOutReservation(res.reservationId) },
+                            onCheckIn = { res -> viewModel.requestCheckInConfirmation(res) },
+                            onCheckOut = { res -> viewModel.requestCheckOutConfirmation(res) },
                             onEditReservation = { res ->
                                 viewModel.openSheet(ActiveSheet.EditReservation(res))
                             },
@@ -441,17 +454,32 @@ private fun PmsChatScreenContent(
                 reservation = sheet.reservation,
                 onDismiss = { viewModel.closeSheet() },
                 onSave = { status, first, last, email, phone, start, end, notes ->
-                    viewModel.editReservation(
-                        reservationId = sheet.reservation.reservationId,
-                        status = status,
-                        guestFirstName = first,
-                        guestLastName = last,
-                        guestEmail = email,
-                        guestPhone = phone,
-                        startDate = start,
-                        endDate = end,
-                        notes = notes
-                    )
+                    val isCanceling = ReservationStatus.fromApi(status) == ReservationStatus.CANCELED &&
+                        sheet.reservation.status != ReservationStatus.CANCELED
+                    if (isCanceling) {
+                        viewModel.requestCancelReservationConfirmation(
+                            reservation = sheet.reservation,
+                            guestFirstName = first,
+                            guestLastName = last,
+                            guestEmail = email,
+                            guestPhone = phone,
+                            startDate = start,
+                            endDate = end,
+                            notes = notes
+                        )
+                    } else {
+                        viewModel.editReservation(
+                            reservationId = sheet.reservation.reservationId,
+                            status = status,
+                            guestFirstName = first,
+                            guestLastName = last,
+                            guestEmail = email,
+                            guestPhone = phone,
+                            startDate = start,
+                            endDate = end,
+                            notes = notes
+                        )
+                    }
                 }
             )
         }
@@ -509,6 +537,201 @@ private fun PmsChatScreenContent(
 
         null -> Unit
     }
+
+    uiState.pendingConfirmation?.let { pending ->
+        ReservationActionConfirmationDialog(
+            pendingAction = pending,
+            isProcessing = uiState.isProcessing,
+            onConfirm = { viewModel.confirmPendingAction() },
+            onDismiss = { viewModel.dismissPendingConfirmation() },
+            onCollectPayment = { reservation -> viewModel.openPaymentFromConfirmation(reservation) }
+        )
+    }
+}
+
+@Composable
+private fun ReservationActionConfirmationDialog(
+    pendingAction: PendingReservationAction,
+    isProcessing: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    onCollectPayment: (ReservationSummary) -> Unit
+) {
+    val reservation = pendingAction.reservation
+    val hasUnpaidBalance = pendingAction is PendingReservationAction.CheckOut && reservation.balanceDue > 0.0
+    val isDestructive = pendingAction is PendingReservationAction.CancelReservation || hasUnpaidBalance
+
+    val titleText = when (pendingAction) {
+        is PendingReservationAction.CheckIn -> "Confirm Check-In"
+        is PendingReservationAction.CheckOut -> "Confirm Check-Out"
+        is PendingReservationAction.CancelReservation -> "Cancel Reservation?"
+    }
+    val confirmLabel = when (pendingAction) {
+        is PendingReservationAction.CheckIn -> "Confirm Check-In"
+        is PendingReservationAction.CheckOut -> if (hasUnpaidBalance) "Check Out Anyway" else "Confirm Check-Out"
+        is PendingReservationAction.CancelReservation -> "Cancel Reservation"
+    }
+    val dismissLabel = when (pendingAction) {
+        is PendingReservationAction.CancelReservation -> "Keep Reservation"
+        else -> "Cancel"
+    }
+    val iconVector = when (pendingAction) {
+        is PendingReservationAction.CheckIn -> Icons.AutoMirrored.Filled.Login
+        is PendingReservationAction.CheckOut -> if (hasUnpaidBalance) {
+            Icons.Default.WarningAmber
+        } else {
+            Icons.AutoMirrored.Filled.Logout
+        }
+        is PendingReservationAction.CancelReservation -> Icons.Default.WarningAmber
+    }
+    val iconTint = when {
+        isDestructive -> TerracottaRed
+        pendingAction is PendingReservationAction.CheckIn -> SageEmerald
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val confirmContainerColor = when {
+        isDestructive -> TerracottaRed
+        pendingAction is PendingReservationAction.CheckIn -> SageEmerald
+        else -> MaterialTheme.colorScheme.primary
+    }
+
+    val stayDetails = listOfNotNull(
+        reservation.roomTypeName.takeIf { it.isNotBlank() },
+        if (reservation.checkInDate.isNotBlank() || reservation.checkOutDate.isNotBlank()) {
+            "${reservation.checkInDate} → ${reservation.checkOutDate}"
+        } else {
+            null
+        }
+    ).joinToString(" • ")
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("reservation_confirmation_dialog"),
+        icon = {
+            Icon(
+                imageVector = iconVector,
+                contentDescription = null,
+                tint = iconTint
+            )
+        },
+        title = { Text(text = titleText) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = when (pendingAction) {
+                        is PendingReservationAction.CheckIn ->
+                            "Check in ${reservation.guestName} (#${reservation.reservationId}) in Cloudbeds PMS?"
+                        is PendingReservationAction.CheckOut ->
+                            "Check out ${reservation.guestName} (#${reservation.reservationId}) in Cloudbeds PMS?"
+                        is PendingReservationAction.CancelReservation ->
+                            "Cancel reservation #${reservation.reservationId} for ${reservation.guestName}? This updates live Cloudbeds status to Canceled."
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = MaterialTheme.shapes.small,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "${reservation.guestName} · #${reservation.reservationId}",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        if (stayDetails.isNotBlank()) {
+                            Text(
+                                text = stayDetails,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                if (hasUnpaidBalance) {
+                    val formattedBalance = String.format(
+                        Locale.US,
+                        "%s %.2f",
+                        reservation.currency.ifBlank { "USD" },
+                        reservation.balanceDue
+                    )
+                    Surface(
+                        color = TerracottaContainer,
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, TerracottaRed.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("checkout_unpaid_balance_warning")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.WarningAmber,
+                                    contentDescription = null,
+                                    tint = TerracottaRed,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Unpaid Balance: $formattedBalance",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = TerracottaRed
+                                )
+                            }
+                            Text(
+                                text = "Reconcile this guest folio before check-out or proceed if payment will be settled later.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            OutlinedButton(
+                                onClick = { onCollectPayment(reservation) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("confirmation_collect_payment_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Payments,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Collect Payment")
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                enabled = !isProcessing,
+                colors = ButtonDefaults.buttonColors(containerColor = confirmContainerColor),
+                modifier = Modifier.testTag("confirmation_confirm_button")
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("confirmation_dismiss_button")
+            ) {
+                Text(dismissLabel)
+            }
+        }
+    )
 }
 
 @Composable

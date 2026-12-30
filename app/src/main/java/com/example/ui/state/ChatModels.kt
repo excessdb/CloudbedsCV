@@ -80,6 +80,29 @@ sealed interface ActiveSheet {
     data object AdminSettings : ActiveSheet
 }
 
+sealed interface PendingReservationAction {
+    val reservation: ReservationSummary
+
+    data class CheckIn(
+        override val reservation: ReservationSummary
+    ) : PendingReservationAction
+
+    data class CheckOut(
+        override val reservation: ReservationSummary
+    ) : PendingReservationAction
+
+    data class CancelReservation(
+        override val reservation: ReservationSummary,
+        val guestFirstName: String?,
+        val guestLastName: String?,
+        val guestEmail: String?,
+        val guestPhone: String?,
+        val startDate: String?,
+        val endDate: String?,
+        val notes: String?
+    ) : PendingReservationAction
+}
+
 data class PmsChatUiState(
     val messages: List<ChatMessage> = emptyList(),
     val inputText: String = "",
@@ -98,5 +121,6 @@ data class PmsChatUiState(
     val cachedRatePlans: List<RatePlan> = emptyList(),
     val recentReservations: List<ReservationSummary> = emptyList(),
     val adminSettings: AdminAutomationSettings = AdminAutomationSettings(),
-    val activeSheet: ActiveSheet? = null
+    val activeSheet: ActiveSheet? = null,
+    val pendingConfirmation: PendingReservationAction? = null
 )

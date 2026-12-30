@@ -69,12 +69,165 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithText("15/20").assertIsDisplayed()
         composeTestRule.onNodeWithTag("dashboard_checkin_row_RES-101").performScrollTo().assertIsDisplayed()
 
-        // Tap Check In directly from the dashboard row
+        // Tap Check In from the dashboard row and verify confirmation dialog guards the mutation
         composeTestRule.onNodeWithTag("dashboard_checkin_btn_RES-101").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
+        composeTestRule.onNodeWithTag("reservation_confirmation_dialog").assertIsDisplayed()
+        assertEquals(ReservationStatus.CONFIRMED, fakeRepo.reservations.first { it.reservationId == "RES-101" }.status)
+
+        composeTestRule.onNodeWithTag("confirmation_confirm_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("reservation_confirmation_dialog").assertDoesNotExist()
         assertEquals(ReservationStatus.CHECKED_IN, fakeRepo.reservations.first { it.reservationId == "RES-101" }.status)
         composeTestRule.onNodeWithText("Checked in reservation #RES-101 (Maria Lopez).").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `dismissing check-in confirmation dialog leaves reservation unchanged`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("dashboard_checkin_btn_RES-101").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("reservation_confirmation_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("confirmation_dismiss_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("reservation_confirmation_dialog").assertDoesNotExist()
+        assertEquals(ReservationStatus.CONFIRMED, fakeRepo.reservations.first { it.reservationId == "RES-101" }.status)
+    }
+
+    @Test
+    fun `unpaid-balance check-out warns staff and hands off to payment sheet cleanly`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val idx = fakeRepo.reservations.indexOfFirst { it.reservationId == "RES-102" }
+        fakeRepo.reservations[idx] = fakeRepo.reservations[idx].copy(balanceDue = 245.50)
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("quick_search_chip").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("search_guest_name_input").performTextInput("Liam")
+        composeTestRule.onNodeWithTag("execute_search_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("checkout_button_RES-102").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("reservation_confirmation_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("checkout_unpaid_balance_warning").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Unpaid Balance: USD 245.50").assertIsDisplayed()
+        assertEquals(ReservationStatus.CHECKED_IN, fakeRepo.reservations.first { it.reservationId == "RES-102" }.status)
+
+        composeTestRule.onNodeWithTag("confirmation_collect_payment_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("reservation_confirmation_dialog").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("payment_reservation_id_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("payment_amount_input").assertIsDisplayed()
+        assertEquals(ReservationStatus.CHECKED_IN, fakeRepo.reservations.first { it.reservationId == "RES-102" }.status)
+    }
+
+    @Test
+    fun `check-out confirmation completes check-out without unpaid warning when balance is zero`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("quick_search_chip").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("search_guest_name_input").performTextInput("Liam")
+        composeTestRule.onNodeWithTag("execute_search_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("checkout_button_RES-102").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("reservation_confirmation_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("checkout_unpaid_balance_warning").assertDoesNotExist()
+        assertEquals(ReservationStatus.CHECKED_IN, fakeRepo.reservations.first { it.reservationId == "RES-102" }.status)
+
+        composeTestRule.onNodeWithTag("confirmation_confirm_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("reservation_confirmation_dialog").assertDoesNotExist()
+        assertEquals(ReservationStatus.CHECKED_OUT, fakeRepo.reservations.first { it.reservationId == "RES-102" }.status)
+        composeTestRule.onNodeWithText("Checked out reservation #RES-102 (Liam Carter).").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `edit reservation sheet saves routine edits directly and confirms cancellation`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Routine edit saves directly without confirmation dialog
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_RES-101").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("save_reservation_edit_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("reservation_confirmation_dialog").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Updated reservation #RES-101 in Cloudbeds.").performScrollTo().assertIsDisplayed()
+        assertEquals(ReservationStatus.CONFIRMED, fakeRepo.reservations.first { it.reservationId == "RES-101" }.status)
+
+        // Changing status to Canceled requires confirmation; dismissing keeps reservation active
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_RES-101").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Canceled").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("save_reservation_edit_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("reservation_confirmation_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Cancel Reservation?").assertIsDisplayed()
+        assertEquals(ReservationStatus.CONFIRMED, fakeRepo.reservations.first { it.reservationId == "RES-101" }.status)
+
+        composeTestRule.onNodeWithTag("confirmation_dismiss_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("reservation_confirmation_dialog").assertDoesNotExist()
+        assertEquals(ReservationStatus.CONFIRMED, fakeRepo.reservations.first { it.reservationId == "RES-101" }.status)
+
+        // Confirming cancellation updates Cloudbeds status to Canceled
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_RES-101").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Canceled").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("save_reservation_edit_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("confirmation_confirm_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("reservation_confirmation_dialog").assertDoesNotExist()
+        assertEquals(ReservationStatus.CANCELED, fakeRepo.reservations.first { it.reservationId == "RES-101" }.status)
     }
 
     @Test
