@@ -123,7 +123,7 @@ class PmsChatViewModelTest {
 
         assertFalse(viewModel.uiState.value.isProcessing)
         val lastMessage = viewModel.uiState.value.messages.last()
-        assertEquals("Cloudbeds · getReservations", lastMessage.toolBadge)
+        assertEquals("Reservation Search", lastMessage.toolBadge)
         assertTrue(lastMessage.attachment is ChatAttachment.ReservationsList)
     }
 
@@ -142,8 +142,9 @@ class PmsChatViewModelTest {
 
         assertFalse(viewModel.uiState.value.isProcessing)
         val errorAttachment = viewModel.uiState.value.messages.last().attachment as ChatAttachment.ErrorNotice
-        assertEquals("getReservations Failed", errorAttachment.title)
-        assertEquals("Search timed out", errorAttachment.message)
+        assertEquals("Could not search reservations", errorAttachment.title)
+        assertTrue(errorAttachment.technicalDetails.orEmpty().contains("Search timed out"))
+        assertTrue(errorAttachment.technicalDetails.orEmpty().contains("getReservations"))
 
         // CancellationException inside block still resets isProcessing in finally
         viewModel.processPayment("RES-101", 100.0, "credit", "Deposit", true)
@@ -169,7 +170,7 @@ class PmsChatViewModelTest {
         })
         val checkInMsg = viewModel.uiState.value.messages.last()
         assertEquals("Checked in reservation #RES-101 (Maria Lopez).", checkInMsg.text)
-        assertEquals("Cloudbeds · putReservation", checkInMsg.toolBadge)
+        assertEquals("Guest Check-In", checkInMsg.toolBadge)
         assertTrue(checkInMsg.attachment is ChatAttachment.ReservationDetail)
 
         viewModel.checkOutReservation("RES-102")
@@ -183,7 +184,7 @@ class PmsChatViewModelTest {
         })
         val checkOutMsg = viewModel.uiState.value.messages.last()
         assertEquals("Checked out reservation #RES-102 (Liam Carter).", checkOutMsg.text)
-        assertEquals("Cloudbeds · putReservation", checkOutMsg.toolBadge)
+        assertEquals("Guest Check-Out", checkOutMsg.toolBadge)
         assertTrue(checkOutMsg.attachment is ChatAttachment.ReservationDetail)
 
         // Verify error labels for both transitions
@@ -191,13 +192,15 @@ class PmsChatViewModelTest {
         viewModel.checkInReservation("RES-101")
         advanceUntilIdle()
         val checkInErr = viewModel.uiState.value.messages.last().attachment as ChatAttachment.ErrorNotice
-        assertEquals("putReservation (Check-In) Failed", checkInErr.title)
+        assertEquals("Could not check in guest", checkInErr.title)
+        assertTrue(checkInErr.technicalDetails.orEmpty().contains("putReservation (Check-In)"))
 
         repo.failCheckOut = true
         viewModel.checkOutReservation("RES-102")
         advanceUntilIdle()
         val checkOutErr = viewModel.uiState.value.messages.last().attachment as ChatAttachment.ErrorNotice
-        assertEquals("putReservation (Check-Out) Failed", checkOutErr.title)
+        assertEquals("Could not check out guest", checkOutErr.title)
+        assertTrue(checkOutErr.technicalDetails.orEmpty().contains("putReservation (Check-Out)"))
     }
 
     @Test
@@ -298,7 +301,7 @@ class PmsChatViewModelTest {
         assertEquals(cachedProp, viewModel.uiState.value.connectionStatus.property)
         assertTrue(viewModel.uiState.value.recentReservations.any { it.reservationId == "RES-101" })
         val msg = viewModel.uiState.value.messages.last()
-        assertEquals("Cloudbeds · Dashboard", msg.toolBadge)
+        assertEquals("Daily Summary", msg.toolBadge)
         assertTrue(msg.text.contains("with 4 arrivals today."))
         assertTrue(msg.attachment is ChatAttachment.DashboardSummaryCard)
     }
@@ -327,7 +330,7 @@ class PmsChatViewModelTest {
         assertNull(viewModel.uiState.value.connectionStatus.property)
         assertNotNull(viewModel.uiState.value.dashboardSummary)
         val msg = viewModel.uiState.value.messages.last()
-        assertEquals("Cloudbeds · Dashboard", msg.toolBadge)
+        assertEquals("Daily Summary", msg.toolBadge)
         assertTrue(msg.text.contains("with 1 check-in(s) scheduled today."))
         assertTrue(msg.attachment is ChatAttachment.DashboardSummaryCard)
 
@@ -341,7 +344,8 @@ class PmsChatViewModelTest {
         assertTrue(viewModel.uiState.value.isDashboardExpanded)
         assertEquals("Dashboard unavailable", viewModel.uiState.value.dashboardError)
         val errNotice = viewModel.uiState.value.messages.last().attachment as ChatAttachment.ErrorNotice
-        assertEquals("getDashboard Failed", errNotice.title)
+        assertEquals("Could not load daily summary", errNotice.title)
+        assertTrue(errNotice.technicalDetails.orEmpty().contains("getDashboard"))
     }
 
     private class StubAiOrchestrator : BedDeskAiOrchestrator() {

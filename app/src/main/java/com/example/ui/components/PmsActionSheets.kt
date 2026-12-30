@@ -1,6 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -26,6 +29,8 @@ import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
@@ -54,6 +59,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.error
@@ -74,6 +80,7 @@ import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
+import com.example.ui.presenter.HospitalityCopyPresenter
 import com.example.ui.state.FolioSheetState
 import com.example.ui.theme.BedDeskTheme
 
@@ -81,7 +88,8 @@ import com.example.ui.theme.BedDeskTheme
 @Composable
 fun SearchReservationsSheet(
     onDismiss: () -> Unit,
-    onSearch: (ReservationSearchFilter) -> Unit
+    onSearch: (ReservationSearchFilter) -> Unit,
+    isProcessing: Boolean = false
 ) {
     var guestName by remember { mutableStateOf("") }
     var reservationId by remember { mutableStateOf("") }
@@ -250,12 +258,22 @@ fun SearchReservationsSheet(
                     )
                 }
             },
-            enabled = dateRangeError == null,
+            enabled = !isProcessing && dateRangeError == null,
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .testTag("execute_search_button")
         ) {
-            Text("Search Reservations")
+            if (isProcessing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Searching…")
+            } else {
+                Text("Search Reservations")
+            }
         }
     }
 }
@@ -274,7 +292,8 @@ fun EditReservationSheet(
         startDate: String?,
         endDate: String?,
         notes: String?
-    ) -> Unit
+    ) -> Unit,
+    isProcessing: Boolean = false
 ) {
     var firstName by remember { mutableStateOf(reservation.guestFirstName) }
     var lastName by remember { mutableStateOf(reservation.guestLastName) }
@@ -407,12 +426,22 @@ fun EditReservationSheet(
                     )
                 }
             },
-            enabled = dateRangeError == null,
+            enabled = !isProcessing && dateRangeError == null,
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .testTag("save_reservation_edit_button")
         ) {
-            Text("Save Changes to Cloudbeds")
+            if (isProcessing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Saving…")
+            } else {
+                Text("Save Changes to Cloudbeds")
+            }
         }
     }
 }
@@ -424,7 +453,8 @@ fun GuidedBookingEditorSheet(
     ratePlans: List<RatePlan>,
     onDismiss: () -> Unit,
     onSaveDraft: (BookingDraft) -> Unit,
-    onSubmitBooking: (BookingDraft) -> Unit
+    onSubmitBooking: (BookingDraft) -> Unit,
+    isProcessing: Boolean = false
 ) {
     var firstName by remember { mutableStateOf(initialDraft.guestFirstName) }
     var lastName by remember { mutableStateOf(initialDraft.guestLastName) }
@@ -637,7 +667,10 @@ fun GuidedBookingEditorSheet(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(
                 onClick = { onSaveDraft(currentDraft) },
-                modifier = Modifier.weight(1f)
+                enabled = !isProcessing,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
             ) {
                 Text("Update Draft")
             }
@@ -689,12 +722,22 @@ fun GuidedBookingEditorSheet(
                         onSubmitBooking(currentDraft)
                     }
                 },
-                enabled = dateRangeError == null,
+                enabled = !isProcessing && dateRangeError == null,
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 48.dp)
                     .testTag("sheet_create_booking_button")
             ) {
-                Text("Create Booking")
+                if (isProcessing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Booking…")
+                } else {
+                    Text("Create Booking")
+                }
             }
         }
     }
@@ -711,7 +754,8 @@ fun ProcessPaymentSheet(
         paymentType: String,
         description: String?,
         isDeposit: Boolean
-    ) -> Unit
+    ) -> Unit,
+    isProcessing: Boolean = false
 ) {
     var reservationId by remember { mutableStateOf(reservation?.reservationId.orEmpty()) }
     var amountText by remember {
@@ -781,7 +825,7 @@ fun ProcessPaymentSheet(
                 FilterChip(
                     selected = paymentType == method,
                     onClick = { paymentType = method },
-                    label = { Text(method.replace("_", " ").uppercase()) }
+                    label = { Text(HospitalityCopyPresenter.paymentMethodLabel(method)) }
                 )
             }
         }
@@ -827,11 +871,22 @@ fun ProcessPaymentSheet(
                     )
                 }
             },
+            enabled = !isProcessing,
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .testTag("submit_payment_button")
         ) {
-            Text("Post Payment to Cloudbeds")
+            if (isProcessing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Processing…")
+            } else {
+                Text("Post Payment to Cloudbeds")
+            }
         }
     }
 }
@@ -1174,10 +1229,11 @@ fun ConnectionStatusSheet(
     onApplyPropertyId: (String) -> Unit = {}
 ) {
     var propertyIdInput by remember(status.overridePropertyId) { mutableStateOf(status.overridePropertyId) }
+    var showTechnicalDetails by remember { mutableStateOf(false) }
     var propertyIdError by remember(status.overridePropertyId) { mutableStateOf<String?>(null) }
 
     PmsModalSheet(
-        title = "Cloudbeds PMS & MCP Status",
+        title = "Property Connection",
         onDismiss = onDismiss,
         verticalSpacing = 12.dp
     ) {
@@ -1205,16 +1261,16 @@ fun ConnectionStatusSheet(
             }
             Column(modifier = Modifier.padding(12.dp)) {
                 Text(
-                    text = if (status.apiKeyConfigured) "Cloudbeds API Key Active" else "Cloudbeds API Key Needed",
+                    text = if (status.apiKeyConfigured) "Property Connected" else "Connection Needed",
                     style = MaterialTheme.typography.titleSmall,
                     color = fgColor
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = if (status.apiKeyConfigured) {
-                        "Key loaded via BuildConfig (${status.maskedApiKey})"
+                        "BedDesk is connected to your property and ready for front-desk operations."
                     } else {
-                        "Set CLOUDBEDS_API_KEY in the AI Studio Secrets panel and rebuild to authenticate live Cloudbeds requests."
+                        "Your property connection is not set up yet. Contact your administrator to connect BedDesk to your live property."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = fgColor
@@ -1258,7 +1314,7 @@ fun ConnectionStatusSheet(
                     }
                 }
                 Text(
-                    text = "If your key is scoped to one property, enter the numeric Property ID from your Cloudbeds URL (hotels.cloudbeds.com/connect/<ID>).",
+                    text = "Enter your numeric Property ID if your account manages multiple properties.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1291,14 +1347,15 @@ fun ConnectionStatusSheet(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Cloudbeds MCP Server", style = MaterialTheme.typography.titleSmall)
+                Text("Live Sync", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    text = "https://developers.cloudbeds.com/mcp",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = status.mcpStatusMessage,
+                    text = if (status.mcpReachable) {
+                        "Live property sync is active."
+                    } else if (status.apiKeyConfigured) {
+                        "Connected to your property."
+                    } else {
+                        "Waiting for property connection."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (status.mcpReachable) {
                         BedDeskTheme.extendedColors.positive
@@ -1316,32 +1373,72 @@ fun ConnectionStatusSheet(
                     contentDescription = null
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Sync")
+                Text("Refresh")
             }
         }
 
-        if (status.mcpTools.isNotEmpty()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { showTechnicalDetails = !showTechnicalDetails }
+                .padding(vertical = 4.dp, horizontal = 2.dp)
+                .testTag("connection_technical_details_toggle")
+        ) {
             Text(
-                text = "Discovered MCP Tools (${status.mcpTools.size})",
+                text = if (showTechnicalDetails) "Hide technical details" else "Show technical details",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                status.mcpTools.take(12).forEach { tool ->
-                    Surface(
-                        shape = MaterialTheme.shapes.extraSmall,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Text(tool.name, style = MaterialTheme.typography.labelSmall)
-                            if (tool.description.isNotBlank()) {
-                                Text(
-                                    text = tool.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+            Icon(
+                imageVector = if (showTechnicalDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+
+        AnimatedVisibility(visible = showTechnicalDetails) {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("connection_technical_details_content")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Credential: ${status.maskedApiKey}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Sync status: ${status.mcpStatusMessage}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (status.mcpTools.isNotEmpty()) {
+                        Text(
+                            text = "Available tools (${status.mcpTools.size}):",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        status.mcpTools.take(12).forEach { tool ->
+                            Text(
+                                text = buildString {
+                                    append("• ${tool.name}")
+                                    if (tool.description.isNotBlank()) {
+                                        append(" — ${tool.description}")
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
