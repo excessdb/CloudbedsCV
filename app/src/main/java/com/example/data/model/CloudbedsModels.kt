@@ -98,7 +98,34 @@ data class PaymentReceipt(
     val paymentType: String,
     val isDeposit: Boolean,
     val note: String,
-    val statusMessage: String
+    val statusMessage: String,
+    val guestName: String? = null,
+    val propertyName: String? = null,
+    val remainingBalance: Double? = null,
+    val isBalanceRefreshFailed: Boolean = false
+)
+
+enum class FolioTransactionType(val displayLabel: String) {
+    CHARGE("Charge"),
+    PAYMENT("Payment"),
+    TAX("Tax"),
+    FEE("Fee"),
+    ADJUSTMENT("Adjustment"),
+    REFUND("Refund"),
+    OTHER("Item")
+}
+
+data class FolioTransaction(
+    val transactionId: String,
+    val reservationId: String,
+    val dateTime: String = "",
+    val description: String = "Folio item",
+    val category: String = "",
+    val amount: Double = 0.0,
+    val currency: String = "USD",
+    val transactionType: FolioTransactionType = FolioTransactionType.CHARGE,
+    val isDebit: Boolean = true,
+    val isDeleted: Boolean = false
 )
 
 data class ReservationSearchFilter(
@@ -135,6 +162,26 @@ data class ReservationSearchFilter(
         }
         if (status.isNotBlank()) parts += "Status: ${ReservationStatus.fromApi(status).displayLabel}"
         return if (parts.isEmpty()) "Recent reservations" else parts.joinToString(" • ")
+    }
+}
+
+data class ReservationSearchPage(
+    val reservations: List<ReservationSummary>,
+    val pageNumber: Int = 1,
+    val pageSize: Int = DEFAULT_PAGE_SIZE,
+    val pageCount: Int = reservations.size,
+    val totalCount: Int? = null,
+    val isLocalFilterFallback: Boolean = false
+) {
+    val hasMorePages: Boolean
+        get() = when {
+            pageCount <= 0 || pageSize <= 0 -> false
+            totalCount != null -> (pageNumber * pageSize) < totalCount
+            else -> pageCount >= pageSize
+        }
+
+    companion object {
+        const val DEFAULT_PAGE_SIZE = 50
     }
 }
 
