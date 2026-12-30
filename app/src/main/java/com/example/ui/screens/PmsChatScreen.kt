@@ -85,7 +85,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -354,9 +353,12 @@ private fun PmsChatScreenContent(
                             expanded = uiState.isDashboardExpanded,
                             isProcessing = uiState.isProcessing,
                             pendingReservationIds = uiState.pendingReservationIds,
+                            pendingStatusChange = uiState.pendingStatusChange,
                             onToggleExpand = { viewModel.toggleDashboardExpanded() },
                             onRefresh = { viewModel.refreshDashboard(postToChat = false) },
                             onCheckIn = { res -> viewModel.requestCheckInConfirmation(res) },
+                            onCheckOut = { res -> viewModel.requestCheckOutConfirmation(res) },
+                            onPay = { res -> viewModel.openSheet(ActiveSheet.ProcessPayment(res)) },
                             onInspectReservation = { res ->
                                 viewModel.openSheet(ActiveSheet.EditReservation(res))
                             },
@@ -381,6 +383,7 @@ private fun PmsChatScreenContent(
                             message = displayMessage,
                             isProcessing = if (needsProcessingState) uiState.isProcessing else false,
                             pendingReservationIds = if (needsProcessingState) uiState.pendingReservationIds else emptySet(),
+                            pendingStatusChange = if (needsProcessingState) uiState.pendingStatusChange else null,
                             onCheckIn = onCheckIn,
                             onCheckOut = onCheckOut,
                             onEditReservation = onEditReservation,
@@ -825,7 +828,7 @@ private fun ChatComposer(
             onValueChange = onInputTextChange,
             label = stringResource(R.string.label_chat_input),
             placeholder = stringResource(R.string.hint_chat_input),
-            placeholderMaxLines = 1,
+            placeholderMaxLines = Int.MAX_VALUE,
             maxLines = 4,
             shape = RoundedCornerShape(24.dp),
             colors = OutlinedTextFieldDefaults.colors(
@@ -1017,8 +1020,6 @@ private fun TopOperationsBar(
                                 text = "• $propertyName • $connectionModeLabel",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
                         }
@@ -1271,6 +1272,7 @@ internal fun ChatMessageRow(
     message: ChatMessage,
     isProcessing: Boolean,
     pendingReservationIds: Set<String> = emptySet(),
+    pendingStatusChange: com.example.data.model.ReservationStatus? = null,
     onCheckIn: (com.example.data.model.ReservationSummary) -> Unit,
     onCheckOut: (com.example.data.model.ReservationSummary) -> Unit,
     onEditReservation: (com.example.data.model.ReservationSummary) -> Unit,
@@ -1372,6 +1374,7 @@ internal fun ChatMessageRow(
                         filter = attachment.filter,
                         isProcessing = isProcessing,
                         pendingReservationIds = pendingReservationIds,
+                        pendingStatusChange = pendingStatusChange,
                         onCheckIn = onCheckIn,
                         onCheckOut = onCheckOut,
                         onEdit = onEditReservation,
@@ -1394,6 +1397,7 @@ internal fun ChatMessageRow(
                         reservation = attachment.reservation,
                         isProcessing = isProcessing,
                         isPending = attachment.reservation.reservationId in pendingReservationIds,
+                        pendingStatusChange = pendingStatusChange,
                         onCheckIn = { onCheckIn(attachment.reservation) },
                         onCheckOut = { onCheckOut(attachment.reservation) },
                         onEdit = { onEditReservation(attachment.reservation) },
@@ -1445,7 +1449,10 @@ internal fun ChatMessageRow(
                                 summary = attachment.summary,
                                 isProcessing = isProcessing,
                                 pendingReservationIds = pendingReservationIds,
+                                pendingStatusChange = pendingStatusChange,
                                 onCheckIn = onCheckIn,
+                                onCheckOut = onCheckOut,
+                                onPay = onPayReservation,
                                 onInspectReservation = onEditReservation
                             )
                         }

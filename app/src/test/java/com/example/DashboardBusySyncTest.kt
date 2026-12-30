@@ -143,6 +143,68 @@ class DashboardBusySyncTest {
     }
 
     @Test
+    fun `dashboard row shows check-in progress and disables its pay button`() {
+        val checkInGate = CompletableDeferred<Unit>()
+        val viewModel = PmsChatViewModel(
+            ControllableFakeRepository(checkInGate = checkInGate),
+            DashboardBusyStubAiOrchestrator()
+        )
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("dashboard_expand_toggle").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("dashboard_checkin_btn_RES-101").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("confirmation_confirm_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("dashboard_checkin_progress_RES-101", useUnmergedTree = true)
+            .assertExists()
+        composeTestRule.onNodeWithTag("dashboard_checkin_btn_RES-101").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("dashboard_pay_btn_RES-101").assertIsNotEnabled()
+
+        checkInGate.complete(Unit)
+        composeTestRule.waitForIdle()
+
+        val spinners = composeTestRule
+            .onAllNodesWithTag("dashboard_checkin_progress_RES-101", useUnmergedTree = true)
+            .fetchSemanticsNodes()
+        assertEquals(0, spinners.size)
+    }
+
+    @Test
+    fun `payment in progress on a confirmed booking is not labelled as a check-in`() {
+        val paymentGate = CompletableDeferred<Unit>()
+        val viewModel = PmsChatViewModel(
+            ControllableFakeRepository(paymentGate = paymentGate),
+            DashboardBusyStubAiOrchestrator()
+        )
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+        viewModel.searchReservations(ReservationSearchFilter(guestName = "Elena"))
+        composeTestRule.waitForIdle()
+
+        viewModel.processPayment("RES-101", 140.0, "cash", null, false)
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onAllNodesWithText("Updating…").onFirst().performScrollTo().assertIsDisplayed()
+        assertEquals(0, composeTestRule.onAllNodesWithText("Checking in…").fetchSemanticsNodes().size)
+
+        paymentGate.complete(Unit)
+        composeTestRule.waitForIdle()
+        assertTrue(viewModel.uiState.value.pendingReservationIds.isEmpty())
+    }
+
+    @Test
     fun `check-in, edit, payment, and check-out sync earlier ReservationsList and ReservationDetail cards in place`() {
         val fakeRepo = ControllableFakeRepository()
         val viewModel = PmsChatViewModel(fakeRepo, DashboardBusyStubAiOrchestrator())
@@ -332,7 +394,8 @@ private class DashboardBusyStubAiOrchestrator : BedDeskAiOrchestrator() {
 
 private class ControllableFakeRepository(
     private val dashboardGate: CompletableDeferred<Unit>? = null,
-    private val checkInGate: CompletableDeferred<Unit>? = null
+    private val checkInGate: CompletableDeferred<Unit>? = null,
+    private val paymentGate: CompletableDeferred<Unit>? = null
 ) : CloudbedsRepository() {
 
     val reservations = mutableListOf(
@@ -453,6 +516,7 @@ private class ControllableFakeRepository(
         description: String?,
         isDeposit: Boolean
     ): Result<PaymentReceipt> {
+        paymentGate?.await()
         val index = reservations.indexOfFirst { it.reservationId == reservationId }
         if (index >= 0) {
             val existing = reservations[index]

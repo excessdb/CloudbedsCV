@@ -1,6 +1,7 @@
 package com.example.ui.state
 
 import androidx.compose.runtime.Immutable
+import com.example.data.model.ReservationStatus
 import com.example.data.model.AdminAutomationSettings
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
@@ -233,6 +234,8 @@ data class PmsChatUiState(
     val messages: List<ChatMessage> = emptyList(),
     val isProcessing: Boolean = false,
     val pendingReservationIds: Set<String> = emptySet(),
+    /** Target of an in-flight check-in or check-out; null while another kind of update runs. */
+    val pendingStatusChange: ReservationStatus? = null,
     val connectionStatus: CloudbedsConnectionStatus = CloudbedsConnectionStatus(
         apiKeyConfigured = false,
         maskedApiKey = "Checking…"

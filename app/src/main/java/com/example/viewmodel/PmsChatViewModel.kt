@@ -284,7 +284,6 @@ class PmsChatViewModel(
         if (!isDashboardRefreshInFlight.compareAndSet(false, true)) return
         _uiState.update { it.copy(isDashboardLoading = true, dashboardError = null) }
         val today = currentPropertyDate()
-        _uiState.update { it.copy(isDashboardLoading = true, dashboardError = null) }
         viewModelScope.launch {
             try {
                 fetchDailyDashboard(
@@ -321,7 +320,11 @@ class PmsChatViewModel(
             val result = repository.getDailyDashboard(today)
             val summary = result.getOrNull()
             val err = result.exceptionOrNull()
-            if (summary != null) cacheReservations(summary.upcomingCheckIns)
+            if (summary != null) {
+                cacheReservations(
+                    summary.upcomingCheckIns + summary.departures + summary.inHouseGuests
+                )
+            }
             val resolvedProp = if (fallbackToCachedProperty) repository.getCachedProperty() else null
             _uiState.update { state ->
                 state.copy(
@@ -1783,6 +1786,7 @@ class PmsChatViewModel(
         performReservationStatusTransition(
             reservationId = reservationId,
             action = { repository.checkInReservation(reservationId) },
+            targetStatus = ReservationStatus.CHECKED_IN,
             pastTenseVerb = "Checked in",
             errorLabel = "putReservation (Check-In)"
         )
@@ -1794,6 +1798,7 @@ class PmsChatViewModel(
         performReservationStatusTransition(
             reservationId = reservationId,
             action = { repository.checkOutReservation(reservationId) },
+            targetStatus = ReservationStatus.CHECKED_OUT,
             pastTenseVerb = "Checked out",
             errorLabel = "putReservation (Check-Out)"
         )
@@ -1801,10 +1806,11 @@ class PmsChatViewModel(
     private suspend fun performReservationStatusTransition(
         reservationId: String,
         action: suspend () -> Result<ReservationSummary>,
+        targetStatus: ReservationStatus,
         pastTenseVerb: String,
         errorLabel: String
     ) {
-        withPendingReservation(reservationId) {
+        withPendingReservation(reservationId, statusChange = targetStatus) {
             action().fold(
                 onSuccess = { updated ->
                     cacheReservations(listOf(updated))
@@ -1947,6 +1953,9 @@ class PmsChatViewModel(
                 isDeposit = isDeposit
             ).fold(
                 onSuccess = { receipt ->
+                    if (repository.isApiKeyConfigured()) {
+                        refreshDashboard(postToChat = false)
+                    }
                     val propertyName = resolveCachedPropertyName()
                     val existingReservation = findCachedReservation(receipt.reservationId)
                     val refreshResult = try {
@@ -2008,18 +2017,41 @@ class PmsChatViewModel(
 
     private suspend fun withPendingReservation(
         reservationId: String,
+        statusChange: ReservationStatus? = null,
         block: suspend () -> Unit
     ) {
-        _uiState.update { it.copy(pendingReservationIds = it.pendingReservationIds + reservationId) }
+        _uiState.update {
+            it.copy(
+                pendingReservationIds = it.pendingReservationIds + reservationId,
+                pendingStatusChange = statusChange
+            )
+        }
         try {
             block()
         } finally {
-            _uiState.update { it.copy(pendingReservationIds = it.pendingReservationIds - reservationId) }
+            _uiState.update {
+                it.copy(
+                    pendingReservationIds = it.pendingReservationIds - reservationId,
+                    pendingStatusChange = null
+                )
+            }
         }
     }
 
     private fun syncReservationInMessages(updated: ReservationSummary) {
         syncUpdatedReservation(updated)
+    }
+
+    private fun DailyDashboardSummary.withUpdatedReservation(
+        updated: ReservationSummary
+    ): DailyDashboardSummary {
+        fun List<ReservationSummary>.replaced() =
+            map { if (it.reservationId == updated.reservationId) updated else it }
+        return copy(
+            upcomingCheckIns = upcomingCheckIns.replaced(),
+            departures = departures.replaced(),
+            inHouseGuests = inHouseGuests.replaced()
+        )
     }
 
     fun retryRefreshBalanceForReceipt(reservationId: String, transactionId: String) {
@@ -2115,16 +2147,9 @@ class PmsChatViewModel(
                         }
                     }
                     is ChatAttachment.DashboardSummaryCard -> {
-                        if (att.summary.upcomingCheckIns.any { it.reservationId == updated.reservationId }) {
-                            msg.copy(
-                                attachment = att.copy(
-                                    summary = att.summary.copy(
-                                        upcomingCheckIns = att.summary.upcomingCheckIns.map { res ->
-                                            if (res.reservationId == updated.reservationId) updated else res
-                                        }
-                                    )
-                                )
-                            )
+                        val summary = att.summary.withUpdatedReservation(updated)
+                        if (summary != att.summary) {
+                            msg.copy(attachment = att.copy(summary = summary))
                         } else {
                             msg
                         }
@@ -2133,17 +2158,7 @@ class PmsChatViewModel(
                 }
             }
 
-            val updatedDashboard = state.dashboardSummary?.let { dash ->
-                if (dash.upcomingCheckIns.any { it.reservationId == updated.reservationId }) {
-                    dash.copy(
-                        upcomingCheckIns = dash.upcomingCheckIns.map { res ->
-                            if (res.reservationId == updated.reservationId) updated else res
-                        }
-                    )
-                } else {
-                    dash
-                }
-            }
+            val updatedDashboard = state.dashboardSummary?.withUpdatedReservation(updated)
 
             val updatedFolio = state.folioState?.let { folio ->
                 if (folio.reservation.reservationId == updated.reservationId) {
