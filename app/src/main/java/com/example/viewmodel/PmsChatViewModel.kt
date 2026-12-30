@@ -179,7 +179,11 @@ class PmsChatViewModel(
             try {
                 repository.getDailyDashboard(today).fold(
                     onSuccess = { summary ->
-                        cacheReservations(summary.upcomingCheckIns)
+                        cacheReservations(
+                            summary.upcomingCheckIns +
+                                summary.inHouseReservations +
+                                summary.departuresToday
+                        )
                         val resolvedProp = repository.getCachedProperty()
                         _uiState.update {
                             it.copy(
@@ -565,7 +569,11 @@ class PmsChatViewModel(
                 val today = currentPropertyDate()
                 repository.getDailyDashboard(today).fold(
                     onSuccess = { summary ->
-                        cacheReservations(summary.upcomingCheckIns)
+                        cacheReservations(
+                            summary.upcomingCheckIns +
+                                summary.inHouseReservations +
+                                summary.departuresToday
+                        )
                         _uiState.update {
                             it.copy(
                                 dashboardSummary = summary,

@@ -142,6 +142,69 @@ class CloudbedsApiClientTest {
         assertEquals(1, summary.departuresCount)
         assertEquals(1, summary.upcomingCheckIns.size)
         assertEquals("R-10", summary.upcomingCheckIns.first().reservationId)
+        assertEquals(listOf("R-01", "R-02"), summary.inHouseReservations.map { it.reservationId })
+        assertEquals(listOf("R-03"), summary.departuresToday.map { it.reservationId })
+    }
+
+    @Test
+    fun `getDailyDashboardSummary populates upcomingCheckIns, inHouseReservations, and departuresToday even when getDashboard returns counts`() = runBlocking {
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                when {
+                    url.contains("getDashboard") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":{"occupiedRooms":12,"totalRooms":20,"availableRooms":8,"percentageOccupied":60.0,"arrivalsToday":2,"departuresToday":2,"inHouseCount":2}}"""
+                    )
+                    url.contains("getRooms") -> jsonResponse(req, 200, """{"success":true,"data":[]}""")
+                    url.contains("checkInFrom=") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[
+                            {"reservationID":"ARR-2","guestFirstName":"Clara","guestLastName":"Diaz","status":"checked_in","startDate":"2026-11-21","endDate":"2026-11-23"},
+                            {"reservationID":"ARR-1","guestFirstName":"Aaron","guestLastName":"Bell","status":"confirmed","startDate":"2026-11-21","endDate":"2026-11-24"}
+                        ]}"""
+                    )
+                    url.contains("status=checked_in") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[
+                            {"reservationID":"IH-2","guestFirstName":"Zara","guestLastName":"West","status":"checked_in","startDate":"2026-11-19","endDate":"2026-11-22"},
+                            {"reservationID":"IH-1","guestFirstName":"Liam","guestLastName":"Cole","status":"checked_in","startDate":"2026-11-20","endDate":"2026-11-22"}
+                        ]}"""
+                    )
+                    url.contains("checkOutFrom=") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[
+                            {"reservationID":"DEP-2","guestFirstName":"Maya","guestLastName":"Lin","status":"checked_out","startDate":"2026-11-19","endDate":"2026-11-21"},
+                            {"reservationID":"DEP-1","guestFirstName":"Owen","guestLastName":"Reed","status":"checked_in","startDate":"2026-11-18","endDate":"2026-11-21"},
+                            {"reservationID":"DEP-CANCELED","guestFirstName":"Ghost","guestLastName":"Guest","status":"canceled","startDate":"2026-11-18","endDate":"2026-11-21"}
+                        ]}"""
+                    )
+                    else -> jsonResponse(req, 200, """{"success":true,"data":[]}""")
+                }
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_valid_dashboard_token" }
+        )
+
+        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-21", propertyId = "55")
+        assertTrue("Expected success, got ${result.exceptionOrNull()}", result.isSuccess)
+        val summary = result.getOrThrow()
+
+        assertEquals(2, summary.arrivalsCount)
+        assertEquals(2, summary.inHouseCount)
+        assertEquals(2, summary.departuresCount)
+        assertEquals(listOf("ARR-1", "ARR-2"), summary.upcomingCheckIns.map { it.reservationId })
+        assertEquals(listOf("IH-1", "IH-2"), summary.inHouseReservations.map { it.reservationId })
+        assertEquals(listOf("DEP-1", "DEP-2"), summary.departuresToday.map { it.reservationId })
     }
 
     @Test

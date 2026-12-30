@@ -3,6 +3,8 @@ package com.example
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -302,6 +304,144 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithText("Late checkout until 1 PM is $40.").performScrollTo().assertIsDisplayed()
     }
+
+    @Test
+    fun `dashboard KPI tabs switch queues without reloading and support Check Out and EditReservationSheet`() {
+        val depGuest = ReservationSummary(
+            reservationId = "DEP-201",
+            guestName = "Nora Vance",
+            guestFirstName = "Nora",
+            guestLastName = "Vance",
+            guestEmail = "nora@example.com",
+            status = ReservationStatus.CHECKED_IN,
+            checkInDate = "2026-11-15",
+            checkOutDate = "2026-11-18",
+            roomTypeName = "Harbor King"
+        )
+        val fakeRepo = FakeCloudbedsRepository(
+            extraReservations = listOf(depGuest),
+            departuresFilter = { list -> list.filter { it.reservationId == "DEP-201" } }
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val fetchesAfterInitialSync = fakeRepo.dashboardFetchCount
+        // Default tab is Arrivals
+        composeTestRule.onNodeWithTag("dashboard_kpi_arrivals").performScrollTo().assertIsSelected()
+        composeTestRule.onNodeWithTag("dashboard_kpi_in_house").assertIsNotSelected()
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_RES-101").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_checkin_btn_RES-101").assertIsDisplayed()
+
+        // Switch to In-House without extra network reload
+        composeTestRule.onNodeWithTag("dashboard_kpi_in_house").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(fetchesAfterInitialSync, fakeRepo.dashboardFetchCount)
+        composeTestRule.onNodeWithTag("dashboard_kpi_in_house").assertIsSelected()
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_RES-102").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_checkout_btn_RES-102").assertIsDisplayed()
+
+        // Tap row to open EditReservationSheet
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_RES-102").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Edit Reservation #RES-102").assertIsDisplayed()
+        viewModel.closeSheet()
+        composeTestRule.waitForIdle()
+
+        // Switch to Departures without extra network reload and tap Check Out
+        composeTestRule.onNodeWithTag("dashboard_kpi_departures").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(fetchesAfterInitialSync, fakeRepo.dashboardFetchCount)
+        composeTestRule.onNodeWithTag("dashboard_kpi_departures").assertIsSelected()
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_DEP-201").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_checkout_btn_DEP-201").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(ReservationStatus.CHECKED_OUT, fakeRepo.reservations.first { it.reservationId == "DEP-201" }.status)
+        assertEquals(fetchesAfterInitialSync + 1, fakeRepo.dashboardFetchCount)
+        composeTestRule.onNodeWithText("Checked out reservation #DEP-201 (Nora Vance).").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `dashboard View All expands queues beyond 4 rows, toggles to Show Less, and displays overflow notice`() {
+        val sixArrivals = (1..6).map { i ->
+            ReservationSummary(
+                reservationId = "ARR-10$i",
+                guestName = "Guest $i",
+                guestFirstName = "Guest",
+                guestLastName = "$i",
+                guestEmail = "guest$i@example.com",
+                status = ReservationStatus.CONFIRMED,
+                checkInDate = "2026-11-18",
+                checkOutDate = "2026-11-20",
+                roomTypeName = "Standard Queen"
+            )
+        }
+        val fakeRepo = FakeCloudbedsRepository(
+            replaceReservations = sixArrivals,
+            customArrivalsCount = 55
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // First 4 visible, 5th hidden, View All (6) and overflow notice shown
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_ARR-104").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_ARR-105").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("dashboard_queue_overflow_notice").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("View All (6)").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        // 5th and 6th now visible, toggle shows Show Less
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_ARR-105").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_ARR-106").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Show Less").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_ARR-105").assertDoesNotExist()
+    }
+
+    @Test
+    fun `dashboard shows queue-specific empty states and in-chat DashboardSummaryCard supports KPI tabs and Check Out`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Departures queue is empty by default in FakeCloudbedsRepository
+        composeTestRule.onNodeWithTag("dashboard_kpi_departures").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("dashboard_queue_empty_state").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("No departures scheduled for today", substring = true).assertIsDisplayed()
+
+        // Collapse pinned top dashboard and post an in-chat DashboardSummaryCard
+        viewModel.toggleDashboardExpanded()
+        viewModel.refreshDashboard(postToChat = true)
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("chat_dashboard_summary_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_kpi_in_house").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("dashboard_checkout_btn_RES-102").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(ReservationStatus.CHECKED_OUT, fakeRepo.reservations.first { it.reservationId == "RES-102" }.status)
+    }
 }
 
 private class FakeAiOrchestrator(
@@ -327,9 +467,15 @@ private class FakeAiOrchestrator(
 }
 
 private class FakeCloudbedsRepository(
-    customRoomTypes: List<RoomTypeInfo>? = null
+    customRoomTypes: List<RoomTypeInfo>? = null,
+    extraReservations: List<ReservationSummary> = emptyList(),
+    replaceReservations: List<ReservationSummary>? = null,
+    private val customArrivalsCount: Int? = null,
+    private val departuresFilter: ((List<ReservationSummary>) -> List<ReservationSummary>)? = null
 ) : CloudbedsRepository() {
-    val reservations = mutableListOf(
+    var dashboardFetchCount: Int = 0
+
+    val reservations = (replaceReservations ?: (listOf(
         ReservationSummary(
             reservationId = "RES-101",
             guestName = "Maria Lopez",
@@ -359,7 +505,7 @@ private class FakeCloudbedsRepository(
             balanceDue = 0.0,
             currency = "USD"
         )
-    )
+    ) + extraReservations)).toMutableList()
 
     private val ratePlans = listOf(
         RatePlan(
@@ -397,8 +543,12 @@ private class FakeCloudbedsRepository(
             mcpTools = listOf(McpToolInfo("search_docs", "Search Cloudbeds docs"))
         )
 
-    override suspend fun getDailyDashboard(todayDate: String): Result<DailyDashboardSummary> =
-        Result.success(
+    override suspend fun getDailyDashboard(todayDate: String): Result<DailyDashboardSummary> {
+        dashboardFetchCount++
+        val arrivals = reservations.filter { it.status == ReservationStatus.CONFIRMED }
+        val inHouse = reservations.filter { it.status == ReservationStatus.CHECKED_IN }
+        val departures = departuresFilter?.invoke(reservations) ?: emptyList()
+        return Result.success(
             DailyDashboardSummary(
                 dateLabel = todayDate,
                 occupancyPercent = 75f,
@@ -406,11 +556,14 @@ private class FakeCloudbedsRepository(
                 totalRooms = 20,
                 availableRooms = 5,
                 inHouseCount = 15,
-                arrivalsCount = reservations.count { it.status == ReservationStatus.CONFIRMED },
-                departuresCount = 3,
-                upcomingCheckIns = reservations.filter { it.status == ReservationStatus.CONFIRMED }
+                arrivalsCount = customArrivalsCount ?: arrivals.size,
+                departuresCount = if (departuresFilter != null) departures.size else 3,
+                upcomingCheckIns = arrivals,
+                inHouseReservations = inHouse,
+                departuresToday = departures
             )
         )
+    }
 
     override suspend fun searchReservations(filter: ReservationSearchFilter): Result<List<ReservationSummary>> {
         val filtered = reservations.filter { res ->
