@@ -732,6 +732,130 @@ class CloudbedsApiClientTest {
     }
 
     @Test
+    fun `combineDistinctErrorMessages deduplicates matching root causes, contained messages, and blank inputs`() {
+        assertEquals(
+            "Cloudbeds getDashboard failed (HTTP 401): Invalid API key",
+            CloudbedsApiClient.combineDistinctErrorMessages(
+                null to "Cloudbeds getDashboard failed (HTTP 401): Invalid API key",
+                "arrivals" to "Cloudbeds getReservations failed (HTTP 401): invalid api key",
+                "property" to "Cloudbeds getHotels failed (HTTP 401): INVALID API KEY",
+                fallback = "Fallback"
+            )
+        )
+
+        assertEquals(
+            "Cloudbeds getDashboard failed (HTTP 500): timeout | property: Cloudbeds getHotels failed (HTTP 502): bad gateway",
+            CloudbedsApiClient.combineDistinctErrorMessages(
+                null to "Cloudbeds getDashboard failed (HTTP 500): timeout | property: Cloudbeds getHotels failed (HTTP 502): bad gateway",
+                "property" to "Cloudbeds getHotels failed (HTTP 502): bad gateway",
+                fallback = "Fallback"
+            )
+        )
+
+        assertEquals(
+            "Cloudbeds getDashboard failed (HTTP 404): Not found | arrivals: Cloudbeds getReservations failed (HTTP 500): Server error | property: Cloudbeds getHotels failed (HTTP 503): Unavailable",
+            CloudbedsApiClient.combineDistinctErrorMessages(
+                null to "Cloudbeds getDashboard failed (HTTP 404): Not found",
+                "arrivals" to "Cloudbeds getReservations failed (HTTP 500): Server error",
+                "property" to "Cloudbeds getHotels failed (HTTP 503): Unavailable",
+                fallback = "Fallback"
+            )
+        )
+
+        assertEquals(
+            "Fallback",
+            CloudbedsApiClient.combineDistinctErrorMessages(
+                null to "",
+                "arrivals" to "   ",
+                "property" to null,
+                fallback = "Fallback"
+            )
+        )
+    }
+
+    @Test
+    fun `getDailyDashboardSummary stops host fallback on HTTP 403 for getDashboard but still runs room and reservation fallback`() = runBlocking {
+        val dashboardUrls = CopyOnWriteArrayList<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                when {
+                    url.contains("getDashboard") -> {
+                        dashboardUrls += url
+                        jsonResponse(req, 403, """{"success":false,"message":"Insufficient scope for getDashboard"}""")
+                    }
+                    url.contains("getRooms") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[{"propertyID":"99","rooms":[{"roomID":"1"},{"roomID":"2"}]}]}"""
+                    )
+                    url.contains("status=checked_in") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[{"reservationID":"R-1","guestFirstName":"Alex","guestLastName":"Lee","status":"checked_in","startDate":"2026-11-16","endDate":"2026-11-18"}]}"""
+                    )
+                    else -> jsonResponse(req, 200, """{"success":true,"data":[]}""")
+                }
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_limited_scope_token" }
+        )
+
+        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-17", propertyId = "99")
+        assertTrue("Expected fallback dashboard success on 403, got ${result.exceptionOrNull()}", result.isSuccess)
+        assertEquals(1, result.getOrThrow().occupiedRooms)
+        assertEquals(2, result.getOrThrow().totalRooms)
+        // Only the primary host should be attempted for getDashboard (Bearer + x-api-key fallback, no alternate hosts)
+        assertTrue(
+            "Expected getDashboard to stop host fallback on 403, got urls: $dashboardUrls",
+            dashboardUrls.isNotEmpty() && dashboardUrls.all { it.startsWith("https://api.cloudbeds.com/api/v1.3/") }
+        )
+    }
+
+    @Test
+    fun `getDailyDashboardSummary aborts immediately on persistent HTTP 429 without running fallback queries`() = runBlocking {
+        val requestedUrls = CopyOnWriteArrayList<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                requestedUrls += req.url.toString()
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(429)
+                    .message("Too Many Requests")
+                    .header("Retry-After", "0")
+                    .body("""{"success":false,"message":"Rate limit exceeded"}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_rate_limited_token" }
+        )
+
+        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-17", propertyId = "99")
+        assertTrue("Expected failure on persistent 429", result.isFailure)
+        val msg = result.exceptionOrNull()?.message.orEmpty()
+        assertTrue("Expected HTTP 429 message, got: $msg", msg.contains("429") && msg.contains("Rate limit exceeded"))
+        // The 3 concurrent initial endpoints (getDashboard, getRooms, arrivals) should each run initial + 1 rate-limit retry
+        // on the primary host and never cascade to fallback hosts or follow-up checked_in/departures queries.
+        assertEquals(2, requestedUrls.count { it.contains("/getDashboard") })
+        assertEquals(6, requestedUrls.size)
+        assertFalse("Should not hit fallback v1.2 host", requestedUrls.any { it.contains("/api/v1.2/") })
+        assertFalse("Should not hit fallback hotels host", requestedUrls.any { it.contains("hotels.cloudbeds.com") })
+        assertFalse("Should not query checked_in after 429", requestedUrls.any { it.contains("status=checked_in") })
+        assertFalse("Should not query departures after 429", requestedUrls.any { it.contains("checkOutFrom=") })
+    }
+
+    @Test
     fun `getTransactions parses charges, taxes, fees, and payments chronologically and filters deleted and unrelated rows`() = runBlocking {
         val client = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
