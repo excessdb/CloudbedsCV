@@ -280,8 +280,7 @@ class AccessibilitySemanticsTest {
             currency = "USD",
             paymentType = "card",
             isDeposit = false,
-            note = "Paid at front desk",
-            statusMessage = "Posted"
+            note = "Paid at front desk"
         )
 
         composeTestRule.setContent {
