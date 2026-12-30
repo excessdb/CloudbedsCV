@@ -171,8 +171,7 @@ class PerformanceBenchmarkTest {
             val fakeAi = BenchmarkAiOrchestrator(chunkCount = 500)
             val viewModel = PmsChatViewModel(fakeRepo, fakeAi)
 
-            // Seed 500 existing messages using a fast keyword rule (250 user + 250 assistant = 500)
-            viewModel.addKeywordRule("seed_ping", "seed_pong")
+            // Seed 500 existing messages (250 user + 250 assistant = 500)
             repeat(250) {
                 viewModel.sendUserMessage("seed_ping")
             }
@@ -218,11 +217,12 @@ private class BenchmarkAiOrchestrator(
     )
 
     override fun streamConciseReply(prompt: String): Flow<String> = flow {
-        val sb = StringBuilder()
+        if (prompt.contains("seed_ping")) {
+            emit("seed_pong")
+            return@flow
+        }
         for (i in 1..chunkCount) {
-            if (i > 1) sb.append(' ')
-            sb.append("chunk-").append(i)
-            emit(sb.toString())
+            emit(if (i == 1) "chunk-1" else " chunk-$i")
         }
     }
 }
