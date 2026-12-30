@@ -69,7 +69,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -386,9 +385,7 @@ private fun PmsChatScreenContent(
                                 onValueChange = { viewModel.updateInputText(it) },
                                 placeholder = {
                                     Text(
-                                        text = stringResource(R.string.hint_chat_input),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        text = stringResource(R.string.hint_chat_input)
                                     )
                                 },
                                 maxLines = 4,
@@ -572,9 +569,7 @@ private fun TopOperationsBar(
                         Text(
                             text = "$propertyName • ${if (mcpReachable) "MCP Live" else "Cloudbeds API"}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
