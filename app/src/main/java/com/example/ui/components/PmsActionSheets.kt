@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -82,7 +83,8 @@ import com.example.ui.theme.BedDeskTheme
 @Composable
 fun SearchReservationsSheet(
     onDismiss: () -> Unit,
-    onSearch: (ReservationSearchFilter) -> Unit
+    onSearch: (ReservationSearchFilter) -> Unit,
+    isProcessing: Boolean = false
 ) {
     var guestName by remember { mutableStateOf("") }
     var reservationId by remember { mutableStateOf("") }
@@ -216,11 +218,22 @@ fun SearchReservationsSheet(
                     )
                 }
             },
+            enabled = !isProcessing,
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .testTag("execute_search_button")
         ) {
-            Text("Search Reservations")
+            if (isProcessing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Searching…")
+            } else {
+                Text("Search Reservations")
+            }
         }
     }
 }
@@ -239,7 +252,8 @@ fun EditReservationSheet(
         startDate: String?,
         endDate: String?,
         notes: String?
-    ) -> Unit
+    ) -> Unit,
+    isProcessing: Boolean = false
 ) {
     var firstName by remember { mutableStateOf(reservation.guestFirstName) }
     var lastName by remember { mutableStateOf(reservation.guestLastName) }
@@ -361,11 +375,22 @@ fun EditReservationSheet(
                     )
                 }
             },
+            enabled = !isProcessing,
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .testTag("save_reservation_edit_button")
         ) {
-            Text("Save Changes to Cloudbeds")
+            if (isProcessing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Saving…")
+            } else {
+                Text("Save Changes to Cloudbeds")
+            }
         }
     }
 }
@@ -377,7 +402,8 @@ fun GuidedBookingEditorSheet(
     ratePlans: List<RatePlan>,
     onDismiss: () -> Unit,
     onSaveDraft: (BookingDraft) -> Unit,
-    onSubmitBooking: (BookingDraft) -> Unit
+    onSubmitBooking: (BookingDraft) -> Unit,
+    isProcessing: Boolean = false
 ) {
     var firstName by remember { mutableStateOf(initialDraft.guestFirstName) }
     var lastName by remember { mutableStateOf(initialDraft.guestLastName) }
@@ -578,7 +604,10 @@ fun GuidedBookingEditorSheet(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(
                 onClick = { onSaveDraft(currentDraft) },
-                modifier = Modifier.weight(1f)
+                enabled = !isProcessing,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
             ) {
                 Text("Update Draft")
             }
@@ -630,11 +659,22 @@ fun GuidedBookingEditorSheet(
                         onSubmitBooking(currentDraft)
                     }
                 },
+                enabled = !isProcessing,
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 48.dp)
                     .testTag("sheet_create_booking_button")
             ) {
-                Text("Create Booking")
+                if (isProcessing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Booking…")
+                } else {
+                    Text("Create Booking")
+                }
             }
         }
     }
@@ -651,7 +691,8 @@ fun ProcessPaymentSheet(
         paymentType: String,
         description: String?,
         isDeposit: Boolean
-    ) -> Unit
+    ) -> Unit,
+    isProcessing: Boolean = false
 ) {
     var reservationId by remember { mutableStateOf(reservation?.reservationId.orEmpty()) }
     var amountText by remember {
@@ -767,11 +808,22 @@ fun ProcessPaymentSheet(
                     )
                 }
             },
+            enabled = !isProcessing,
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .testTag("submit_payment_button")
         ) {
-            Text("Post Payment to Cloudbeds")
+            if (isProcessing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Processing…")
+            } else {
+                Text("Post Payment to Cloudbeds")
+            }
         }
     }
 }
@@ -1632,7 +1684,7 @@ private fun SheetHeader(title: String, onDismiss: () -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
+        SectionHeading(
             text = title,
             style = MaterialTheme.typography.titleLarge,
             modifier = Modifier.weight(1f)

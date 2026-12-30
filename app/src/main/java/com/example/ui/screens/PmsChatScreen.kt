@@ -62,6 +62,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -84,18 +85,21 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.data.model.AdminSettingsStore
 import com.example.data.model.CloudbedsConnectionStore
+import com.example.data.model.PaymentReceipt
+import com.example.data.model.RatePlan
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
+import com.example.data.model.RoomTypeInfo
 import com.example.data.remote.CloudbedsApiClient
 import com.example.data.remote.CloudbedsMcpClient
 import com.example.data.repository.CloudbedsRepository
+import com.example.ui.components.AccessibleActionSurface
 import com.example.ui.components.AccessibleOutlinedTextField
 import com.example.ui.components.AdminSettingsSheet
 import com.example.ui.components.ConnectionStatusSheet
@@ -112,6 +116,7 @@ import com.example.ui.components.RatePlansListAttachmentCard
 import com.example.ui.components.ReservationCard
 import com.example.ui.components.ReservationsListAttachmentCard
 import com.example.ui.components.SearchReservationsSheet
+import com.example.ui.components.SectionHeading
 import com.example.ui.components.SimpleInfoAttachmentCard
 import com.example.ui.components.chatMessageBubbleSemantics
 import com.example.ui.components.formatAssistantReplyAnnouncement
@@ -119,6 +124,7 @@ import com.example.ui.components.politeLiveRegion
 import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
+import com.example.ui.state.LocalRecompositionTracker
 import com.example.ui.state.MessageSender
 import com.example.ui.state.PendingReservationAction
 import com.example.ui.theme.BedDeskTheme
@@ -127,6 +133,7 @@ import com.example.ui.theme.TerracottaContainer
 import com.example.ui.theme.TerracottaRed
 import com.example.viewmodel.PmsChatViewModel
 import java.util.Locale
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun PmsChatScreen(
@@ -157,6 +164,9 @@ fun PmsChatScreen(
 private fun PmsChatScreenContent(
     viewModel: PmsChatViewModel
 ) {
+    LocalRecompositionTracker.current?.let { track ->
+        SideEffect { track("PmsChatScreenContent") }
+    }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val streamingReplyState by viewModel.streamingReplyState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
@@ -181,6 +191,53 @@ private fun PmsChatScreenContent(
                 toolBadge = message.toolBadge
             )
         }
+    }
+
+    val backgroundColor = MaterialTheme.colorScheme.background
+    val surfaceContainerLowColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val backgroundBrush = remember(backgroundColor, surfaceContainerLowColor) {
+        Brush.verticalGradient(
+            colors = listOf(
+                backgroundColor,
+                surfaceContainerLowColor.copy(alpha = 0.5f),
+                backgroundColor
+            )
+        )
+    }
+
+    val onCheckIn = remember(viewModel) { { res: ReservationSummary -> viewModel.requestCheckInConfirmation(res) } }
+    val onCheckOut = remember(viewModel) { { res: ReservationSummary -> viewModel.requestCheckOutConfirmation(res) } }
+    val onEditReservation = remember(viewModel) {
+        { res: ReservationSummary -> viewModel.openSheet(ActiveSheet.EditReservation(res)) }
+    }
+    val onPayReservation = remember(viewModel) {
+        { res: ReservationSummary -> viewModel.openSheet(ActiveSheet.ProcessPayment(res)) }
+    }
+    val onViewFolio = remember(viewModel) {
+        { res: ReservationSummary -> viewModel.openFolioSheet(res) }
+    }
+    val onRetryRefreshBalance = remember(viewModel) {
+        { receipt: PaymentReceipt ->
+            viewModel.retryRefreshBalanceForReceipt(
+                reservationId = receipt.reservationId,
+                transactionId = receipt.transactionId
+            )
+        }
+    }
+    val onRefineSearch = remember(viewModel) { { viewModel.openSheet(ActiveSheet.SearchReservations) } }
+    val onLoadMoreReservations = remember(viewModel) {
+        { messageId: String -> viewModel.loadMoreReservations(messageId) }
+    }
+    val onSelectRoomType = remember(viewModel) { { room: RoomTypeInfo -> viewModel.selectBookingRoomType(room) } }
+    val onSelectBookingRatePlan = remember(viewModel) { { plan: RatePlan -> viewModel.selectBookingRatePlan(plan) } }
+    val onOpenBookingEditor = remember(viewModel) { { viewModel.openSheet(ActiveSheet.GuidedBookingEditor) } }
+    val onConfirmCreateBooking = remember(viewModel) { { viewModel.submitBookingDraft() } }
+    val onSelectRatePlan = remember(viewModel) { { plan: RatePlan -> viewModel.selectRatePlan(plan) } }
+    val onConfirmPendingAction = remember(viewModel) {
+        { actionId: String -> viewModel.confirmPendingAction(actionId) }
+    }
+    val onCancelPendingAction = remember(viewModel) {
+        { actionId: String -> viewModel.cancelPendingAction(actionId) }
     }
 
     val lastMessage = uiState.messages.lastOrNull()
@@ -224,15 +281,7 @@ private fun PmsChatScreenContent(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.background,
-                            MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.5f),
-                            MaterialTheme.colorScheme.background
-                        )
-                    )
-                ),
+                .background(backgroundBrush),
             contentAlignment = Alignment.TopCenter
         ) {
             Column(
@@ -246,16 +295,18 @@ private fun PmsChatScreenContent(
                         ?: "Cloudbeds PMS",
                     apiConfigured = uiState.connectionStatus.apiKeyConfigured,
                     mcpReachable = uiState.connectionStatus.mcpReachable,
+                    isProcessing = uiState.isProcessing,
                     onConnectionClick = { viewModel.openSheet(ActiveSheet.ConnectionStatus) },
                     onAdminSettingsClick = { viewModel.openSheet(ActiveSheet.AdminSettings) }
                 )
 
                 if (!uiState.connectionStatus.apiKeyConfigured) {
-                    Surface(
+                    AccessibleActionSurface(
+                        actionLabel = "Open connection status",
+                        onClick = { viewModel.openSheet(ActiveSheet.ConnectionStatus) },
                         color = MaterialTheme.colorScheme.secondaryContainer,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
                             .testTag("secrets_warning_banner")
                     ) {
                         Row(
@@ -310,7 +361,8 @@ private fun PmsChatScreenContent(
                         item(key = "hero_welcome") {
                             ConciergeHeroBanner(
                                 onPromptClick = { prompt -> viewModel.sendUserMessage(prompt) },
-                                onDismiss = { isHeroBannerDismissed = true }
+                                onDismiss = { isHeroBannerDismissed = true },
+                                isProcessing = uiState.isProcessing
                             )
                         }
                     }
@@ -322,9 +374,14 @@ private fun PmsChatScreenContent(
                             isLoading = uiState.isDashboardLoading,
                             errorMessage = uiState.dashboardError,
                             expanded = uiState.isDashboardExpanded,
+                            isProcessing = uiState.isProcessing,
+                            pendingReservationIds = uiState.pendingReservationIds,
+                            pendingStatusChange = uiState.pendingStatusChange,
                             onToggleExpand = { viewModel.toggleDashboardExpanded() },
                             onRefresh = { viewModel.refreshDashboard(postToChat = false) },
                             onCheckIn = { res -> viewModel.requestCheckInConfirmation(res) },
+                            onCheckOut = { res -> viewModel.requestCheckOutConfirmation(res) },
+                            onPay = { res -> viewModel.openSheet(ActiveSheet.ProcessPayment(res)) },
                             onInspectReservation = { res ->
                                 viewModel.openSheet(ActiveSheet.EditReservation(res))
                             },
@@ -340,39 +397,31 @@ private fun PmsChatScreenContent(
                         } else {
                             message
                         }
+                        val needsProcessingState = message.attachment is ChatAttachment.ReservationsList ||
+                            message.attachment is ChatAttachment.ReservationDetail ||
+                            message.attachment is ChatAttachment.GuidedBookingCard ||
+                            message.attachment is ChatAttachment.DashboardSummaryCard ||
+                            message.attachment is ChatAttachment.PendingActionConfirmationCard
                         ChatMessageRow(
                             message = displayMessage,
-                            isProcessing = uiState.isProcessing,
-                            onCheckIn = { res -> viewModel.requestCheckInConfirmation(res) },
-                            onCheckOut = { res -> viewModel.requestCheckOutConfirmation(res) },
-                            onEditReservation = { res ->
-                                viewModel.openSheet(ActiveSheet.EditReservation(res))
-                            },
-                            onPayReservation = { res ->
-                                viewModel.openSheet(ActiveSheet.ProcessPayment(res))
-                            },
-                            onViewFolio = { res ->
-                                viewModel.openFolioSheet(res)
-                            },
-                            onRetryRefreshBalance = { receipt ->
-                                viewModel.retryRefreshBalanceForReceipt(
-                                    reservationId = receipt.reservationId,
-                                    transactionId = receipt.transactionId
-                                )
-                            },
-                            onRefineSearch = { viewModel.openSheet(ActiveSheet.SearchReservations) },
-                            onLoadMoreReservations = { messageId ->
-                                viewModel.loadMoreReservations(messageId)
-                            },
-                            onSelectRoomType = { room -> viewModel.selectBookingRoomType(room) },
-                            onSelectBookingRatePlan = { plan -> viewModel.selectBookingRatePlan(plan) },
-                            onOpenBookingEditor = {
-                                viewModel.openSheet(ActiveSheet.GuidedBookingEditor)
-                            },
-                            onConfirmCreateBooking = { viewModel.submitBookingDraft() },
-                            onSelectRatePlan = { plan -> viewModel.selectRatePlan(plan) },
-                            onConfirmPendingAction = { actionId -> viewModel.confirmPendingAction(actionId) },
-                            onCancelPendingAction = { actionId -> viewModel.cancelPendingAction(actionId) }
+                            isProcessing = if (needsProcessingState) uiState.isProcessing else false,
+                            pendingReservationIds = if (needsProcessingState) uiState.pendingReservationIds else emptySet(),
+                            pendingStatusChange = if (needsProcessingState) uiState.pendingStatusChange else null,
+                            onCheckIn = onCheckIn,
+                            onCheckOut = onCheckOut,
+                            onEditReservation = onEditReservation,
+                            onPayReservation = onPayReservation,
+                            onViewFolio = onViewFolio,
+                            onRetryRefreshBalance = onRetryRefreshBalance,
+                            onRefineSearch = onRefineSearch,
+                            onLoadMoreReservations = onLoadMoreReservations,
+                            onSelectRoomType = onSelectRoomType,
+                            onSelectBookingRatePlan = onSelectBookingRatePlan,
+                            onOpenBookingEditor = onOpenBookingEditor,
+                            onConfirmCreateBooking = onConfirmCreateBooking,
+                            onSelectRatePlan = onSelectRatePlan,
+                            onConfirmPendingAction = onConfirmPendingAction,
+                            onCancelPendingAction = onCancelPendingAction
                         )
                     }
 
@@ -412,118 +461,10 @@ private fun PmsChatScreenContent(
                 }
 
                 // Bottom Composer & Quick Actions
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 3.dp,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .imePadding()
-                ) {
-                    Column(modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)) {
-                        val quickActions = listOf(
-                            QuickActionChipItem(
-                                label = "Search",
-                                icon = Icons.Default.Search,
-                                testTag = "quick_search_chip",
-                                onClick = { viewModel.openSheet(ActiveSheet.SearchReservations) }
-                            ),
-                            QuickActionChipItem(
-                                label = "New Booking",
-                                icon = Icons.Default.AddCircleOutline,
-                                testTag = "quick_new_booking_chip",
-                                onClick = { viewModel.startGuidedBooking() }
-                            ),
-                            QuickActionChipItem(
-                                label = "Rate Plans",
-                                icon = Icons.Default.PriceChange,
-                                testTag = "quick_rate_plans_chip",
-                                onClick = { viewModel.loadRatePlans() }
-                            ),
-                            QuickActionChipItem(
-                                label = "Payment",
-                                icon = Icons.Default.Payments,
-                                testTag = "quick_payment_chip",
-                                onClick = {
-                                    viewModel.openSheet(
-                                        ActiveSheet.ProcessPayment(
-                                            uiState.recentReservations.firstOrNull()
-                                        )
-                                    )
-                                }
-                            )
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            quickActions.forEach { action ->
-                                AssistChip(
-                                    onClick = action.onClick,
-                                    label = { Text(action.label) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = action.icon,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    },
-                                    modifier = Modifier.testTag(action.testTag)
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AccessibleOutlinedTextField(
-                                value = uiState.inputText,
-                                onValueChange = { viewModel.updateInputText(it) },
-                                label = stringResource(R.string.label_chat_input),
-                                placeholder = stringResource(R.string.hint_chat_input),
-                                placeholderMaxLines = 1,
-                                maxLines = 4,
-                                shape = RoundedCornerShape(24.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                    unfocusedBorderColor = MaterialTheme.colorScheme.outline
-                                ),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                keyboardActions = KeyboardActions(
-                                    onSend = { viewModel.sendUserMessage() }
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("chat_input_field")
-                            )
-                            FilledIconButton(
-                                onClick = { viewModel.sendUserMessage() },
-                                enabled = uiState.inputText.isNotBlank() && !uiState.isProcessing,
-                                colors = IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary
-                                ),
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("send_message_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = stringResource(R.string.cd_send_message)
-                                )
-                            }
-                        }
-                    }
-                }
+                ChatComposerBar(
+                    viewModel = viewModel,
+                    isProcessing = uiState.isProcessing
+                )
             }
         }
     }
@@ -532,6 +473,7 @@ private fun PmsChatScreenContent(
     when (val sheet = uiState.activeSheet) {
         ActiveSheet.SearchReservations -> {
             SearchReservationsSheet(
+                isProcessing = uiState.isProcessing,
                 onDismiss = { viewModel.closeSheet() },
                 onSearch = { filter -> viewModel.searchReservations(filter) }
             )
@@ -540,6 +482,7 @@ private fun PmsChatScreenContent(
         is ActiveSheet.EditReservation -> {
             EditReservationSheet(
                 reservation = sheet.reservation,
+                isProcessing = uiState.isProcessing,
                 onDismiss = { viewModel.closeSheet() },
                 onSave = { status, first, last, email, phone, start, end, notes ->
                     val isCanceling = ReservationStatus.fromApi(status) == ReservationStatus.CANCELED &&
@@ -581,6 +524,7 @@ private fun PmsChatScreenContent(
                 initialDraft = draft,
                 roomTypes = uiState.cachedRoomTypes,
                 ratePlans = uiState.cachedRatePlans,
+                isProcessing = uiState.isProcessing,
                 onDismiss = { viewModel.closeSheet() },
                 onSaveDraft = { updated ->
                     viewModel.updateBookingDraft(updated)
@@ -596,6 +540,7 @@ private fun PmsChatScreenContent(
         is ActiveSheet.ProcessPayment -> {
             ProcessPaymentSheet(
                 reservation = sheet.reservation,
+                isProcessing = uiState.isProcessing,
                 onDismiss = { viewModel.closeSheet() },
                 onSubmitPayment = { resId, amount, method, note, isDeposit ->
                     viewModel.processPayment(resId, amount, method, note, isDeposit)
@@ -840,13 +785,185 @@ private fun ReservationActionConfirmationDialog(
 }
 
 @Composable
+private fun ChatComposerBar(
+    viewModel: PmsChatViewModel,
+    isProcessing: Boolean
+) {
+    val onInputTextChange = remember(viewModel) { { text: String -> viewModel.updateInputText(text) } }
+    val onSendClick = remember(viewModel) { { viewModel.sendUserMessage() } }
+    val onSearchClick = remember(viewModel) {
+        { viewModel.openSheet(ActiveSheet.SearchReservations) }
+    }
+    val onNewBookingClick = remember(viewModel) { { viewModel.startGuidedBooking() } }
+    val onRatePlansClick = remember(viewModel) { { viewModel.loadRatePlans() } }
+    val onPaymentClick = remember(viewModel) {
+        {
+            viewModel.openSheet(
+                ActiveSheet.ProcessPayment(viewModel.uiState.value.recentReservations.firstOrNull())
+            )
+        }
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 3.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .imePadding()
+    ) {
+        Column(modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)) {
+            QuickActionChipsRow(
+                isProcessing = isProcessing,
+                onSearchClick = onSearchClick,
+                onNewBookingClick = onNewBookingClick,
+                onRatePlansClick = onRatePlansClick,
+                onPaymentClick = onPaymentClick
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            ChatComposer(
+                inputTextFlow = viewModel.inputText,
+                isProcessing = isProcessing,
+                onInputTextChange = onInputTextChange,
+                onSendClick = onSendClick
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatComposer(
+    inputTextFlow: StateFlow<String>,
+    isProcessing: Boolean,
+    onInputTextChange: (String) -> Unit,
+    onSendClick: () -> Unit
+) {
+    LocalRecompositionTracker.current?.let { track ->
+        SideEffect { track("ChatComposer") }
+    }
+    val inputText by inputTextFlow.collectAsStateWithLifecycle()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        AccessibleOutlinedTextField(
+            value = inputText,
+            onValueChange = onInputTextChange,
+            label = stringResource(R.string.label_chat_input),
+            placeholder = stringResource(R.string.hint_chat_input),
+            placeholderMaxLines = Int.MAX_VALUE,
+            maxLines = 4,
+            shape = RoundedCornerShape(24.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = MaterialTheme.colorScheme.outline
+            ),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(
+                onSend = { onSendClick() }
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .testTag("chat_input_field")
+        )
+        FilledIconButton(
+            onClick = onSendClick,
+            enabled = inputText.isNotBlank() && !isProcessing,
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.primary
+            ),
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("send_message_button")
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.Send,
+                contentDescription = stringResource(R.string.cd_send_message)
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickActionChipsRow(
+    isProcessing: Boolean,
+    onSearchClick: () -> Unit,
+    onNewBookingClick: () -> Unit,
+    onRatePlansClick: () -> Unit,
+    onPaymentClick: () -> Unit
+) {
+    LocalRecompositionTracker.current?.let { track ->
+        SideEffect { track("QuickActionChipsRow") }
+    }
+    val quickActions = listOf(
+        QuickActionChipItem(
+            label = "Search",
+            icon = Icons.Default.Search,
+            testTag = "quick_search_chip",
+            onClick = onSearchClick
+        ),
+        QuickActionChipItem(
+            label = "New Booking",
+            icon = Icons.Default.AddCircleOutline,
+            testTag = "quick_new_booking_chip",
+            onClick = onNewBookingClick
+        ),
+        QuickActionChipItem(
+            label = "Rate Plans",
+            icon = Icons.Default.PriceChange,
+            testTag = "quick_rate_plans_chip",
+            onClick = onRatePlansClick
+        ),
+        QuickActionChipItem(
+            label = "Payment",
+            icon = Icons.Default.Payments,
+            testTag = "quick_payment_chip",
+            onClick = onPaymentClick
+        )
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        quickActions.forEach { action ->
+            AssistChip(
+                onClick = action.onClick,
+                enabled = !isProcessing,
+                label = { Text(action.label) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = action.icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                modifier = Modifier.testTag(action.testTag)
+            )
+        }
+    }
+}
+
+@Composable
 private fun TopOperationsBar(
     propertyName: String,
     apiConfigured: Boolean,
     mcpReachable: Boolean,
+    isProcessing: Boolean = false,
     onConnectionClick: () -> Unit,
     onAdminSettingsClick: () -> Unit
 ) {
+    LocalRecompositionTracker.current?.let { track ->
+        SideEffect { track("TopOperationsBar") }
+    }
     Surface(
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 2.dp
@@ -864,7 +981,7 @@ private fun TopOperationsBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
+                        SectionHeading(
                             text = stringResource(R.string.app_name),
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.primary
@@ -893,47 +1010,48 @@ private fun TopOperationsBar(
                         apiStatusLabel,
                         connectionModeLabel
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    AccessibleActionSurface(
+                        actionLabel = "Open connection status",
+                        onClick = onConnectionClick,
+                        enabled = !isProcessing,
+                        color = Color.Transparent,
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
-                            .clickable(
-                                role = Role.Button,
-                                onClick = onConnectionClick
-                            )
-                            .minimumInteractiveComponentSize()
                             .semantics(mergeDescendants = true) {
                                 contentDescription = connectionStatusDescription
                             }
-                            .padding(vertical = 2.dp)
                             .testTag("connection_status_button")
                     ) {
-                        Icon(
-                            imageVector = if (apiConfigured) Icons.Default.CheckCircle else Icons.Default.Warning,
-                            contentDescription = null,
-                            tint = if (apiConfigured) {
-                                BedDeskTheme.extendedColors.positive
-                            } else {
-                                BedDeskTheme.extendedColors.warning
-                            },
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = apiStatusLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Text(
-                            text = "• $propertyName • $connectionModeLabel",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (apiConfigured) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = if (apiConfigured) {
+                                    BedDeskTheme.extendedColors.positive
+                                } else {
+                                    BedDeskTheme.extendedColors.warning
+                                },
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = apiStatusLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = "• $propertyName • $connectionModeLabel",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                        }
                     }
                 }
 
@@ -941,6 +1059,7 @@ private fun TopOperationsBar(
 
                 OutlinedButton(
                     onClick = onAdminSettingsClick,
+                    enabled = !isProcessing,
                     shape = RoundedCornerShape(999.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     colors = ButtonDefaults.outlinedButtonColors(
@@ -970,7 +1089,8 @@ private fun TopOperationsBar(
 @Composable
 private fun ConciergeHeroBanner(
     onPromptClick: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    isProcessing: Boolean = false
 ) {
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -995,7 +1115,7 @@ private fun ConciergeHeroBanner(
                         .clip(MaterialTheme.shapes.medium)
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
+                    SectionHeading(
                         text = "Cloudbeds Operations Desk",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary
@@ -1029,17 +1149,35 @@ private fun ConciergeHeroBanner(
                 listOf(
                     "Show confirmed arrivals today",
                     "Check property details"
-                ).forEach { prompt ->
-                    Surface(
+                ).forEachIndexed { index, prompt ->
+                    AccessibleActionSurface(
+                        actionLabel = "Send quick prompt",
+                        onClick = { onPromptClick(prompt) },
+                        enabled = !isProcessing,
                         shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.clickable { onPromptClick(prompt) }
+                        color = if (isProcessing) {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isProcessing) {
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                            } else {
+                                MaterialTheme.colorScheme.outline
+                            }
+                        ),
+                        modifier = Modifier.testTag("hero_prompt_pill_$index")
                     ) {
                         Text(
                             text = prompt,
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = if (isProcessing) {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                         )
                     }
@@ -1057,6 +1195,9 @@ private fun ActiveContextRibbon(
     onOpenBookingEditor: () -> Unit,
     onClearBooking: () -> Unit
 ) {
+    LocalRecompositionTracker.current?.let { track ->
+        SideEffect { track("ActiveContextRibbon") }
+    }
     Surface(
         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
         modifier = Modifier.fillMaxWidth()
@@ -1087,6 +1228,7 @@ private fun ActiveContextRibbon(
                     dismissContentDescription = stringResource(R.string.cd_clear_booking_draft),
                     textColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     onClick = onOpenBookingEditor,
+                    onClickLabel = "Edit booking draft",
                     onDismiss = onClearBooking
                 )
             }
@@ -1110,7 +1252,8 @@ private fun DismissibleContextPill(
     border: BorderStroke? = null,
     textColor: Color = Color.Unspecified,
     fontWeight: FontWeight? = null,
-    onClick: (() -> Unit)? = null
+    onClick: (() -> Unit)? = null,
+    onClickLabel: String? = null
 ) {
     val labelContent: @Composable () -> Unit = {
         Text(
@@ -1135,7 +1278,7 @@ private fun DismissibleContextPill(
                 Box(
                     contentAlignment = Alignment.CenterStart,
                     modifier = Modifier
-                        .clickable(role = Role.Button, onClick = onClick)
+                        .clickable(role = Role.Button, onClickLabel = onClickLabel, onClick = onClick)
                         .minimumInteractiveComponentSize()
                         .padding(start = 12.dp, end = 4.dp)
                 ) {
@@ -1157,6 +1300,8 @@ private fun DismissibleContextPill(
 internal fun ChatMessageRow(
     message: ChatMessage,
     isProcessing: Boolean,
+    pendingReservationIds: Set<String> = emptySet(),
+    pendingStatusChange: com.example.data.model.ReservationStatus? = null,
     onCheckIn: (com.example.data.model.ReservationSummary) -> Unit,
     onCheckOut: (com.example.data.model.ReservationSummary) -> Unit,
     onEditReservation: (com.example.data.model.ReservationSummary) -> Unit,
@@ -1173,6 +1318,9 @@ internal fun ChatMessageRow(
     onConfirmPendingAction: (String) -> Unit,
     onCancelPendingAction: (String) -> Unit
 ) {
+    LocalRecompositionTracker.current?.let { track ->
+        SideEffect { track("ChatMessageRow") }
+    }
     val isUser = message.sender == MessageSender.USER
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1253,6 +1401,9 @@ internal fun ChatMessageRow(
                     ReservationsListAttachmentCard(
                         reservations = attachment.reservations,
                         filter = attachment.filter,
+                        isProcessing = isProcessing,
+                        pendingReservationIds = pendingReservationIds,
+                        pendingStatusChange = pendingStatusChange,
                         onCheckIn = onCheckIn,
                         onCheckOut = onCheckOut,
                         onEdit = onEditReservation,
@@ -1273,6 +1424,9 @@ internal fun ChatMessageRow(
                 is ChatAttachment.ReservationDetail -> {
                     ReservationCard(
                         reservation = attachment.reservation,
+                        isProcessing = isProcessing,
+                        isPending = attachment.reservation.reservationId in pendingReservationIds,
+                        pendingStatusChange = pendingStatusChange,
                         onCheckIn = { onCheckIn(attachment.reservation) },
                         onCheckOut = { onCheckOut(attachment.reservation) },
                         onEdit = { onEditReservation(attachment.reservation) },
@@ -1322,7 +1476,12 @@ internal fun ChatMessageRow(
                         Box(modifier = Modifier.padding(14.dp)) {
                             DashboardContent(
                                 summary = attachment.summary,
+                                isProcessing = isProcessing,
+                                pendingReservationIds = pendingReservationIds,
+                                pendingStatusChange = pendingStatusChange,
                                 onCheckIn = onCheckIn,
+                                onCheckOut = onCheckOut,
+                                onPay = onPayReservation,
                                 onInspectReservation = onEditReservation
                             )
                         }

@@ -4,6 +4,13 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.activity.ComponentDialog
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -11,6 +18,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertHasClickAction
@@ -19,23 +27,29 @@ import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertRangeInfoEquals
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.BedDeskActionPlan
 import com.example.ai.BedDeskAiOrchestrator
@@ -57,8 +71,12 @@ import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomSubstitutionPolicy
 import com.example.data.model.RoomTypeInfo
 import com.example.data.repository.CloudbedsRepository
+import com.example.ui.components.BookingFieldRow
 import com.example.ui.components.EditReservationSheet
 import com.example.ui.components.GuidedBookingEditorSheet
+import com.example.ui.components.OperationsSummaryDashboard
+import com.example.ui.components.ReservationCard
+import com.example.ui.state.LocalRecompositionTracker
 import com.example.ui.screens.PmsChatScreen
 import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
@@ -79,6 +97,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -965,6 +984,269 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `typing in composer causes zero recompositions of top bar, dashboard, messages, context ribbon, and quick chips`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+        // Activate context ribbon so ActiveContextRibbon is also mounted and verified
+        viewModel.selectRatePlan(
+            RatePlan(
+                rateId = "RP-BAR",
+                name = "Best Available Rate"
+            )
+        )
+        val recompositionCounts = mutableMapOf<String, Int>()
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(
+                LocalRecompositionTracker provides { tag ->
+                    recompositionCounts[tag] = (recompositionCounts[tag] ?: 0) + 1
+                }
+            ) {
+                BedDeskTheme {
+                    PmsChatScreen(viewModel = viewModel)
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val initialTopBar = recompositionCounts["TopOperationsBar"] ?: 0
+        val initialDashboard = recompositionCounts["OperationsSummaryDashboard"] ?: 0
+        val initialMessages = recompositionCounts["ChatMessageRow"] ?: 0
+        val initialContextRibbon = recompositionCounts["ActiveContextRibbon"] ?: 0
+        val initialQuickChips = recompositionCounts["QuickActionChipsRow"] ?: 0
+        val initialComposer = recompositionCounts["ChatComposer"] ?: 0
+
+        assertTrue("Expected TopOperationsBar to compose initially", initialTopBar > 0)
+        assertTrue("Expected OperationsSummaryDashboard to compose initially", initialDashboard > 0)
+        assertTrue("Expected ChatMessageRow to compose initially", initialMessages > 0)
+        assertTrue("Expected ActiveContextRibbon to compose initially", initialContextRibbon > 0)
+        assertTrue("Expected QuickActionChipsRow to compose initially", initialQuickChips > 0)
+        assertTrue("Expected ChatComposer to compose initially", initialComposer > 0)
+
+        val uiStateBeforeTyping = viewModel.uiState.value
+
+        listOf("F", "i", "n", "d", " ", "L", "o", "p", "e", "z").forEach { ch ->
+            composeTestRule.onNodeWithTag("chat_input_field").performTextInput(ch)
+            composeTestRule.waitForIdle()
+        }
+
+        assertEquals("Find Lopez", viewModel.inputText.value)
+        assertSame(
+            "Typing must not copy or emit a new PmsChatUiState instance",
+            uiStateBeforeTyping,
+            viewModel.uiState.value
+        )
+
+        assertEquals(
+            "TopOperationsBar must not recompose on keystrokes",
+            initialTopBar,
+            recompositionCounts["TopOperationsBar"] ?: 0
+        )
+        assertEquals(
+            "OperationsSummaryDashboard must not recompose on keystrokes",
+            initialDashboard,
+            recompositionCounts["OperationsSummaryDashboard"] ?: 0
+        )
+        assertEquals(
+            "ChatMessageRow must not recompose on keystrokes",
+            initialMessages,
+            recompositionCounts["ChatMessageRow"] ?: 0
+        )
+        assertEquals(
+            "ActiveContextRibbon must not recompose on keystrokes",
+            initialContextRibbon,
+            recompositionCounts["ActiveContextRibbon"] ?: 0
+        )
+        assertEquals(
+            "QuickActionChipsRow must not recompose on keystrokes",
+            initialQuickChips,
+            recompositionCounts["QuickActionChipsRow"] ?: 0
+        )
+        assertTrue(
+            "ChatComposer should recompose when typing",
+            (recompositionCounts["ChatComposer"] ?: 0) > initialComposer
+        )
+    }
+
+    @Test
+    fun `ime send clears composer while override prompt preserves unsent draft text`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Type draft text, then trigger an override prompt without clearing the draft
+        composeTestRule.onNodeWithTag("chat_input_field").performTextInput("Unsent draft note")
+        composeTestRule.waitForIdle()
+        assertEquals("Unsent draft note", viewModel.inputText.value)
+
+        viewModel.sendUserMessage(overrideText = "Check property details")
+        composeTestRule.waitForIdle()
+
+        assertEquals("Unsent draft note", viewModel.inputText.value)
+        composeTestRule.onNodeWithTag("chat_input_field").assertTextContains("Unsent draft note")
+
+        // Submit the draft via IME Send action
+        composeTestRule.onNodeWithTag("chat_input_field").performImeAction()
+        composeTestRule.waitForIdle()
+
+        assertEquals("", viewModel.inputText.value)
+        composeTestRule.onNodeWithText("Unsent draft note").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `dashboard KPI tiles filter queues, display balance badges, open payment sheet, and trigger check-out`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("dashboard_expand_toggle").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        // Arrivals is selected by default
+        composeTestRule.onNodeWithTag("dashboard_kpi_arrivals").performScrollTo().assertIsSelected()
+        composeTestRule.onNodeWithTag("dashboard_kpi_departures").assertIsNotSelected()
+        composeTestRule.onNodeWithTag("dashboard_queue_heading").assertTextContains("ARRIVALS TODAY (1)")
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_RES-101").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_balance_badge_RES-101", useUnmergedTree = true)
+            .assertTextContains("$140.00 due")
+        composeTestRule.onNodeWithTag("dashboard_pay_btn_RES-101").assertIsDisplayed()
+
+        // Tap Departures KPI tile
+        composeTestRule.onNodeWithTag("dashboard_kpi_departures").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("dashboard_kpi_departures").assertIsSelected()
+        composeTestRule.onNodeWithTag("dashboard_kpi_arrivals").assertIsNotSelected()
+        composeTestRule.onNodeWithTag("dashboard_queue_heading").assertTextContains("DEPARTURES TODAY (2)")
+        composeTestRule.onNodeWithTag("dashboard_departure_row_RES-103").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_balance_badge_RES-103", useUnmergedTree = true)
+            .assertTextContains("$240.00 due")
+        composeTestRule.onNodeWithTag("dashboard_pay_btn_RES-103").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_departure_row_RES-102").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_balance_badge_RES-102", useUnmergedTree = true)
+            .assertTextContains("Paid")
+        composeTestRule.onNodeWithTag("dashboard_pay_btn_RES-102").assertDoesNotExist()
+
+        // Tap Pay on unpaid departure opens ProcessPaymentSheet prefilled with reservation
+        composeTestRule.onNodeWithTag("dashboard_pay_btn_RES-103").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("payment_reservation_id_input").assertTextContains("RES-103")
+        composeTestRule.onNodeWithTag("payment_amount_input").assertTextContains("240.00")
+
+        // Close sheet and tap Check Out on departing guest
+        viewModel.closeSheet()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("dashboard_checkout_btn_RES-103").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        // Check Out is guarded by the confirmation dialog
+        composeTestRule.onNodeWithTag("reservation_confirmation_dialog").assertIsDisplayed()
+        assertEquals(ReservationStatus.CHECKED_IN, fakeRepo.reservations.first { it.reservationId == "RES-103" }.status)
+        composeTestRule.onNodeWithTag("confirmation_confirm_button").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(ReservationStatus.CHECKED_OUT, fakeRepo.reservations.first { it.reservationId == "RES-103" }.status)
+        composeTestRule.onNodeWithText("Checked out reservation #RES-103 (Elena Rostova).").performScrollTo().assertIsDisplayed()
+
+        // Tap In-House KPI tile
+        composeTestRule.onNodeWithTag("dashboard_kpi_in_house").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("dashboard_kpi_in_house").assertIsSelected()
+        composeTestRule.onNodeWithTag("dashboard_queue_heading").assertTextContains("IN-HOUSE GUESTS (1)")
+        composeTestRule.onNodeWithTag("dashboard_inhouse_row_RES-102").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_checkout_btn_RES-102").assertIsDisplayed()
+    }
+
+    @Test
+    fun `dashboard View All expands queues over four items and toggles back to Show Less`() {
+        val extraArrivals = (1..6).map { idx ->
+            ReservationSummary(
+                reservationId = "ARR-$idx",
+                guestName = "Guest $idx",
+                status = ReservationStatus.CONFIRMED,
+                checkInDate = "2026-12-29",
+                checkOutDate = "2026-12-31",
+                roomTypeName = "Deluxe King",
+                balanceDue = if (idx % 2 == 0) 0.0 else 50.0,
+                currency = "USD"
+            )
+        }
+        val fakeRepo = FakeCloudbedsRepository(customReservations = extraArrivals)
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("dashboard_expand_toggle").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        // Preview shows first 4 items and View All (2 more)
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_ARR-1").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_ARR-4").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_ARR-5").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("dashboard_view_all_toggle").performScrollTo().assertTextContains("View All (2 more)")
+
+        // Expand all
+        composeTestRule.onNodeWithTag("dashboard_view_all_toggle").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_ARR-5").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_ARR-6").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_view_all_toggle").performScrollTo().assertTextContains("Show Less")
+
+        // Collapse back to preview
+        composeTestRule.onNodeWithTag("dashboard_view_all_toggle").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_ARR-5").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("dashboard_view_all_toggle").assertTextContains("View All (2 more)")
+    }
+
+    @Test
+    fun `dashboard empty queue shows clear message naming active tab and date`() {
+        val fakeRepo = FakeCloudbedsRepository(customReservations = emptyList())
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("dashboard_expand_toggle").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        val dateLabel = viewModel.uiState.value.dashboardSummary!!.dateLabel
+        composeTestRule.onNodeWithTag("dashboard_queue_empty_state").performScrollTo()
+            .assertTextContains("No arrivals scheduled for today ($dateLabel).")
+
+        composeTestRule.onNodeWithTag("dashboard_kpi_departures").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("dashboard_queue_empty_state").performScrollTo()
+            .assertTextContains("No departures scheduled for today ($dateLabel).")
+
+        composeTestRule.onNodeWithTag("dashboard_kpi_in_house").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("dashboard_queue_empty_state").performScrollTo()
+            .assertTextContains("No in-house guests currently checked in ($dateLabel).")
+    }
+
+    @Test
     fun `edit reservation sheet renders edit labels updates fields and dismisses`() {
         val reservation = ReservationSummary(
             reservationId = "RES-101",
@@ -1492,6 +1774,262 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `pms chat screen at 200 percent font scale keeps top bar status and input placeholder without overflow`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val expectedPlaceholder = context.getString(R.string.hint_chat_input)
+
+        composeTestRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density = baseDensity.density, fontScale = 2.0f)
+            ) {
+                BedDeskTheme {
+                    PmsChatScreen(viewModel = viewModel)
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule
+            .onNodeWithText("API Ready", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+
+        composeTestRule
+            .onNodeWithText("• Grand Harbor Hotel • MCP Live", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+
+        composeTestRule
+            .onNodeWithTag("chat_input_field")
+            .performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule
+            .onNodeWithText(expectedPlaceholder, useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+    }
+
+    @Test
+    fun `operations summary dashboard at 200 percent font scale scales gauge and wraps text without overflow`() {
+        val longGuestName = "Alexandria Montgomery-Fitzgerald"
+        val longRoomDetails = "Presidential Oceanfront Corner Suite"
+        val summary = DailyDashboardSummary(
+            dateLabel = "2026-11-16",
+            occupancyPercent = 75f,
+            occupiedRooms = 15,
+            totalRooms = 20,
+            availableRooms = 5,
+            inHouseCount = 15,
+            arrivalsCount = 2,
+            departuresCount = 3,
+            upcomingCheckIns = listOf(
+                ReservationSummary(
+                    reservationId = "RES-LONG",
+                    guestName = longGuestName,
+                    guestFirstName = "Alexandria",
+                    guestLastName = "Montgomery-Fitzgerald",
+                    status = ReservationStatus.CONFIRMED,
+                    checkInDate = "2026-11-16",
+                    checkOutDate = "2026-11-20",
+                    roomTypeName = longRoomDetails
+                )
+            )
+        )
+
+        composeTestRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density = baseDensity.density, fontScale = 2.0f)
+            ) {
+                BedDeskTheme {
+                    Column(
+                        modifier = Modifier
+                            .width(360.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        OperationsSummaryDashboard(
+                            summary = summary,
+                            apiKeyConfigured = true,
+                            isLoading = false,
+                            errorMessage = null,
+                            expanded = true,
+                            onToggleExpand = {},
+                            onRefresh = {},
+                            onCheckIn = {},
+                            onInspectReservation = {},
+                            onOpenConnectionSheet = {}
+                        )
+                    }
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val gaugeBounds = composeTestRule
+            .onNodeWithTag("occupancy_ring_gauge")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected OccupancyRingGauge width (${gaugeBounds.width}) to scale above 92.dp at 200% font scale",
+            gaugeBounds.width > 92.dp
+        )
+        assertTrue(
+            "Expected OccupancyRingGauge width (${gaugeBounds.width}) to stay within 360.dp viewport",
+            gaugeBounds.width <= 360.dp
+        )
+
+        val percentBounds = composeTestRule
+            .onNodeWithText("75%", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+            .getUnclippedBoundsInRoot()
+        val ratioBounds = composeTestRule
+            .onNodeWithText("15/20", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+            .getUnclippedBoundsInRoot()
+        val strokeInset = 9.dp
+        assertTrue(
+            "Expected 75% top (${percentBounds.top}) to clear gauge top stroke (${gaugeBounds.top + strokeInset})",
+            percentBounds.top >= gaugeBounds.top + strokeInset
+        )
+        assertTrue(
+            "Expected 15/20 bottom (${ratioBounds.bottom}) to clear gauge bottom stroke (${gaugeBounds.bottom - strokeInset})",
+            ratioBounds.bottom <= gaugeBounds.bottom - strokeInset
+        )
+        assertTrue(
+            "Expected 75% horizontal bounds (${percentBounds.left}..${percentBounds.right}) to clear gauge ring",
+            percentBounds.left >= gaugeBounds.left + strokeInset &&
+                percentBounds.right <= gaugeBounds.right - strokeInset
+        )
+        composeTestRule
+            .onNodeWithText("2026-11-16 • 75% Occupied • 2 Arrivals", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+        composeTestRule.onNodeWithText("In-House").performScrollTo().assertIsDisplayed().assertNoTextOverflow()
+        composeTestRule.onNodeWithText("Arrivals").performScrollTo().assertIsDisplayed().assertNoTextOverflow()
+        composeTestRule.onNodeWithText("Departures").performScrollTo().assertIsDisplayed().assertNoTextOverflow()
+
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_RES-LONG").performScrollTo().assertIsDisplayed()
+        composeTestRule
+            .onNodeWithText(longGuestName, useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+        composeTestRule
+            .onNodeWithText("#RES-LONG", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+        composeTestRule
+            .onNodeWithText("$longRoomDetails • 2026-11-16 → 2026-11-20", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+    }
+
+    @Test
+    fun `reservation card at 200 percent font scale wraps guest name and contact details without overflow`() {
+        val longGuestName = "Alexandria Montgomery-Fitzgerald"
+        val longEmail = "alexandria.montgomery@grandharborhospitality.example.com"
+        val phone = "+1 (415) 555-0199"
+        val reservation = ReservationSummary(
+            reservationId = "RES-202",
+            guestName = longGuestName,
+            guestFirstName = "Alexandria",
+            guestLastName = "Montgomery-Fitzgerald",
+            guestEmail = longEmail,
+            guestPhone = phone,
+            status = ReservationStatus.CONFIRMED,
+            checkInDate = "2026-11-16",
+            checkOutDate = "2026-11-20",
+            roomTypeName = "Deluxe King",
+            ratePlanName = "Best Available Rate",
+            totalAmount = 756.0,
+            balanceDue = 256.0,
+            currency = "USD"
+        )
+
+        composeTestRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density = baseDensity.density, fontScale = 2.0f)
+            ) {
+                BedDeskTheme {
+                    Column(
+                        modifier = Modifier
+                            .width(360.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        ReservationCard(
+                            reservation = reservation,
+                            onCheckIn = {},
+                            onCheckOut = {},
+                            onEdit = {},
+                            onPay = {}
+                        )
+                    }
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("reservation_card_RES-202").assertIsDisplayed()
+        composeTestRule.onNodeWithText("#RES-202").performScrollTo().assertIsDisplayed().assertNoTextOverflow()
+        composeTestRule.onNodeWithText(longGuestName).performScrollTo().assertIsDisplayed().assertNoTextOverflow()
+        composeTestRule.onNodeWithText("Confirmed").performScrollTo().assertIsDisplayed().assertNoTextOverflow()
+        composeTestRule
+            .onNodeWithText("$longEmail • $phone")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+    }
+
+    @Test
+    fun `booking field row at 200 percent font scale stacks label above value without overflow`() {
+        val longValue = "Flexible Best Available Corporate Rate Plan With Breakfast Included And Late Checkout"
+
+        composeTestRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density = baseDensity.density, fontScale = 2.0f)
+            ) {
+                BedDeskTheme {
+                    Column(modifier = Modifier.width(360.dp)) {
+                        BookingFieldRow(
+                            label = "Rate Plan",
+                            value = longValue,
+                            complete = true
+                        )
+                    }
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val labelNode = composeTestRule.onNodeWithText("Rate Plan:")
+        val valueNode = composeTestRule.onNodeWithText(longValue)
+
+        labelNode.assertIsDisplayed().assertNoTextOverflow()
+        valueNode.assertIsDisplayed().assertNoTextOverflow()
+
+        val labelBounds = labelNode.getUnclippedBoundsInRoot()
+        val valueBounds = valueNode.getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected value top (${valueBounds.top}) to stack below label bottom (${labelBounds.bottom}) at 200% font scale",
+            valueBounds.top >= labelBounds.bottom
+        )
+    }
+
+    @Test
     fun `top operations bar announces configured api status and renders text cue`() {
         val fakeRepo = FakeCloudbedsRepository(apiConfigured = true, mcpReachable = true)
         val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
@@ -1822,6 +2360,34 @@ class ExampleRobolectricTest {
         assertEquals(1, sharedPrefsLookups)
     }
 
+    private fun SemanticsNodeInteraction.assertNoTextOverflow(): SemanticsNodeInteraction {
+        val node = fetchSemanticsNode("Expected text node for overflow check")
+        val layoutResults = mutableListOf<TextLayoutResult>()
+        val action = node.config.getOrNull(SemanticsActions.GetTextLayoutResult)
+        assertNotNull("Expected GetTextLayoutResult semantics action on text node", action)
+        action!!.action?.invoke(layoutResults)
+        assertTrue("Expected at least one TextLayoutResult", layoutResults.isNotEmpty())
+        layoutResults.forEach { result ->
+            assertFalse(
+                "Text '${result.layoutInput.text}' overflowed vertically (lineCount=${result.lineCount}, maxLines=${result.layoutInput.maxLines})",
+                result.didOverflowHeight
+            )
+            for (lineIndex in 0 until result.lineCount) {
+                assertFalse(
+                    "Text '${result.layoutInput.text}' was ellipsized on line $lineIndex",
+                    result.isLineEllipsized(lineIndex)
+                )
+            }
+            val visibleEnd = result.getLineEnd(result.lineCount - 1, visibleEnd = true)
+            val expectedLength = result.layoutInput.text.trimEnd().length
+            assertTrue(
+                "Text '${result.layoutInput.text}' was truncated at index $visibleEnd of $expectedLength",
+                visibleEnd >= expectedLength
+            )
+        }
+        return this
+    }
+
     private fun assertTouchTargetAtLeast48dp(node: SemanticsNode, label: String) {
         val touchBounds = node.touchBoundsInRoot
         with(composeTestRule.density) {
@@ -1894,6 +2460,7 @@ private class FakeAiOrchestrator(
 
 private class FakeCloudbedsRepository(
     customRoomTypes: List<RoomTypeInfo>? = null,
+    customReservations: List<ReservationSummary>? = null,
     private val apiConfigured: Boolean = true,
     private val mcpReachable: Boolean = true,
     private val occupancyPercent: Float = 75f,
@@ -1901,7 +2468,7 @@ private class FakeCloudbedsRepository(
     private val totalRooms: Int = 20,
     private val customSearchPageHandler: (suspend (ReservationSearchFilter, Int, Int) -> Result<ReservationSearchPage>)? = null
 ) : CloudbedsRepository() {
-    val reservations = mutableListOf(
+    val reservations = (customReservations ?: listOf(
         ReservationSummary(
             reservationId = "RES-101",
             guestName = "Maria Lopez",
@@ -1927,11 +2494,27 @@ private class FakeCloudbedsRepository(
             checkInDate = "2026-11-15",
             checkOutDate = "2026-11-18",
             roomTypeName = "Ocean Suite",
+            roomName = "214",
             totalAmount = 920.0,
             balanceDue = 0.0,
             currency = "USD"
+        ),
+        ReservationSummary(
+            reservationId = "RES-103",
+            guestName = "Elena Rostova",
+            guestFirstName = "Elena",
+            guestLastName = "Rostova",
+            guestEmail = "elena@example.com",
+            status = ReservationStatus.CHECKED_IN,
+            checkInDate = "2026-11-15",
+            checkOutDate = "2026-11-18",
+            roomTypeName = "Ocean Suite",
+            roomName = "402",
+            totalAmount = 1200.0,
+            balanceDue = 240.0,
+            currency = "USD"
         )
-    )
+    )).toMutableList()
 
     private val ratePlans = listOf(
         RatePlan(
@@ -1969,20 +2552,28 @@ private class FakeCloudbedsRepository(
             mcpTools = if (mcpReachable) listOf(McpToolInfo("search_docs", "Search Cloudbeds docs")) else emptyList()
         )
 
-    override suspend fun getDailyDashboard(todayDate: String): Result<DailyDashboardSummary> =
-        Result.success(
+    override suspend fun getDailyDashboard(todayDate: String): Result<DailyDashboardSummary> {
+        val arrivals = reservations.filter { it.status == ReservationStatus.CONFIRMED }
+        val inHouse = reservations.filter { it.status == ReservationStatus.CHECKED_IN }
+        val departures = reservations.filter {
+            it.status == ReservationStatus.CHECKED_IN || it.status == ReservationStatus.CHECKED_OUT
+        }
+        return Result.success(
             DailyDashboardSummary(
                 dateLabel = todayDate,
                 occupancyPercent = occupancyPercent,
                 occupiedRooms = occupiedRooms,
                 totalRooms = totalRooms,
                 availableRooms = (totalRooms - occupiedRooms).coerceAtLeast(0),
-                inHouseCount = occupiedRooms,
-                arrivalsCount = reservations.count { it.status == ReservationStatus.CONFIRMED },
-                departuresCount = 3,
-                upcomingCheckIns = reservations.filter { it.status == ReservationStatus.CONFIRMED }
+                inHouseCount = inHouse.size,
+                arrivalsCount = arrivals.size,
+                departuresCount = departures.size,
+                upcomingCheckIns = arrivals,
+                departures = departures,
+                inHouseGuests = inHouse
             )
         )
+    }
 
     override suspend fun searchReservations(filter: ReservationSearchFilter): Result<List<ReservationSummary>> {
         val filtered = reservations.filter { res ->
