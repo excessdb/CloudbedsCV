@@ -53,9 +53,6 @@ import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 import com.example.ui.theme.SageEmerald
-import com.example.ui.theme.SageEmeraldContainer
-import com.example.ui.theme.TerracottaContainer
-import com.example.ui.theme.TerracottaRed
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable

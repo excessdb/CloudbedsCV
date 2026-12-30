@@ -106,29 +106,25 @@ class CloudbedsApiClient(
     }
 
     private fun orderedDashboardBaseUrls(): List<String> {
+        if (baseUrl != "https://api.cloudbeds.com/api/v1.3") {
+            return orderedBaseUrls()
+        }
         val preferred = preferredBaseUrl
         // Cloudbeds documents getDashboard primarily on v1.2 while v1.3 mirrors many endpoints
-        val hostOrdered = if (preferred != null && preferred.contains("hotels.cloudbeds.com")) {
+        return if (preferred != null && preferred.contains("hotels.cloudbeds.com")) {
             listOf(
                 "https://hotels.cloudbeds.com/api/v1.2",
                 "https://hotels.cloudbeds.com/api/v1.3",
                 "https://api.cloudbeds.com/api/v1.2",
                 "https://api.cloudbeds.com/api/v1.3"
             )
-        } else if (baseUrl == "https://api.cloudbeds.com/api/v1.3") {
+        } else {
             listOf(
                 "https://api.cloudbeds.com/api/v1.3",
                 "https://api.cloudbeds.com/api/v1.2",
                 "https://hotels.cloudbeds.com/api/v1.2",
                 "https://hotels.cloudbeds.com/api/v1.3"
             )
-        } else {
-            orderedBaseUrls()
-        }
-        return if (baseUrl == "https://api.cloudbeds.com/api/v1.3") {
-            hostOrdered.distinct()
-        } else {
-            orderedBaseUrls()
         }
     }
 
