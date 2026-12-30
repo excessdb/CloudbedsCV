@@ -12,8 +12,13 @@ import com.example.data.model.RoomTypeInfo
 import com.example.data.remote.CloudbedsApiClient
 import com.example.data.remote.CloudbedsMcpClient
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -28,6 +33,12 @@ open class CloudbedsRepository(
         const val DEFAULT_PROPERTY_ID = "177810"
     }
 
+    private class InFlightLookup(
+        val key: String,
+        val deferred: Deferred<Result<PropertySummary>>,
+        var activeWaiters: Int = 0
+    )
+
     @Volatile
     private var cachedProperty: PropertySummary? = null
 
@@ -35,9 +46,10 @@ open class CloudbedsRepository(
     private var manualPropertyId: String? =
         CloudbedsApiClient.resolveOptionalPropertyId() ?: DEFAULT_PROPERTY_ID
 
-    private val overrideGeneration = AtomicLong(0L)
+    private val propertyEpoch = AtomicLong(0L)
     private val propertyMutex = Mutex()
-    private val inFlightPropertyFetches = mutableMapOf<String, CompletableDeferred<Result<PropertySummary>>>()
+    private val lookupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightLookups = mutableMapOf<String, InFlightLookup>()
 
     open fun isApiKeyConfigured(): Boolean = apiClient.isApiKeyConfigured()
 
@@ -49,98 +61,94 @@ open class CloudbedsRepository(
 
     open fun setOverridePropertyId(propertyId: String) {
         val cleaned = propertyId.trim().takeIf { it.isNotBlank() }
-        overrideGeneration.incrementAndGet()
+        val previous = manualPropertyId
         manualPropertyId = cleaned
+        if (cleaned != previous) {
+            propertyEpoch.incrementAndGet()
+        }
         if (cleaned != cachedProperty?.propertyId) {
             cachedProperty = null
         }
     }
 
-    private data class PropertyFetchTicket(
-        val deferred: CompletableDeferred<Result<PropertySummary>>,
-        val isLeader: Boolean,
-        val key: String,
-        val targetId: String?,
-        val fallbackCachedId: String?,
-        val startGeneration: Long
-    )
-
     private suspend fun resolvePropertyDetails(forceRefresh: Boolean = false): Result<PropertySummary> {
-        val initialTargetId = manualPropertyId?.takeIf { it.isNotBlank() }
+        val fastTargetId = manualPropertyId?.takeIf { it.isNotBlank() }
         if (!forceRefresh) {
             cachedProperty?.takeIf {
-                it.propertyId.isNotBlank() && (initialTargetId == null || it.propertyId == initialTargetId)
+                it.propertyId.isNotBlank() && (fastTargetId == null || it.propertyId == fastTargetId)
             }?.let { return Result.success(it) }
         }
 
-        val ticket: PropertyFetchTicket = propertyMutex.withLock {
+        val lookup = propertyMutex.withLock {
             val targetId = manualPropertyId?.takeIf { it.isNotBlank() }
+            val startEpoch = propertyEpoch.get()
             if (!forceRefresh) {
                 cachedProperty?.takeIf {
                     it.propertyId.isNotBlank() && (targetId == null || it.propertyId == targetId)
                 }?.let { return Result.success(it) }
             }
-            val key = targetId.orEmpty()
-            val existing = inFlightPropertyFetches[key]
+
+            val lookupKey = targetId.orEmpty()
+            val existing = inFlightLookups[lookupKey]?.takeIf { it.deferred.isActive }
+
             if (existing != null) {
-                PropertyFetchTicket(
-                    deferred = existing,
-                    isLeader = false,
-                    key = key,
-                    targetId = targetId,
-                    fallbackCachedId = cachedProperty?.propertyId,
-                    startGeneration = overrideGeneration.get()
-                )
+                existing.activeWaiters++
+                existing
             } else {
-                val created = CompletableDeferred<Result<PropertySummary>>()
-                inFlightPropertyFetches[key] = created
-                PropertyFetchTicket(
-                    deferred = created,
-                    isLeader = true,
-                    key = key,
-                    targetId = targetId,
-                    fallbackCachedId = cachedProperty?.propertyId,
-                    startGeneration = overrideGeneration.get()
+                val requestPropertyId = targetId ?: cachedProperty?.propertyId
+                lateinit var created: InFlightLookup
+                val deferred = lookupScope.async(start = CoroutineStart.LAZY) {
+                    var result: Result<PropertySummary>? = null
+                    try {
+                        val fetched = apiClient.getHotelDetails(requestPropertyId)
+                        result = fetched
+                        fetched
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Result.failure<PropertySummary>(t).also { result = it }
+                    } finally {
+                        withContext(NonCancellable) {
+                            propertyMutex.withLock {
+                                if (inFlightLookups[lookupKey] === created) {
+                                    inFlightLookups.remove(lookupKey)
+                                }
+                                result?.getOrNull()?.let { summary ->
+                                    val currentTargetId = manualPropertyId?.takeIf { it.isNotBlank() }
+                                    if (currentTargetId == targetId && propertyEpoch.get() == startEpoch) {
+                                        cachedProperty = summary
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                created = InFlightLookup(
+                    key = lookupKey,
+                    deferred = deferred,
+                    activeWaiters = 1
                 )
+                inFlightLookups[lookupKey] = created
+                deferred.start()
+                created
             }
         }
 
-        if (!ticket.isLeader) {
-            return ticket.deferred.await()
-        }
-
-        var fetchResult: Result<PropertySummary>? = null
-        var failure: Throwable? = null
-        try {
-            val result = apiClient.getHotelDetails(ticket.targetId ?: ticket.fallbackCachedId)
-            fetchResult = result
-            return result
-        } catch (t: Throwable) {
-            failure = t
-            throw t
-        } finally {
+        return try {
+            lookup.deferred.await()
+        } catch (e: CancellationException) {
             withContext(NonCancellable) {
                 propertyMutex.withLock {
-                    if (inFlightPropertyFetches[ticket.key] === ticket.deferred) {
-                        inFlightPropertyFetches.remove(ticket.key)
+                    lookup.activeWaiters--
+                    if (lookup.activeWaiters <= 0) {
+                        if (inFlightLookups[lookup.key] === lookup) {
+                            inFlightLookups.remove(lookup.key)
+                        }
+                        lookup.deferred.cancel()
                     }
-                    val fetched = fetchResult?.getOrNull()
-                    if (fetched != null &&
-                        overrideGeneration.get() == ticket.startGeneration &&
-                        manualPropertyId?.takeIf { it.isNotBlank() } == ticket.targetId
-                    ) {
-                        cachedProperty = fetched
-                    }
-                }
-                val completedResult = fetchResult
-                if (completedResult != null) {
-                    ticket.deferred.complete(completedResult)
-                } else {
-                    ticket.deferred.completeExceptionally(
-                        failure ?: CancellationException("Property details fetch cancelled")
-                    )
                 }
             }
+            throw e
         }
     }
 
@@ -181,7 +189,7 @@ open class CloudbedsRepository(
     open suspend fun refreshConnectionStatus(): CloudbedsConnectionStatus {
         val keyConfigured = apiClient.isApiKeyConfigured()
         val property = if (keyConfigured) {
-            resolvePropertyDetails(forceRefresh = cachedProperty == null).getOrNull()
+            resolvePropertyDetails(forceRefresh = false).getOrNull()
         } else {
             null
         }

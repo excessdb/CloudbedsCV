@@ -129,7 +129,7 @@ class ConcurrencyAndStartupTest {
     }
 
     @Test
-    fun `leader cancellation in resolvePropertyDetails unblocks waiters and clears in-flight slot`() = runBlocking {
+    fun `cancelling all waiters in resolvePropertyDetails cancels underlying OkHttp call and clears in-flight slot`() = runBlocking {
         val attempts = AtomicInteger(0)
         val firstAttemptStarted = CountDownLatch(1)
         val firstAttemptCanceled = CountDownLatch(1)
@@ -163,26 +163,26 @@ class ConcurrencyAndStartupTest {
         )
         repository.setOverridePropertyId("177810")
 
-        val leader = launch(Dispatchers.Default) {
+        val caller1 = launch(Dispatchers.Default) {
             repository.getPropertyDetails()
         }
         assertTrue(firstAttemptStarted.await(2, TimeUnit.SECONDS))
 
-        val waiter = async(Dispatchers.Default) {
-            runCatching { repository.getPropertyDetails() }
+        val caller2 = launch(Dispatchers.Default) {
+            repository.getPropertyDetails()
         }
-        // Give waiter time to attach to the in-flight CompletableDeferred
+        // Give caller2 time to attach to the in-flight lookup
         Thread.sleep(50L)
 
-        leader.cancel()
-        leader.join()
-        assertTrue(firstAttemptCanceled.await(2, TimeUnit.SECONDS))
+        // Cancelling only caller1 must not cancel the shared OkHttp call while caller2 is still waiting
+        caller1.cancel()
+        caller1.join()
+        assertFalse("Shared OkHttp call must stay active while caller2 is still waiting", firstAttemptCanceled.await(50, TimeUnit.MILLISECONDS))
 
-        val waiterOutcome = waiter.await()
-        assertTrue(
-            "Waiter should fail with CancellationException instead of hanging",
-            waiterOutcome.exceptionOrNull() is CancellationException
-        )
+        // Cancelling the last waiter must cancel the underlying OkHttp call and clear the in-flight slot
+        caller2.cancel()
+        caller2.join()
+        assertTrue("Underlying OkHttp call must be cancelled once all waiters cancel", firstAttemptCanceled.await(2, TimeUnit.SECONDS))
 
         // Subsequent call must not be stuck on a stale slot and should succeed
         val recovered = repository.getPropertyDetails()
