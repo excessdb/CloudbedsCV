@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import androidx.activity.ComponentDialog
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -8,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.BedDeskActionPlan
@@ -30,11 +32,14 @@ import com.example.ui.screens.PmsChatScreen
 import com.example.ui.theme.BedDeskTheme
 import com.example.viewmodel.PmsChatViewModel
 import com.example.viewmodel.StreamingReplyState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -46,6 +51,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
 import java.util.concurrent.TimeUnit
 
@@ -109,6 +115,33 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithTag("reservations_list_card").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("reservation_card_RES-101").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `search reservations action sheet dismisses cleanly on back press`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("quick_search_chip").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("search_guest_name_input").assertIsDisplayed()
+
+        val sheetDialog = ShadowDialog.getLatestDialog() as ComponentDialog
+        composeTestRule.runOnUiThread {
+            sheetDialog.onBackPressedDispatcher.onBackPressed()
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("search_guest_name_input").assertDoesNotExist()
+        assertNull(viewModel.uiState.value.activeSheet)
     }
 
     @Test
@@ -315,6 +348,95 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `processing indicator auto-scrolls chat list to last item`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val planGate = CompletableDeferred<Unit>()
+        val fakeAi = FakeAiOrchestrator(
+            planGate = planGate,
+            nextPlan = BedDeskActionPlan(
+                intent = PmsIntent.GENERAL_REPLY,
+                assistantMessage = "All set."
+            )
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, fakeAi)
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Initial welcome view with one message stays at the top
+        composeTestRule.onNodeWithText("Cloudbeds Operations Desk").assertIsDisplayed()
+
+        // Send a multi-line prompt while the AI planner is suspended so processing_indicator mounts below the fold
+        val prompt = (1..12).joinToString("\n") { "Check room status item $it for today's shift." }
+        composeTestRule.onNodeWithTag("chat_input_field").performTextInput(prompt)
+        composeTestRule.onNodeWithTag("send_message_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // processing_indicator should be scrolled into view automatically without performScrollTo()
+        composeTestRule.onNodeWithTag("processing_indicator").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Cloudbeds Operations Desk").assertDoesNotExist()
+
+        planGate.complete(Unit)
+        composeTestRule.waitForIdle()
+    }
+
+    @Test
+    fun `streaming reply updates auto-scroll to bottom and respect manual scroll away`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val streamChunks = MutableSharedFlow<String>(extraBufferCapacity = 8)
+        val fakeAi = FakeAiOrchestrator(
+            nextPlan = BedDeskActionPlan(
+                intent = PmsIntent.GENERAL_REPLY,
+                assistantMessage = "Starting live summary..."
+            ),
+            customStreamFlow = streamChunks.take(3)
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, fakeAi)
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("chat_input_field").performTextInput("Give me a detailed shift briefing")
+        composeTestRule.onNodeWithTag("send_message_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // Emit growing multi-line streaming delta chunks without changing messages.size
+        val delta1 = (1..10).joinToString("\n") { "Briefing line $it: Room 10$it ready for arrival." }
+        streamChunks.tryEmit(delta1)
+        ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS)
+        composeTestRule.waitForIdle()
+
+        val delta2 = "\n" + (11..20).joinToString("\n") { "Briefing line $it: VIP amenity scheduled." }
+        streamChunks.tryEmit(delta2)
+        ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS)
+        composeTestRule.waitForIdle()
+
+        // The list should stay scrolled to the bottom item (processing_indicator) automatically
+        composeTestRule.onNodeWithTag("processing_indicator").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Cloudbeds Operations Desk").assertDoesNotExist()
+
+        // Scroll away to the top of the list and emit another streaming delta chunk
+        composeTestRule.onNodeWithTag("chat_message_list").performScrollToIndex(0)
+        composeTestRule.waitForIdle()
+
+        val delta3 = "\nFinal shift note: Night audit begins at 11 PM."
+        streamChunks.tryEmit(delta3)
+        ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS)
+        composeTestRule.waitForIdle()
+
+        // Auto-scroll should skip while scrolled away, keeping the top hero banner visible
+        composeTestRule.onNodeWithText("Cloudbeds Operations Desk").assertIsDisplayed()
+    }
+
+    @Test
     fun `general reply coalesces rapid delta chunks without per-chunk uiState list copies and commits final text`() {
         val fakeRepo = FakeCloudbedsRepository()
         val deltas = listOf("Occupancy ", "is ", "75% ", "with ", "5 rooms available.")
@@ -503,7 +625,9 @@ private class FakeAiOrchestrator(
         assistantMessage = "Ready to assist."
     ),
     private val planQueue: ArrayDeque<BedDeskActionPlan> = ArrayDeque(),
+    private val planGate: CompletableDeferred<Unit>? = null,
     private val streamDeltas: List<String>? = null,
+    private val customStreamFlow: Flow<String>? = null,
     private val streamFlowProvider: ((String) -> Flow<String>)? = null
 ) : BedDeskAiOrchestrator() {
     override suspend fun planManagerAction(
@@ -514,12 +638,16 @@ private class FakeAiOrchestrator(
         activeDraft: BookingDraft?,
         recentReservations: List<ReservationSummary>,
         adminSettings: AdminAutomationSettings
-    ): Result<BedDeskActionPlan> = Result.success(
-        if (planQueue.isNotEmpty()) planQueue.removeFirst() else nextPlan
-    )
+    ): Result<BedDeskActionPlan> {
+        planGate?.await()
+        return Result.success(
+            if (planQueue.isNotEmpty()) planQueue.removeFirst() else nextPlan
+        )
+    }
 
     override fun streamConciseReply(prompt: String): Flow<String> =
         streamFlowProvider?.invoke(prompt)
+            ?: customStreamFlow
             ?: (streamDeltas ?: listOf(nextPlan.assistantMessage)).asFlow()
 }
 
