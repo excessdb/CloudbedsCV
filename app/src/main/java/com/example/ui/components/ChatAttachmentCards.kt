@@ -1047,6 +1047,7 @@ fun PaymentReceiptAttachmentCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f)),
         modifier = Modifier
             .fillMaxWidth()
+            .politeLiveRegion(mergeDescendants = true)
             .testTag("payment_receipt_card")
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -1240,6 +1241,7 @@ fun SimpleInfoAttachmentCard(
         border = BorderStroke(1.dp, border),
         modifier = Modifier
             .fillMaxWidth()
+            .statusLiveRegion(isError = isError, mergeDescendants = true)
             .testTag(if (isError) "error_info_card" else "info_card")
     ) {
         Row(

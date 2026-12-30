@@ -97,6 +97,9 @@ import com.example.ui.components.ReservationCard
 import com.example.ui.components.ReservationsListAttachmentCard
 import com.example.ui.components.SearchReservationsSheet
 import com.example.ui.components.SimpleInfoAttachmentCard
+import com.example.ui.components.chatMessageBubbleSemantics
+import com.example.ui.components.formatAssistantReplyAnnouncement
+import com.example.ui.components.politeLiveRegion
 import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
@@ -131,6 +134,25 @@ private fun PmsChatScreenContent(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
+    val latestAssistantMessage = remember(uiState.messages) {
+        uiState.messages.lastOrNull {
+            it.sender == MessageSender.ASSISTANT && !it.isStreaming && it.text.isNotBlank()
+        }
+    }
+    val initialAssistantMessageId = remember { latestAssistantMessage?.id }
+    var announcedAssistantMessageId by remember { mutableStateOf<String?>(null) }
+    var latestAssistantAnnouncement by remember { mutableStateOf("") }
+
+    LaunchedEffect(latestAssistantMessage?.id) {
+        val message = latestAssistantMessage ?: return@LaunchedEffect
+        if (message.id != initialAssistantMessageId && message.id != announcedAssistantMessageId) {
+            announcedAssistantMessageId = message.id
+            latestAssistantAnnouncement = formatAssistantReplyAnnouncement(
+                text = message.text,
+                toolBadge = message.toolBadge
+            )
+        }
+    }
 
     val lastMessage = uiState.messages.lastOrNull()
     val lastMessageTextLength = lastMessage?.text?.length ?: 0
@@ -225,6 +247,17 @@ private fun PmsChatScreenContent(
                     }
                 }
 
+                // Dedicated polite live-region host for new assistant replies outside LazyColumn
+                Box(
+                    modifier = Modifier
+                        .size(0.dp)
+                        .testTag("assistant_reply_live_region")
+                        .politeLiveRegion()
+                        .semantics {
+                            contentDescription = latestAssistantAnnouncement
+                        }
+                )
+
                 // Chat stream
                 LazyColumn(
                     state = listState,
@@ -302,6 +335,7 @@ private fun PmsChatScreenContent(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier
                                     .padding(vertical = 4.dp)
+                                    .politeLiveRegion(mergeDescendants = true)
                                     .testTag("processing_indicator")
                             ) {
                                 CircularProgressIndicator(
@@ -855,7 +889,7 @@ private fun ActiveContextRibbon(
 }
 
 @Composable
-private fun ChatMessageRow(
+internal fun ChatMessageRow(
     message: ChatMessage,
     isProcessing: Boolean,
     onCheckIn: (com.example.data.model.ReservationSummary) -> Unit,
@@ -889,7 +923,10 @@ private fun ChatMessageRow(
                 MaterialTheme.colorScheme.surface
             },
             border = if (isUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            modifier = Modifier.widthIn(max = 620.dp)
+            modifier = Modifier
+                .widthIn(max = 620.dp)
+                .chatMessageBubbleSemantics(message.sender)
+                .testTag("chat_message_bubble_${message.id}")
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 if (!isUser && !message.toolBadge.isNullOrBlank()) {
@@ -929,6 +966,14 @@ private fun ChatMessageRow(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.75f),
                         modifier = Modifier.align(Alignment.End)
+                    )
+                } else if (message.toolBadge.isNullOrBlank() && message.timestampLabel.isNotBlank()) {
+                    Spacer(
+                        modifier = Modifier
+                            .size(0.dp)
+                            .semantics {
+                                contentDescription = message.timestampLabel
+                            }
                     )
                 }
             }

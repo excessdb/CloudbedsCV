@@ -107,7 +107,10 @@ fun OperationsSummaryDashboard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = if (errorMessage != null && summary == null) 2 else 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .politeLiveRegion(mergeDescendants = true)
+                            .testTag("dashboard_status_subtitle")
                     )
                 }
 
@@ -115,7 +118,13 @@ fun OperationsSummaryDashboard(
                     IconButton(
                         onClick = onRefresh,
                         enabled = !isLoading,
-                        modifier = Modifier.testTag("dashboard_refresh_button")
+                        modifier = Modifier
+                            .testTag("dashboard_refresh_button")
+                            .loadingActionSemantics(
+                                actionLabel = "Refresh daily dashboard",
+                                isLoading = isLoading,
+                                loadingStateDescription = "Refreshing daily dashboard"
+                            )
                     ) {
                         if (isLoading) {
                             CircularProgressIndicator(
@@ -125,7 +134,7 @@ fun OperationsSummaryDashboard(
                         } else {
                             Icon(
                                 imageVector = Icons.Default.Refresh,
-                                contentDescription = "Refresh daily dashboard"
+                                contentDescription = null
                             )
                         }
                     }
