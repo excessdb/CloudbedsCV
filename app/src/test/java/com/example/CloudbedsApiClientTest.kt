@@ -501,6 +501,25 @@ class CloudbedsApiClientTest {
     }
 
     @Test
+    fun `sameRootCause matches colon-prefixed messages case-insensitively and rejects blanks`() {
+        assertTrue(
+            CloudbedsApiClient.sameRootCause(
+                "Cloudbeds getDashboard failed (HTTP 401): Invalid API key",
+                "Cloudbeds getHotelDetails failed (HTTP 401):  invalid api key "
+            )
+        )
+        assertTrue(CloudbedsApiClient.sameRootCause("Invalid API key", "invalid api key"))
+        assertFalse(
+            CloudbedsApiClient.sameRootCause(
+                "Cloudbeds getDashboard failed (HTTP 401): Invalid API key",
+                "Cloudbeds getHotelDetails failed (HTTP 400): Missing propertyID"
+            )
+        )
+        assertFalse(CloudbedsApiClient.sameRootCause("", ""))
+        assertFalse(CloudbedsApiClient.sameRootCause("getDashboard:   ", "getHotelDetails:   "))
+    }
+
+    @Test
     fun `combineDistinctErrorMessages deduplicates matching root causes, contained messages, and blank inputs`() {
         assertEquals(
             "Cloudbeds getDashboard failed (HTTP 401): Invalid API key",

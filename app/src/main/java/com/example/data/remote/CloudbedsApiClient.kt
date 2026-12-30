@@ -73,7 +73,7 @@ class CloudbedsApiClient(
             readBuildConfigStringField("CLOUDBEDS_PROPERTY_ID")
                 .takeIf { it.isNotBlank() && !it.startsWith("MY_") }
 
-        private fun sameRootCause(a: String, b: String): Boolean {
+        internal fun sameRootCause(a: String, b: String): Boolean {
             val normA = a.substringAfter(":", a).trim()
             val normB = b.substringAfter(":", b).trim()
             return normA.isNotBlank() && normA.equals(normB, ignoreCase = true)
@@ -708,14 +708,10 @@ class CloudbedsApiClient(
         endDate: String? = null
     ): Result<List<RatePlan>> = withContext(Dispatchers.IO) {
         runCatching {
-            val effectiveStart = startDate?.trim()?.takeIf { it.isNotBlank() }
-                ?: PmsDateUtils.todayIso()
-            val candidateEnd = endDate?.trim()?.takeIf { it.isNotBlank() }
-            val effectiveEnd = if (candidateEnd != null && candidateEnd > effectiveStart) {
-                candidateEnd
-            } else {
-                PmsDateUtils.addDaysIso(effectiveStart, 1)
-            }
+            val (effectiveStart, effectiveEnd) = PmsDateUtils.normalizeIsoDateRange(
+                startDate = startDate,
+                endDate = endDate
+            )
             val params = buildMap {
                 if (!propertyId.isNullOrBlank()) put("propertyID", propertyId)
                 put("startDate", effectiveStart)
