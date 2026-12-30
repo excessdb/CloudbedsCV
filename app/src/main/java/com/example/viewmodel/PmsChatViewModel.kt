@@ -50,6 +50,7 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -60,6 +61,11 @@ data class StreamingReplyState(
     val messageId: String? = null,
     val text: String = ""
 )
+
+private val timeLabelFormatter = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat =
+        SimpleDateFormat("HH:mm", Locale.US)
+}
 
 class PmsChatViewModel(
     private val repository: CloudbedsRepository = CloudbedsRepository(),
@@ -82,6 +88,9 @@ class PmsChatViewModel(
         )
     )
     val uiState: StateFlow<PmsChatUiState> = _uiState.asStateFlow()
+
+    private val _inputText = MutableStateFlow("")
+    val inputText: StateFlow<String> = _inputText.asStateFlow()
 
     private val _streamingReplyState = MutableStateFlow(StreamingReplyState())
     val streamingReplyState: StateFlow<StreamingReplyState> = _streamingReplyState.asStateFlow()
@@ -111,7 +120,7 @@ class PmsChatViewModel(
     }
 
     fun updateInputText(text: String) {
-        _uiState.update { it.copy(inputText = text) }
+        _inputText.value = text
     }
 
     fun openSheet(sheet: ActiveSheet) {
@@ -343,9 +352,12 @@ class PmsChatViewModel(
     }
 
     fun sendUserMessage(overrideText: String? = null) {
-        val text = (overrideText ?: _uiState.value.inputText).trim()
+        val text = (overrideText ?: _inputText.value).trim()
         if (text.isBlank() || _uiState.value.isProcessing) return
 
+        if (overrideText == null) {
+            _inputText.value = ""
+        }
         _uiState.update { state ->
             val canceledMessages = if (state.pendingAction != null) {
                 markPendingCardStatus(state.messages, state.pendingAction.actionId, PendingActionStatus.CANCELED)
@@ -354,7 +366,6 @@ class PmsChatViewModel(
             }
             state.copy(
                 messages = canceledMessages,
-                inputText = if (overrideText == null) "" else state.inputText,
                 pendingAction = null,
                 isProcessing = true
             )
@@ -2203,6 +2214,9 @@ class PmsChatViewModel(
     private fun nextPropertyDate(isoDate: String): String =
         PmsDateUtils.addDaysIso(isoDate, 1)
 
-    private fun nowLabel(): String =
-        SimpleDateFormat("HH:mm", Locale.US).format(Date())
+    private fun nowLabel(): String {
+        val fmt = requireNotNull(timeLabelFormatter.get())
+        fmt.timeZone = TimeZone.getDefault()
+        return fmt.format(Date())
+    }
 }

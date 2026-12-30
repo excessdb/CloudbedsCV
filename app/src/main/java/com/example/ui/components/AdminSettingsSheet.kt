@@ -97,7 +97,7 @@ fun AdminSettingsSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
+                    SectionHeading(
                         text = "Admin Settings",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
@@ -206,7 +206,7 @@ fun AdminSettingsSheet(
             Spacer(modifier = Modifier.height(16.dp))
 
             // 3. Assistant Tone & Policy Notes
-            Text(
+            SectionHeading(
                 text = "Assistant Tone",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
@@ -306,7 +306,7 @@ fun AdminSettingsSheet(
                     .testTag("admin_quick_slash_commands_card")
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
-                    Text(
+                    SectionHeading(
                         text = "Quick Slash Commands",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
@@ -372,23 +372,15 @@ private fun AdminSectionHeader(
     icon: ImageVector,
     title: String
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp)
-        )
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-    }
+    SectionHeading(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface,
+        leadingIcon = icon,
+        leadingIconTint = MaterialTheme.colorScheme.primary,
+        leadingIconSize = 18.dp
+    )
 }
 
 @Composable
