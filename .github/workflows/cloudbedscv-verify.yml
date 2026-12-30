@@ -1,0 +1,58 @@
+name: CloudbedsCV verification
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+    paths: ['.github/workflows/cloudbedscv-verify.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cloudbedscv-verify-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Identify tested revision
+        run: git log -1 --format='%H %T %P'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+      - name: Prepare isolated debug build
+        run: |
+          sdkmanager 'platforms;android-36.1'
+          : > .env
+          touch .env.example
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 30 -dname 'CN=CI Debug'
+          fi
+      - name: Build and run Android tests
+        run: gradle --no-daemon --max-workers=2 :app:assembleDebug :app:testDebugUnitTest
+      - name: Verify Android test reports
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          reports = [ET.parse(f).getroot() for f in glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')]
+          count = sum(int(r.get('tests',0))-int(r.get('skipped',0)) for r in reports)
+          print(f'{count} Android tests executed')
+          if not count or any(int(r.get('failures',0))+int(r.get('errors',0)) for r in reports):
+              raise SystemExit(1)
+          PY
+      - name: Run proxy tests if present
+        run: |
+          if test -f backend-proxy/package.json; then
+            cd backend-proxy
+            if test -f package-lock.json; then npm ci --ignore-scripts; fi
+            npm test
+          fi
