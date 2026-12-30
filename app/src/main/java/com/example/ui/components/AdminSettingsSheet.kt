@@ -1,11 +1,11 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,9 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -47,7 +45,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -156,7 +153,6 @@ fun AdminSettingsSheet(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .alpha(if (bookingControlsEnabled) 1f else 0.45f)
                     .testTag("admin_booking_policy_card")
             ) {
                 Column(modifier = Modifier.padding(vertical = 8.dp)) {
@@ -164,80 +160,48 @@ fun AdminSettingsSheet(
                         text = "When requested bed setup is unavailable",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                        modifier = Modifier
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .alpha(if (bookingControlsEnabled) 1f else 0.45f)
                     )
-                    RoomSubstitutionPolicy.entries.forEachIndexed { index, policy ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(
-                                    enabled = bookingControlsEnabled,
-                                    role = Role.RadioButton,
-                                    onClick = {
-                                        onUpdateSettings(settings.copy(roomSubstitutionPolicy = policy))
-                                    }
-                                )
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = policy.label,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            RadioButton(
+                    AccessibleRadioGroup(
+                        testTag = "admin_room_substitution_policy_group"
+                    ) {
+                        RoomSubstitutionPolicy.entries.forEachIndexed { index, policy ->
+                            AccessibleRadioRow(
+                                title = policy.label,
                                 selected = settings.roomSubstitutionPolicy == policy,
                                 enabled = bookingControlsEnabled,
                                 onClick = {
                                     onUpdateSettings(settings.copy(roomSubstitutionPolicy = policy))
                                 },
-                                modifier = Modifier.testTag("admin_policy_${policy.name}")
+                                testTag = "admin_policy_${policy.name}",
+                                controlAtEnd = true,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                             )
-                        }
-                        if (index < RoomSubstitutionPolicy.entries.lastIndex) {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
-                            )
+                            if (index < RoomSubstitutionPolicy.entries.lastIndex) {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                                )
+                            }
                         }
                     }
                     HorizontalDivider(
                         modifier = Modifier.padding(vertical = 4.dp),
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Instant Booking for Exact Matches",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Substitutions always require manager confirmation",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Switch(
-                            checked = settings.autoBookExactMatches,
-                            enabled = bookingControlsEnabled,
-                            onCheckedChange = {
-                                onUpdateSettings(settings.copy(autoBookExactMatches = it))
-                            },
-                            modifier = Modifier.testTag("admin_auto_book_toggle")
-                        )
-                    }
+                    AccessibleToggleRow(
+                        title = "Instant Booking for Exact Matches",
+                        subtitle = "Substitutions always require manager confirmation",
+                        checked = settings.autoBookExactMatches,
+                        enabled = bookingControlsEnabled,
+                        onCheckedChange = {
+                            onUpdateSettings(settings.copy(autoBookExactMatches = it))
+                        },
+                        testTag = "admin_auto_book_toggle",
+                        titleFontWeight = FontWeight.SemiBold,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                    )
                 }
             }
 
@@ -451,32 +415,14 @@ private fun AdminSettingToggleCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                modifier = Modifier.testTag(testTag)
-            )
-        }
+        AccessibleToggleRow(
+            title = title,
+            subtitle = subtitle,
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            testTag = testTag,
+            titleFontWeight = FontWeight.SemiBold,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+        )
     }
 }
