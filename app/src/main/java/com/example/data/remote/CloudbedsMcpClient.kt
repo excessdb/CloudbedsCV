@@ -21,19 +21,29 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 class CloudbedsMcpClient(
-    private val httpClient: OkHttpClient = CloudbedsApiClient.sharedHttpClient.newBuilder()
+    httpClient: OkHttpClient = CloudbedsApiClient.sharedHttpClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build(),
     private val mcpEndpoint: String = CloudbedsApiClient.resolveProxyMcpUrl(),
     private val authProvider: ProxyAuthProvider = FirebaseProxyAuthProvider()
 ) {
+    // Neither the staff token nor App Check may follow a redirect off the proxy.
+    private val httpClient = httpClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
     internal fun httpClientForTesting(): OkHttpClient = httpClient
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val requestCounter = AtomicInteger(1)
 
     @Volatile
     private var sessionId: String? = null
+
+    fun clearSession() {
+        sessionId = null
+    }
 
     fun endpointUrl(): String = mcpEndpoint
 
@@ -69,11 +79,46 @@ class CloudbedsMcpClient(
         }.onFailure { if (it is CancellationException) throw it }
     }
 
-    suspend fun callTool(toolName: String, arguments: JSONObject): Result<String> =
+    companion object {
+        val READ_ONLY_TOOL_ALLOWLIST: Set<String> = setOf(
+            "search_docs",
+            "get_docs",
+            "list_endpoints",
+            "get_endpoint",
+            "get_dashboard",
+            "get_hotel_details",
+            "get_property_details",
+            "get_reservations",
+            "get_reservation",
+            "get_rate_plans",
+            "get_room_types",
+            "get_rooms"
+        )
+
+        fun isReadOnlyToolAllowed(toolName: String): Boolean {
+            val normalized = toolName.trim().lowercase()
+            return normalized.isNotBlank() && normalized in READ_ONLY_TOOL_ALLOWLIST
+        }
+    }
+
+    suspend fun callTool(
+        toolName: String,
+        arguments: JSONObject,
+        confirmedByManager: Boolean = false
+    ): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
+                val normalizedName = toolName.trim()
+                if (normalizedName.isBlank()) {
+                    error("MCP tool name cannot be blank.")
+                }
+                if (!confirmedByManager && !isReadOnlyToolAllowed(normalizedName)) {
+                    throw SecurityException(
+                        "MCP tool '$normalizedName' is not in the read-only allowlist and requires explicit manager confirmation."
+                    )
+                }
                 val params = JSONObject().apply {
-                    put("name", toolName)
+                    put("name", normalizedName)
                     put("arguments", arguments)
                 }
                 val response = sendJsonRpc("tools/call", params)
@@ -98,7 +143,7 @@ class CloudbedsMcpClient(
 
     private suspend fun sendJsonRpc(method: String, params: JSONObject): JSONObject {
         val targetUrl = mcpEndpoint.trim()
-        if (targetUrl.isBlank()) {
+        if (!CloudbedsApiClient.isSecureProxyUrl(targetUrl)) {
             throw ProxyAuthException(
                 message = "PMS_PROXY_BASE_URL is not configured for MCP requests.",
                 reason = ProxyAuthException.Reason.PROXY_NOT_CONFIGURED
@@ -114,7 +159,7 @@ class CloudbedsMcpClient(
 
         val initialTokens = authProvider.getAuthTokens(forceRefresh = false)
         val firstResponse = executeMcpCall(targetUrl, payload.toString(), initialTokens)
-        if (firstResponse.code == 401) {
+        if (firstResponse.code == 401 && (method != "tools/call" || isReadOnlyToolAllowed(params.optString("name")))) {
             val refreshedTokens = authProvider.getAuthTokens(forceRefresh = true)
             val retryResponse = executeMcpCall(targetUrl, payload.toString(), refreshedTokens)
             return handleMcpResponse(retryResponse)
@@ -193,7 +238,7 @@ class CloudbedsMcpClient(
             if (response.code == 403) {
                 error("MCP access denied (HTTP 403): verify that your signed-in staff account is authorized.")
             }
-            error("MCP HTTP ${response.code}: ${response.bodyText.take(240)}")
+            error("MCP HTTP ${response.code}: proxy request failed.")
         }
         return parseMcpBody(response.bodyText)
     }

@@ -4,18 +4,19 @@
     <string name="cd_send_message">Send message</string>
     <string name="cd_search_reservations">Search reservations</string>
     <string name="cd_rate_plans">View rate plans</string>
-    <string name="cd_mcp_status">Connection and MCP status</string>
+    <string name="cd_mcp_status">Property connection status</string>
     <string name="cd_admin_settings">Advanced admin settings</string>
     <string name="cd_clear_context">Clear selected context</string>
+    <string name="cd_dismiss_welcome_banner">Dismiss welcome banner</string>
+    <string name="cd_clear_rate_plan">Clear selected rate plan</string>
+    <string name="cd_clear_booking_draft">Clear booking draft</string>
     <string name="cd_close_sheet">Close panel</string>
     <string name="label_chat_input">Message BedDesk</string>
     <string name="hint_chat_input">Ask BedDesk to search, book, check in, or bill…</string>
-    <string name="secrets_missing_banner">PMS backend proxy or staff sign-in required. Configure PMS_PROXY_BASE_URL and sign in with an authorized staff account to connect to your live property.</string>
-    <string name="api_status_ready">API Ready</string>
-    <string name="api_status_missing">API Key Missing</string>
-    <string name="connection_mode_mcp_live">MCP Live</string>
-    <string name="connection_mode_cloudbeds_api">Cloudbeds API</string>
-    <string name="cd_connection_status_summary">Connection status: %1$s, %2$s, %3$s</string>
+    <string name="secrets_missing_banner">Open Property Connection to check setup and sign in as staff.</string>
+    <string name="api_status_ready">Connected</string>
+    <string name="api_status_missing">Connection needed</string>
+    <string name="cd_connection_status_summary">Connection status: %1$s, %2$s</string>
     <string name="cd_occupancy_gauge">Room occupancy: %1$d%%, %2$d of %3$d rooms occupied</string>
     <string name="cd_occupancy_gauge_empty">Room occupancy: 0%, no rooms configured</string>
 </resources>

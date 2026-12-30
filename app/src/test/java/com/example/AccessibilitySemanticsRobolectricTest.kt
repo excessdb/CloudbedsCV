@@ -3,6 +3,8 @@ package com.example
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
@@ -14,7 +16,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import com.example.ai.BedDeskActionPlan
 import com.example.ai.BedDeskAiOrchestrator
@@ -313,7 +314,8 @@ class AccessibilitySemanticsRobolectricTest {
         assertTrue(announcementAfterTurn2.contains("BedDesk"))
 
         // Scrolling back up to historical dashboard does not change the live-region announcement
-        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(1)
+        composeTestRule.onNode(hasScrollToIndexAction())
+            .performScrollToNode(hasTestTag("operations_summary_dashboard"))
         composeTestRule.onNodeWithTag("operations_summary_dashboard").assertIsDisplayed()
         composeTestRule.waitForIdle()
         val announcementAfterScroll = composeTestRule.onNodeWithTag("assistant_reply_live_region")
@@ -401,7 +403,9 @@ class AccessibilitySemanticsRobolectricTest {
                             onSelectBookingRatePlan = {},
                             onOpenBookingEditor = {},
                             onConfirmCreateBooking = {},
-                            onSelectRatePlan = {}
+                            onSelectRatePlan = {},
+                            onConfirmPendingAction = {},
+                            onCancelPendingAction = {}
                         )
                     }
                 }

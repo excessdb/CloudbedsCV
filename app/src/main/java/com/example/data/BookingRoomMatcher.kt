@@ -25,6 +25,27 @@ data class RoomQuoteMatch(
 
 object PmsDateUtils {
     private const val ISO_PATTERN = "yyyy-MM-dd"
+    private val ISO_DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
+    private const val MILLIS_PER_DAY = 24L * 60L * 60L * 1000L
+    private val utcTimeZone: TimeZone = TimeZone.getTimeZone("UTC")
+
+    private val utcIsoFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
+                isLenient = false
+                timeZone = utcTimeZone
+            }
+    }
+
+    private val localIsoFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat(ISO_PATTERN, Locale.US)
+    }
+
+    private val weekdayFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat("EEEE", Locale.US)
+    }
 
     fun todayIso(timezoneId: String? = null, now: Date = Date()): String {
         val fmt = isoFormatter(timezoneId)
@@ -33,23 +54,34 @@ object PmsDateUtils {
 
     fun todayWithWeekday(timezoneId: String? = null, now: Date = Date()): String {
         val dateStr = todayIso(timezoneId, now)
-        val dayFmt = SimpleDateFormat("EEEE", Locale.US).apply {
-            resolveTimeZone(timezoneId)?.let { timeZone = it }
+        val dayFmt = requireNotNull(weekdayFormatter.get()).apply {
+            timeZone = resolveTimeZone(timezoneId) ?: TimeZone.getDefault()
         }
         return "$dateStr (${dayFmt.format(now)})"
     }
 
+    fun parseIsoDateToUtcMillis(isoDate: String): Long? {
+        val cleaned = isoDate.trim()
+        if (!ISO_DATE_REGEX.matches(cleaned)) return null
+        return runCatching { requireNotNull(utcIsoFormatter.get()).parse(cleaned)?.time }.getOrNull()
+    }
+
+    fun isValidIsoDate(isoDate: String): Boolean =
+        parseIsoDateToUtcMillis(isoDate) != null
+
+    fun isValidStayRange(checkInDate: String, checkOutDate: String): Boolean {
+        val startMillis = parseIsoDateToUtcMillis(checkInDate) ?: return false
+        val endMillis = parseIsoDateToUtcMillis(checkOutDate) ?: return false
+        return endMillis > startMillis
+    }
+
     fun addDaysIso(isoDate: String, days: Int): String {
-        val fmt = SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
-            isLenient = false
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
-        val parsed = runCatching { fmt.parse(isoDate.trim()) }.getOrNull() ?: Date()
-        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-            time = parsed
+        val parsedMillis = parseIsoDateToUtcMillis(isoDate)
+        val cal = Calendar.getInstance(utcTimeZone).apply {
+            time = if (parsedMillis != null) Date(parsedMillis) else Date()
             add(Calendar.DAY_OF_MONTH, days)
         }
-        return fmt.format(cal.time)
+        return requireNotNull(utcIsoFormatter.get()).format(cal.time)
     }
 
     fun normalizeIsoDateRange(
@@ -69,23 +101,78 @@ object PmsDateUtils {
     }
 
     fun calculateNights(startDate: String, endDate: String): Int {
-        if (startDate.isBlank() || endDate.isBlank()) return 0
+        val startMillis = parseIsoDateToUtcMillis(startDate) ?: return 0
+        val endMillis = parseIsoDateToUtcMillis(endDate) ?: return 0
+        val diffMillis = endMillis - startMillis
+        return (diffMillis / MILLIS_PER_DAY).toInt().coerceAtLeast(0)
+    }
+
+    fun isoToUtcMillis(isoDate: String): Long? = parseIsoDateToUtcMillis(isoDate)
+
+    fun utcMillisToIso(millis: Long): String {
         val fmt = SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
-            isLenient = false
             timeZone = TimeZone.getTimeZone("UTC")
         }
-        val start = runCatching { fmt.parse(startDate.trim()) }.getOrNull() ?: return 0
-        val end = runCatching { fmt.parse(endDate.trim()) }.getOrNull() ?: return 0
-        val diffMillis = end.time - start.time
-        return (diffMillis / (24L * 60L * 60L * 1000L)).toInt().coerceAtLeast(0)
+        return fmt.format(Date(millis))
+    }
+
+    fun formatDisplayDate(isoDate: String): String {
+        val millis = isoToUtcMillis(isoDate) ?: return isoDate.trim()
+        val displayFmt = SimpleDateFormat("MMM d", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        return displayFmt.format(Date(millis))
+    }
+
+    fun formatDateRangeLabel(
+        startIso: String,
+        endIso: String,
+        showNights: Boolean = true
+    ): String {
+        val cleanStart = startIso.trim()
+        val cleanEnd = endIso.trim()
+        return when {
+            cleanStart.isBlank() && cleanEnd.isBlank() -> ""
+            cleanStart.isNotBlank() && cleanEnd.isBlank() -> "From ${formatDisplayDate(cleanStart)}"
+            cleanStart.isBlank() && cleanEnd.isNotBlank() -> "Until ${formatDisplayDate(cleanEnd)}"
+            cleanStart == cleanEnd -> formatDisplayDate(cleanStart)
+            else -> {
+                val startLabel = formatDisplayDate(cleanStart)
+                val endLabel = formatDisplayDate(cleanEnd)
+                val nights = calculateNights(cleanStart, cleanEnd)
+                if (showNights && nights > 0) {
+                    val nightWord = if (nights == 1) "night" else "nights"
+                    "$startLabel – $endLabel, $nights $nightWord"
+                } else {
+                    "$startLabel – $endLabel"
+                }
+            }
+        }
+    }
+
+    fun weekendRangeIso(todayIso: String): Pair<String, String> {
+        val millis = isoToUtcMillis(todayIso) ?: return todayIso to addDaysIso(todayIso, 2)
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            timeInMillis = millis
+        }
+        return when (cal.get(Calendar.DAY_OF_WEEK)) {
+            Calendar.FRIDAY -> todayIso to addDaysIso(todayIso, 2)
+            Calendar.SATURDAY -> todayIso to addDaysIso(todayIso, 1)
+            Calendar.SUNDAY -> todayIso to addDaysIso(todayIso, 1)
+            else -> {
+                val daysUntilFriday = (Calendar.FRIDAY - cal.get(Calendar.DAY_OF_WEEK) + 7) % 7
+                val friday = addDaysIso(todayIso, daysUntilFriday)
+                friday to addDaysIso(friday, 2)
+            }
+        }
     }
 
     fun formatCurrency(amount: Double, currencyCode: String): String =
         CurrencyFormatter.format(amount, currencyCode)
 
     private fun isoFormatter(timezoneId: String?): SimpleDateFormat =
-        SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
-            resolveTimeZone(timezoneId)?.let { timeZone = it }
+        requireNotNull(localIsoFormatter.get()).apply {
+            timeZone = resolveTimeZone(timezoneId) ?: TimeZone.getDefault()
         }
 
     private fun resolveTimeZone(timezoneId: String?): TimeZone? {
@@ -116,6 +203,19 @@ object BookingRoomMatcher {
         """\b(double\s+bed|full\s+bed|king|queen|studio|honeymoon)\b""",
         RegexOption.IGNORE_CASE
     )
+
+    private val defaultRatePlanComparator =
+        compareBy<RatePlan> { it.isDerived }
+            .thenBy { it.baseRate ?: Double.MAX_VALUE }
+
+    private val lowestRateCandidateComparator =
+        compareBy<CandidateRoom> { it.nightlyRate ?: Double.MAX_VALUE }
+            .thenBy { it.room.maxGuests }
+
+    private val higherPricedCandidateComparator =
+        compareByDescending<CandidateRoom> { it.nightlyRate ?: Double.NEGATIVE_INFINITY }
+            .thenByDescending { it.inferredBedCount ?: 0 }
+            .thenByDescending { it.room.maxGuests }
 
     fun inferBedCount(roomTypeName: String, description: String = ""): Int? =
         extractBedCount(roomTypeName, description, distinguishFourBeds = true)
@@ -166,14 +266,34 @@ object BookingRoomMatcher {
         val totalGuests = (adults + children).coerceAtLeast(1)
         val nights = PmsDateUtils.calculateNights(checkInDate, checkOutDate).coerceAtLeast(1)
 
+        val activePlans = ratePlans.filter { it.isActive }
+        val plansByRoomTypeId = activePlans
+            .filter { it.roomTypeId.isNotBlank() }
+            .groupBy { it.roomTypeId.lowercase(Locale.US) }
+        val plansByRoomTypeName = activePlans
+            .filter { it.roomTypeName.isNotBlank() }
+            .groupBy { it.roomTypeName.lowercase(Locale.US) }
+        val genericPlans = activePlans.filter { it.roomTypeId.isBlank() }
+
         val candidates = roomTypes.map { room ->
-            val matchingPlans = ratePlans.filter { plan ->
-                plan.isActive && (
-                    (plan.roomTypeId.isNotBlank() && plan.roomTypeId.equals(room.roomTypeId, ignoreCase = true)) ||
-                        (plan.roomTypeName.isNotBlank() && plan.roomTypeName.equals(room.roomTypeName, ignoreCase = true))
-                    )
-            }.ifEmpty {
-                ratePlans.filter { it.isActive && it.roomTypeId.isBlank() }
+            val idMatches = if (room.roomTypeId.isNotBlank()) {
+                plansByRoomTypeId[room.roomTypeId.lowercase(Locale.US)].orEmpty()
+            } else {
+                emptyList()
+            }
+            val nameMatches = if (room.roomTypeName.isNotBlank()) {
+                plansByRoomTypeName[room.roomTypeName.lowercase(Locale.US)].orEmpty()
+            } else {
+                emptyList()
+            }
+            val matchingPlans = when {
+                idMatches.isEmpty() && nameMatches.isEmpty() -> genericPlans
+                idMatches.isEmpty() -> nameMatches
+                nameMatches.isEmpty() -> idMatches
+                else -> LinkedHashSet<RatePlan>(idMatches.size + nameMatches.size).apply {
+                    addAll(idMatches)
+                    addAll(nameMatches)
+                }.toList()
             }
 
             val selectedPlan = if (explicitRatePlanQuery.isNotBlank()) {
@@ -183,9 +303,7 @@ object BookingRoomMatcher {
                         it.rateId.equals(explicitRatePlanQuery, ignoreCase = true)
                 } ?: matchingPlans.firstOrNull()
             } else {
-                matchingPlans
-                    .sortedWith(compareBy<RatePlan> { it.isDerived }.thenBy { it.baseRate ?: Double.MAX_VALUE })
-                    .firstOrNull()
+                matchingPlans.minWithOrNull(defaultRatePlanComparator)
             }
 
             val nightly = when {
@@ -250,20 +368,11 @@ object BookingRoomMatcher {
             }
 
             val chosen = when (substitutionPolicy) {
-                RoomSubstitutionPolicy.QUOTE_LOWEST_AVAILABLE -> fallbackPool
-                    .sortedWith(
-                        compareBy<CandidateRoom> { it.nightlyRate ?: Double.MAX_VALUE }
-                            .thenBy { it.room.maxGuests }
-                    )
-                    .first()
+                RoomSubstitutionPolicy.QUOTE_LOWEST_AVAILABLE ->
+                    fallbackPool.minWithOrNull(lowestRateCandidateComparator) ?: fallbackPool.first()
                 RoomSubstitutionPolicy.QUOTE_HIGHER_PRICED,
-                RoomSubstitutionPolicy.NOTIFY_ONLY -> fallbackPool
-                    .sortedWith(
-                        compareByDescending<CandidateRoom> { it.nightlyRate ?: Double.NEGATIVE_INFINITY }
-                            .thenByDescending { it.inferredBedCount ?: 0 }
-                            .thenByDescending { it.room.maxGuests }
-                    )
-                    .first()
+                RoomSubstitutionPolicy.NOTIFY_ONLY ->
+                    fallbackPool.minWithOrNull(higherPricedCandidateComparator) ?: fallbackPool.first()
             }
 
             val dateSpan = if (checkInDate.isNotBlank() && checkOutDate.isNotBlank()) {
@@ -314,9 +423,7 @@ object BookingRoomMatcher {
         }
 
         // 3. No specific bed preference — pick best available room for the guest count
-        val defaultChosen = capacityPool
-            .sortedWith(compareBy<CandidateRoom> { it.nightlyRate ?: Double.MAX_VALUE }.thenBy { it.room.maxGuests })
-            .first()
+        val defaultChosen = capacityPool.minWithOrNull(lowestRateCandidateComparator) ?: capacityPool.first()
         return defaultChosen.toQuoteMatch(nights = nights, isSubstitution = false, substitutionNote = "")
     }
 
@@ -332,9 +439,7 @@ object BookingRoomMatcher {
             else -> emptyList()
         }
         val targetPool = keywordMatches.ifEmpty { pool }
-        return targetPool
-            .sortedWith(compareBy<CandidateRoom> { it.nightlyRate ?: Double.MAX_VALUE }.thenBy { it.room.maxGuests })
-            .first()
+        return targetPool.minWithOrNull(lowestRateCandidateComparator) ?: targetPool.first()
     }
 
     private fun buildQuoteSnippet(

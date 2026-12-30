@@ -25,3 +25,9 @@
 -keep class com.example.ai.** { *; }
 -dontwarn okhttp3.**
 -dontwarn okio.**
+
+# The proxy URL and optional property selection are read via reflection.
+-keep class com.example.BuildConfig {
+    public static final java.lang.String PMS_PROXY_BASE_URL;
+    public static final java.lang.String CLOUDBEDS_PROPERTY_ID;
+}

@@ -142,4 +142,17 @@ class CloudbedsMcpClientTest {
         assertTrue(err is ProxyAuthException)
         assertEquals(ProxyAuthException.Reason.PROXY_NOT_CONFIGURED, (err as ProxyAuthException).reason)
     }
+
+    @Test
+    fun rejectsDirectDocsAndInsecureUrlsBeforeFetchingTokens() = runBlocking {
+        for (url in listOf("https://developers.cloudbeds.com/mcp", "http://proxy.example.test/mcp")) {
+            val client = CloudbedsMcpClient(
+                httpClient = OkHttpClient.Builder().addInterceptor { error("Unexpected network request") }.build(),
+                mcpEndpoint = url,
+                authProvider = StaffProxyFixture(signedIn = false)
+            )
+            val error = client.initializeAndListTools().exceptionOrNull()
+            assertEquals(ProxyAuthException.Reason.PROXY_NOT_CONFIGURED, (error as ProxyAuthException).reason)
+        }
+    }
 }

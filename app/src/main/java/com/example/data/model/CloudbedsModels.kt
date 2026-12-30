@@ -1,5 +1,8 @@
 package com.example.data.model
 
+import androidx.compose.runtime.Immutable
+import com.example.data.PmsDateUtils
+
 data class PropertySummary(
     val propertyId: String,
     val propertyName: String,
@@ -158,7 +161,7 @@ data class ReservationSearchFilter(
             val to = checkOutTo.ifBlank { "…" }
             parts += "Check-out: $from to $to"
         }
-        if (status.isNotBlank()) parts += "Status: $status"
+        if (status.isNotBlank()) parts += "Status: ${ReservationStatus.fromApi(status).displayLabel}"
         return if (parts.isEmpty()) "Recent reservations" else parts.joinToString(" • ")
     }
 }
@@ -210,7 +213,7 @@ data class BookingDraft(
             (guestEmail.isNotBlank() || guestPhone.isNotBlank())
 
     val isDatesComplete: Boolean
-        get() = checkInDate.isNotBlank() && checkOutDate.isNotBlank()
+        get() = PmsDateUtils.isValidStayRange(checkInDate, checkOutDate)
 
     val isRoomTypeSelected: Boolean
         get() = roomTypeId.isNotBlank()
@@ -226,6 +229,13 @@ data class BookingDraft(
             isRatePlanSelected
         ).count { it }
 
+    val requiredStepsCompletedCount: Int
+        get() = listOf(
+            isGuestComplete,
+            isDatesComplete,
+            isRoomTypeSelected
+        ).count { it }
+
     val isReadyToCreate: Boolean
         get() = isGuestComplete && isDatesComplete && isRoomTypeSelected
 
@@ -234,8 +244,21 @@ data class BookingDraft(
         if (guestFirstName.isBlank()) missing += "Guest first name"
         if (guestLastName.isBlank()) missing += "Guest last name"
         if (guestEmail.isBlank() && guestPhone.isBlank()) missing += "Guest email or phone"
-        if (checkInDate.isBlank()) missing += "Check-in date (YYYY-MM-DD)"
-        if (checkOutDate.isBlank()) missing += "Check-out date (YYYY-MM-DD)"
+        val checkInValid = PmsDateUtils.isValidIsoDate(checkInDate)
+        val checkOutValid = PmsDateUtils.isValidIsoDate(checkOutDate)
+        if (checkInDate.isBlank()) {
+            missing += "Check-in date (YYYY-MM-DD)"
+        } else if (!checkInValid) {
+            missing += "Valid check-in date (YYYY-MM-DD)"
+        }
+        if (checkOutDate.isBlank()) {
+            missing += "Check-out date (YYYY-MM-DD)"
+        } else if (!checkOutValid) {
+            missing += "Valid check-out date (YYYY-MM-DD)"
+        }
+        if (checkInValid && checkOutValid && !PmsDateUtils.isValidStayRange(checkInDate, checkOutDate)) {
+            missing += "Check-out date must be after check-in date"
+        }
         if (roomTypeId.isBlank()) missing += "Room type"
         return missing
     }
@@ -246,6 +269,7 @@ data class McpToolInfo(
     val description: String
 )
 
+@Immutable
 data class CloudbedsConnectionStatus(
     val apiKeyConfigured: Boolean,
     val maskedApiKey: String,
@@ -263,6 +287,7 @@ data class CloudbedsConnectionStatus(
     val authErrorMessage: String? = null
 )
 
+@Immutable
 data class DailyDashboardSummary(
     val dateLabel: String,
     val occupancyPercent: Float,
@@ -272,5 +297,7 @@ data class DailyDashboardSummary(
     val inHouseCount: Int,
     val arrivalsCount: Int,
     val departuresCount: Int,
-    val upcomingCheckIns: List<ReservationSummary>
+    val upcomingCheckIns: List<ReservationSummary>,
+    val departures: List<ReservationSummary> = emptyList(),
+    val inHouseGuests: List<ReservationSummary> = emptyList()
 )

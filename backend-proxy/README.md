@@ -10,13 +10,16 @@ Server-side proxy that keeps `CLOUDBEDS_API_KEY` (and any Cloudbeds OAuth creden
      ```js
      await admin.auth().setCustomUserClaims(uid, {
        role: "staff", // or "admin"
-       allowedPropertyIds: ["177810"]
+       allowedPropertyIds: ["101"]
      });
      ```
-   - Requests targeting any `propertyID` outside `allowedPropertyIds` are rejected with HTTP `403`.
+   - Both staff and admin accounts require an assigned property. Discovery returns only assigned properties. With a single assignment, the proxy can fill a missing property ID. Multi-property accounts must specify one for other PMS requests.
+   - Unknown routes, unsupported fields, duplicate parameters and conflicting property selectors fail closed. PMS writes use URL-encoded form bodies. Keep the explicit confirmation step in the app before sending a write.
 4. **Server-Side Secret Injection**:
    - `CLOUDBEDS_API_KEY` is read strictly from server-side environment / secret storage (e.g., Google Secret Manager on Cloud Run).
-   - Client Firebase tokens are stripped before forwarding to `https://api.cloudbeds.com/api/v1.3` (or `/api/v1.2`) and `https://developers.cloudbeds.com/mcp`.
+   - Only `https://api.cloudbeds.com` receives the server credential. The server pins both upstream destinations, strips Firebase headers and rejects redirects. The proxy marks responses as non-cacheable.
+   - The public documentation MCP service gets no API key, Firebase tokens or property headers. The proxy accepts initialization, tool listing and the documentation tools `search_docs`, `get_docs`, `list_endpoints` and `get_endpoint`. Send only public API topics to these tools. Keep all reservation details, guest data and credentials out of documentation queries.
+   - Restrict the server credential to the properties and operations needed by this deployment. Do not log request bodies, query strings or authentication headers. Configure infrastructure logging accordingly.
 
 ## Deploying to Cloud Run
 1. Store your rotated Cloudbeds API key in Google Secret Manager (e.g. `cloudbeds-api-key`).
