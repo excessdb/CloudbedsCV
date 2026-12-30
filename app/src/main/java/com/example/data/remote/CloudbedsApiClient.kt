@@ -6,6 +6,8 @@ import com.example.data.PmsDateUtils
 import com.example.data.model.BookingDraft
 import com.example.data.model.BookingSource
 import com.example.data.model.DailyDashboardSummary
+import com.example.data.model.FolioTransaction
+import com.example.data.model.FolioTransactionType
 import com.example.data.model.PaymentReceipt
 import com.example.data.model.PropertySummary
 import com.example.data.model.RatePlan
@@ -798,6 +800,22 @@ class CloudbedsApiClient(
         }
     }
 
+    suspend fun getTransactions(
+        reservationId: String,
+        propertyId: String? = null
+    ): Result<List<FolioTransaction>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanedReservationId = reservationId.trim()
+            require(cleanedReservationId.isNotEmpty()) { "Reservation ID is required to load a folio." }
+            val params = buildMap {
+                put("reservationID", cleanedReservationId)
+                if (!propertyId.isNullOrBlank()) put("propertyID", propertyId)
+            }
+            val json = getJson("getTransactions", params, allowEmptyResultError = true)
+            parseTransactionsJson(json, cleanedReservationId)
+        }
+    }
+
     suspend fun postPayment(
         reservationId: String,
         amount: Double,
@@ -1054,8 +1072,9 @@ class CloudbedsApiClient(
         private fun isEmptySearchMessage(msg: String): Boolean {
             val lower = msg.lowercase()
             return lower.contains("no reservation") ||
+                lower.contains("no transaction") ||
                 lower.contains("no records") ||
-                lower.contains("not found") && lower.contains("reservation")
+                (lower.contains("not found") && (lower.contains("reservation") || lower.contains("transaction")))
         }
 
         private fun isPropertyOrAccountAccessMessage(msg: String): Boolean {
@@ -1156,6 +1175,109 @@ class CloudbedsApiClient(
             if (!num.isNaN()) return num.toFloat()
         }
         return null
+    }
+
+    private fun parseTransactionsJson(
+        json: JSONObject,
+        fallbackReservationId: String
+    ): List<FolioTransaction> {
+        val rawArray = json.optJSONArray("data")
+            ?: json.optJSONObject("data")?.let { dataObj ->
+                dataObj.optJSONArray("transactions")
+                    ?: dataObj.optJSONArray("records")
+                    ?: dataObj.optJSONArray("items")
+            }
+            ?: json.optJSONArray("transactions")
+            ?: return emptyList()
+
+        val parsed = mutableListOf<IndexedValue<FolioTransaction>>()
+        for (i in 0 until rawArray.length()) {
+            val obj = rawArray.optJSONObject(i) ?: continue
+            val item = parseTransactionItemJson(obj, fallbackReservationId, i)
+            // Never display rows explicitly associated with another reservation.
+            if (!item.isDeleted && item.reservationId.trim() == fallbackReservationId) {
+                parsed += IndexedValue(i, item)
+            }
+        }
+
+        return parsed
+            .sortedWith(
+                compareBy<IndexedValue<FolioTransaction>>(
+                    { it.value.dateTime.isBlank() },
+                    { it.value.dateTime },
+                    { it.index }
+                )
+            )
+            .map { it.value }
+    }
+
+    private fun parseTransactionItemJson(
+        obj: JSONObject,
+        fallbackReservationId: String,
+        index: Int
+    ): FolioTransaction {
+        val txnId = obj.optNonNullString("transactionID")
+            .ifBlank { obj.optNonNullString("id") }
+            .ifBlank { obj.optNonNullString("paymentID") }
+            .ifBlank { "TXN-${index + 1}" }
+        val resId = obj.optNonNullString("reservationID", fallbackReservationId)
+            .ifBlank { fallbackReservationId }
+        val dateTime = obj.optNonNullString("transactionDateTime")
+            .ifBlank { obj.optNonNullString("transactionDateTimeUTC") }
+            .ifBlank { obj.optNonNullString("dateTime") }
+            .ifBlank { obj.optNonNullString("date") }
+            .ifBlank { obj.optNonNullString("createdAt") }
+        val description = obj.optNonNullString("description")
+            .ifBlank { obj.optNonNullString("itemDescription") }
+            .ifBlank { obj.optNonNullString("notes") }
+            .ifBlank { obj.optNonNullString("transactionCode") }
+            .ifBlank { "Folio item" }
+        val category = obj.optNonNullString("category")
+            .ifBlank { obj.optNonNullString("categoryName") }
+            .ifBlank { obj.optNonNullString("transactionCategory") }
+            .ifBlank { obj.optNonNullString("transactionCode") }
+        val rawAmount = obj.optDoubleOrNull("amount")
+            ?: obj.optDoubleOrNull("total")
+            ?: obj.optDoubleOrNull("value")
+            ?: 0.0
+        val currency = obj.optNonNullString("currency", "USD").ifBlank { "USD" }
+        val isDeleted = obj.optBoolean("isDeleted", false) ||
+            obj.optNonNullString("isDeleted").equals("true", ignoreCase = true) ||
+            obj.optNonNullString("isDeleted") == "1"
+
+        val typeSignal = listOf(
+            obj.optNonNullString("transactionType"),
+            obj.optNonNullString("transactionCategory"),
+            category,
+            description
+        ).joinToString(" ").lowercase()
+
+        val (txnType, isDebit) = when {
+            typeSignal.contains("refund") -> FolioTransactionType.REFUND to false
+            typeSignal.contains("payment") || typeSignal.contains("credit") ->
+                FolioTransactionType.PAYMENT to false
+            typeSignal.contains("tax") -> FolioTransactionType.TAX to (rawAmount >= 0.0)
+            typeSignal.contains("fee") -> FolioTransactionType.FEE to (rawAmount >= 0.0)
+            typeSignal.contains("adjust") || typeSignal.contains("discount") ->
+                FolioTransactionType.ADJUSTMENT to (rawAmount >= 0.0)
+            typeSignal.contains("debit") || typeSignal.contains("charge") || typeSignal.contains("room") ->
+                FolioTransactionType.CHARGE to (rawAmount >= 0.0)
+            rawAmount < 0.0 -> FolioTransactionType.PAYMENT to false
+            else -> FolioTransactionType.CHARGE to true
+        }
+
+        return FolioTransaction(
+            transactionId = txnId,
+            reservationId = resId,
+            dateTime = dateTime,
+            description = description,
+            category = category,
+            amount = kotlin.math.abs(rawAmount),
+            currency = currency,
+            transactionType = txnType,
+            isDebit = isDebit,
+            isDeleted = isDeleted
+        )
     }
 
     private fun parseReservationJson(obj: JSONObject): ReservationSummary {
