@@ -100,6 +100,7 @@ import com.example.ui.components.AccessibleOutlinedTextField
 import com.example.ui.components.AdminSettingsSheet
 import com.example.ui.components.ConnectionStatusSheet
 import com.example.ui.components.DashboardContent
+import com.example.ui.components.EditRatePlanSheet
 import com.example.ui.components.EditReservationSheet
 import com.example.ui.components.FolioDetailSheet
 import com.example.ui.components.GuidedBookingAttachmentCard
@@ -121,6 +122,7 @@ import com.example.ui.presenter.HospitalityCopyPresenter
 import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
+import com.example.ui.state.ErrorRecoveryAction
 import com.example.ui.state.LocalRecompositionTracker
 import com.example.ui.state.MessageSender
 import com.example.ui.state.PendingReservationAction
@@ -218,12 +220,19 @@ private fun PmsChatScreenContent(
     val onOpenBookingEditor = remember(viewModel) { { viewModel.openSheet(ActiveSheet.GuidedBookingEditor) } }
     val onConfirmCreateBooking = remember(viewModel) { { viewModel.submitBookingDraft() } }
     val onSelectRatePlan = remember(viewModel) { { plan: RatePlan -> viewModel.selectRatePlan(plan) } }
+    val onEditRatePlan = remember(viewModel) {
+        { plan: RatePlan -> viewModel.openSheet(ActiveSheet.EditRatePlan(plan)) }
+    }
     val onConfirmPendingAction = remember(viewModel) {
         { actionId: String -> viewModel.confirmPendingAction(actionId) }
     }
     val onCancelPendingAction = remember(viewModel) {
         { actionId: String -> viewModel.cancelPendingAction(actionId) }
     }
+    val onRetryError = remember(viewModel) {
+        { action: ErrorRecoveryAction -> viewModel.retryErrorAction(action) }
+    }
+    val onOpenConnectionSheet = remember(viewModel) { { viewModel.openSheet(ActiveSheet.ConnectionStatus) } }
 
     val lastMessage = uiState.messages.lastOrNull()
     val lastMessageTextLength = if (lastMessage != null && lastMessage.id == streamingReplyState.messageId) {
@@ -379,7 +388,8 @@ private fun PmsChatScreenContent(
                             message.attachment is ChatAttachment.ReservationDetail ||
                             message.attachment is ChatAttachment.GuidedBookingCard ||
                             message.attachment is ChatAttachment.DashboardSummaryCard ||
-                            message.attachment is ChatAttachment.PendingActionConfirmationCard
+                            message.attachment is ChatAttachment.PendingActionConfirmationCard ||
+                            message.attachment is ChatAttachment.ErrorNotice
                         ChatMessageRow(
                             message = displayMessage,
                             isProcessing = if (needsProcessingState) uiState.isProcessing else false,
@@ -398,8 +408,11 @@ private fun PmsChatScreenContent(
                             onOpenBookingEditor = onOpenBookingEditor,
                             onConfirmCreateBooking = onConfirmCreateBooking,
                             onSelectRatePlan = onSelectRatePlan,
+                            onEditRatePlan = onEditRatePlan,
                             onConfirmPendingAction = onConfirmPendingAction,
-                            onCancelPendingAction = onCancelPendingAction
+                            onCancelPendingAction = onCancelPendingAction,
+                            onRetryError = onRetryError,
+                            onOpenConnectionSheet = onOpenConnectionSheet
                         )
                     }
 
@@ -431,7 +444,7 @@ private fun PmsChatScreenContent(
                 if (uiState.selectedRatePlan != null || uiState.activeBookingDraft != null) {
                     ActiveContextRibbon(
                         selectedRatePlanName = uiState.selectedRatePlan?.name,
-                        bookingDraftSteps = uiState.activeBookingDraft?.completedStepsCount,
+                        bookingDraft = uiState.activeBookingDraft,
                         onClearRatePlan = { viewModel.clearSelectedRatePlan() },
                         onOpenBookingEditor = { viewModel.openSheet(ActiveSheet.GuidedBookingEditor) },
                         onClearBooking = { viewModel.clearBookingDraft() }
@@ -448,18 +461,24 @@ private fun PmsChatScreenContent(
     }
 
     // Active Modal Bottom Sheets
+    val propertyTimezone = uiState.connectionStatus.property?.timezone?.takeIf { it.isNotBlank() }
     when (val sheet = uiState.activeSheet) {
         ActiveSheet.SearchReservations -> {
             SearchReservationsSheet(
+                timezoneId = propertyTimezone,
                 isProcessing = uiState.isProcessing,
                 onDismiss = { viewModel.closeSheet() },
-                onSearch = { filter -> viewModel.searchReservations(filter) }
+                onSearch = { filter -> viewModel.searchReservations(filter) },
+                errorMessage = uiState.sheetError?.guidance,
+                errorDetails = uiState.sheetError?.technicalDetails,
+                onCheckConnection = { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
             )
         }
 
         is ActiveSheet.EditReservation -> {
             EditReservationSheet(
                 reservation = sheet.reservation,
+                timezoneId = propertyTimezone,
                 isProcessing = uiState.isProcessing,
                 onDismiss = { viewModel.closeSheet() },
                 onSave = { status, first, last, email, phone, start, end, notes ->
@@ -489,7 +508,10 @@ private fun PmsChatScreenContent(
                             notes = notes
                         )
                     }
-                }
+                },
+                errorMessage = uiState.sheetError?.guidance,
+                errorDetails = uiState.sheetError?.technicalDetails,
+                onCheckConnection = { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
             )
         }
 
@@ -502,6 +524,12 @@ private fun PmsChatScreenContent(
                 initialDraft = draft,
                 roomTypes = uiState.cachedRoomTypes,
                 ratePlans = uiState.cachedRatePlans,
+                isLoadingRoomTypes = uiState.isLoadingRoomTypes,
+                roomTypesError = uiState.roomTypesError,
+                timezoneId = propertyTimezone,
+                onFetchRoomTypes = { start, end ->
+                    viewModel.fetchRoomTypesForBooking(start, end)
+                },
                 isProcessing = uiState.isProcessing,
                 onDismiss = { viewModel.closeSheet() },
                 onSaveDraft = { updated ->
@@ -511,18 +539,51 @@ private fun PmsChatScreenContent(
                 onSubmitBooking = { updated ->
                     viewModel.updateBookingDraft(updated)
                     viewModel.submitBookingDraft()
-                }
+                },
+                errorMessage = uiState.sheetError?.guidance,
+                errorDetails = uiState.sheetError?.technicalDetails,
+                onCheckConnection = { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
             )
         }
 
         is ActiveSheet.ProcessPayment -> {
             ProcessPaymentSheet(
                 reservation = sheet.reservation,
+                recentReservations = uiState.recentReservations,
+                onSearchReservations = { query ->
+                    viewModel.searchReservationsForPayment(query)
+                },
                 isProcessing = uiState.isProcessing,
                 onDismiss = { viewModel.closeSheet() },
                 onSubmitPayment = { resId, amount, method, note, isDeposit ->
                     viewModel.processPayment(resId, amount, method, note, isDeposit)
-                }
+                },
+                errorMessage = uiState.sheetError?.guidance,
+                errorDetails = uiState.sheetError?.technicalDetails,
+                onCheckConnection = { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
+            )
+        }
+
+        is ActiveSheet.EditRatePlan -> {
+            EditRatePlanSheet(
+                ratePlan = sheet.ratePlan,
+                timezoneId = propertyTimezone,
+                onDismiss = { viewModel.closeSheet() },
+                onSubmitRateUpdate = { rateId, start, end, amount, minLos, maxLos, stopSell ->
+                    viewModel.updateRatePlan(
+                        rateId = rateId,
+                        startDate = start,
+                        endDate = end,
+                        rateAmount = amount,
+                        minLos = minLos,
+                        maxLos = maxLos,
+                        stopSell = stopSell
+                    )
+                },
+                isProcessing = uiState.isProcessing,
+                errorMessage = uiState.sheetError?.guidance,
+                errorDetails = uiState.sheetError?.technicalDetails,
+                onCheckConnection = { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
             )
         }
 
@@ -544,7 +605,9 @@ private fun PmsChatScreenContent(
                 status = uiState.connectionStatus,
                 onDismiss = { viewModel.closeSheet() },
                 onRefresh = { viewModel.refreshConnectionStatus() },
-                onApplyPropertyId = { propId -> viewModel.updatePropertyIdOverride(propId) }
+                onApplyPropertyId = { propId -> viewModel.updatePropertyIdOverride(propId) },
+                isRefreshing = uiState.isConnectionRefreshing,
+                refreshError = uiState.connectionRefreshError
             )
         }
 
@@ -770,9 +833,7 @@ private fun ChatComposerBar(
     val onRatePlansClick = remember(viewModel) { { viewModel.loadRatePlans() } }
     val onPaymentClick = remember(viewModel) {
         {
-            viewModel.openSheet(
-                ActiveSheet.ProcessPayment(viewModel.uiState.value.recentReservations.firstOrNull())
-            )
+            viewModel.openSheet(ActiveSheet.ProcessPayment(null))
         }
     }
 
@@ -1155,7 +1216,7 @@ private fun ConciergeHeroBanner(
 @Composable
 private fun ActiveContextRibbon(
     selectedRatePlanName: String?,
-    bookingDraftSteps: Int?,
+    bookingDraft: com.example.data.model.BookingDraft?,
     onClearRatePlan: () -> Unit,
     onOpenBookingEditor: () -> Unit,
     onClearBooking: () -> Unit
@@ -1186,12 +1247,18 @@ private fun ActiveContextRibbon(
                 )
             }
 
-            bookingDraftSteps?.let { steps ->
+            bookingDraft?.let { draft ->
+                val badgeText = if (draft.isReadyToCreate) {
+                    "Booking Draft (Ready)"
+                } else {
+                    "Booking Draft (${draft.requiredStepsCompletedCount}/3 required)"
+                }
                 DismissibleContextPill(
-                    label = "Booking Draft ($steps/4)",
+                    label = badgeText,
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     dismissContentDescription = stringResource(R.string.cd_clear_booking_draft),
                     textColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    labelModifier = Modifier.testTag("active_booking_draft_ribbon"),
                     onClick = onOpenBookingEditor,
                     onClickLabel = "Edit booking draft",
                     onDismiss = onClearBooking
@@ -1217,6 +1284,7 @@ private fun DismissibleContextPill(
     border: BorderStroke? = null,
     textColor: Color = Color.Unspecified,
     fontWeight: FontWeight? = null,
+    labelModifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     onClickLabel: String? = null
 ) {
@@ -1242,7 +1310,7 @@ private fun DismissibleContextPill(
             } else {
                 Box(
                     contentAlignment = Alignment.CenterStart,
-                    modifier = Modifier
+                    modifier = labelModifier
                         .clickable(role = Role.Button, onClickLabel = onClickLabel, onClick = onClick)
                         .minimumInteractiveComponentSize()
                         .padding(start = 12.dp, end = 4.dp)
@@ -1280,8 +1348,11 @@ internal fun ChatMessageRow(
     onOpenBookingEditor: () -> Unit,
     onConfirmCreateBooking: () -> Unit,
     onSelectRatePlan: (com.example.data.model.RatePlan) -> Unit,
-    onConfirmPendingAction: (String) -> Unit,
-    onCancelPendingAction: (String) -> Unit
+    onEditRatePlan: (com.example.data.model.RatePlan) -> Unit = {},
+    onConfirmPendingAction: (String) -> Unit = {},
+    onCancelPendingAction: (String) -> Unit = {},
+    onRetryError: (ErrorRecoveryAction) -> Unit = {},
+    onOpenConnectionSheet: () -> Unit = {}
 ) {
     LocalRecompositionTracker.current?.let { track ->
         SideEffect { track("ChatMessageRow") }
@@ -1417,7 +1488,8 @@ internal fun ChatMessageRow(
                     RatePlansListAttachmentCard(
                         ratePlans = attachment.ratePlans,
                         selectedRateId = attachment.selectedRateId,
-                        onSelectRatePlan = onSelectRatePlan
+                        onSelectRatePlan = onSelectRatePlan,
+                        onEditRatePlan = onEditRatePlan
                     )
                 }
 
@@ -1483,7 +1555,14 @@ internal fun ChatMessageRow(
                         title = attachment.title,
                         body = attachment.message,
                         isError = true,
-                        technicalDetails = attachment.technicalDetails
+                        technicalDetails = attachment.technicalDetails,
+                        isBusy = isProcessing,
+                        retryLabel = attachment.retryLabel,
+                        onRetry = attachment.retryAction?.let { action ->
+                            { onRetryError(action) }
+                        },
+                        onEditDraft = if (attachment.canEditDraft) onOpenBookingEditor else null,
+                        onCheckConnection = if (attachment.showCheckConnection) onOpenConnectionSheet else null
                     )
                 }
             }
