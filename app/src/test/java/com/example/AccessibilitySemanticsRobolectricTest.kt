@@ -394,7 +394,10 @@ class AccessibilitySemanticsRobolectricTest {
                             onCheckOut = {},
                             onEditReservation = {},
                             onPayReservation = {},
+                            onViewFolio = {},
+                            onRetryRefreshBalance = {},
                             onRefineSearch = {},
+                            onLoadMoreReservations = {},
                             onSelectRoomType = {},
                             onSelectBookingRatePlan = {},
                             onOpenBookingEditor = {},
@@ -540,5 +543,22 @@ private class A11yFakeCloudbedsRepository(
             return Result.failure(IllegalStateException("Cloudbeds service unavailable"))
         }
         return Result.success(listOf(sampleReservation))
+    }
+
+    override suspend fun searchReservationsPage(
+        filter: ReservationSearchFilter,
+        pageNumber: Int,
+        pageSize: Int
+    ): Result<com.example.data.model.ReservationSearchPage> {
+        return searchReservations(filter).map { list ->
+            com.example.data.model.ReservationSearchPage(
+                reservations = list,
+                pageNumber = pageNumber,
+                pageSize = pageSize,
+                pageCount = list.size,
+                totalCount = list.size,
+                isLocalFilterFallback = false
+            )
+        }
     }
 }
