@@ -69,7 +69,7 @@ object BedDeskTheme {
         get() = LocalBedDeskExtendedColors.current
 }
 
-private val LightColorScheme = lightColorScheme(
+internal val LightColorScheme = lightColorScheme(
     primary = SlateNavy,
     onPrimary = CrispWhite,
     primaryContainer = SlateNavyContainer,
@@ -81,7 +81,7 @@ private val LightColorScheme = lightColorScheme(
     tertiary = SageEmerald,
     onTertiary = CrispWhite,
     tertiaryContainer = SageEmeraldContainer,
-    onTertiaryContainer = ObsidianInk,
+    onTertiaryContainer = OnSageEmeraldContainer,
     background = WarmIvory,
     onBackground = ObsidianInk,
     surface = CrispWhite,
@@ -90,14 +90,15 @@ private val LightColorScheme = lightColorScheme(
     onSurfaceVariant = MutedSlate,
     surfaceContainerLow = LinenSurface,
     surfaceContainer = LinenSurfaceHigh,
-    outline = HairlineWarm,
+    outline = WarmStoneOutline,
+    outlineVariant = HairlineWarm,
     error = TerracottaRed,
     onError = CrispWhite,
     errorContainer = TerracottaContainer,
     onErrorContainer = Color(0xFF5C1611)
 )
 
-private val DarkColorScheme = darkColorScheme(
+internal val DarkColorScheme = darkColorScheme(
     primary = NightPrimary,
     onPrimary = SlateNavyDark,
     primaryContainer = NightPrimaryContainer,
@@ -118,7 +119,8 @@ private val DarkColorScheme = darkColorScheme(
     onSurfaceVariant = NightMuted,
     surfaceContainerLow = NightSurface,
     surfaceContainer = NightSurfaceHigh,
-    outline = NightHairline,
+    outline = NightOutline,
+    outlineVariant = NightHairline,
     error = Color(0xFFF28B82),
     onError = ObsidianInk,
     errorContainer = Color(0xFF5C1D18),

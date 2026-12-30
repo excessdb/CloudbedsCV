@@ -192,7 +192,6 @@ class BillingComponentsUiTest {
             paymentType = "visa",
             isDeposit = false,
             note = "Front desk",
-            statusMessage = "Posted",
             guestName = "Elena Alvarez",
             propertyName = "Harbor Inn",
             remainingBalance = null,

@@ -76,8 +76,7 @@ class DarkModeThemeRobolectricTest {
             currency = "USD",
             paymentType = "visa",
             isDeposit = false,
-            note = "Front desk payment",
-            statusMessage = "Posted"
+            note = "Front desk payment"
         )
         val ratePlan = RatePlan(
             rateId = "RP-BAR",

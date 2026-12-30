@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.model.ReservationSearchFilter
 import com.example.data.remote.CloudbedsApiClient
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
@@ -10,6 +11,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -498,6 +500,128 @@ class CloudbedsApiClientTest {
     }
 
     @Test
+    fun `combineDistinctErrorMessages deduplicates matching root causes, contained messages, and blank inputs`() {
+        assertEquals(
+            "Cloudbeds getDashboard failed (HTTP 401): Invalid API key",
+            CloudbedsApiClient.combineDistinctErrorMessages(
+                null to "Cloudbeds getDashboard failed (HTTP 401): Invalid API key",
+                "arrivals" to "Cloudbeds getReservations failed (HTTP 401): invalid api key",
+                "property" to "Cloudbeds getHotels failed (HTTP 401): INVALID API KEY",
+                fallback = "Fallback"
+            )
+        )
+
+        assertEquals(
+            "Cloudbeds getDashboard failed (HTTP 500): timeout | property: Cloudbeds getHotels failed (HTTP 502): bad gateway",
+            CloudbedsApiClient.combineDistinctErrorMessages(
+                null to "Cloudbeds getDashboard failed (HTTP 500): timeout | property: Cloudbeds getHotels failed (HTTP 502): bad gateway",
+                "property" to "Cloudbeds getHotels failed (HTTP 502): bad gateway",
+                fallback = "Fallback"
+            )
+        )
+
+        assertEquals(
+            "Cloudbeds getDashboard failed (HTTP 404): Not found | arrivals: Cloudbeds getReservations failed (HTTP 500): Server error | property: Cloudbeds getHotels failed (HTTP 503): Unavailable",
+            CloudbedsApiClient.combineDistinctErrorMessages(
+                null to "Cloudbeds getDashboard failed (HTTP 404): Not found",
+                "arrivals" to "Cloudbeds getReservations failed (HTTP 500): Server error",
+                "property" to "Cloudbeds getHotels failed (HTTP 503): Unavailable",
+                fallback = "Fallback"
+            )
+        )
+
+        assertEquals(
+            "Fallback",
+            CloudbedsApiClient.combineDistinctErrorMessages(
+                null to "",
+                "arrivals" to "   ",
+                "property" to null,
+                fallback = "Fallback"
+            )
+        )
+    }
+
+    @Test
+    fun `getDailyDashboardSummary stops host fallback on HTTP 403 for getDashboard but still runs room and reservation fallback`() = runBlocking {
+        val dashboardUrls = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                when {
+                    url.contains("getDashboard") -> {
+                        dashboardUrls += url
+                        jsonResponse(req, 403, """{"success":false,"message":"Insufficient scope for getDashboard"}""")
+                    }
+                    url.contains("getRooms") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[{"propertyID":"99","rooms":[{"roomID":"1"},{"roomID":"2"}]}]}"""
+                    )
+                    url.contains("status=checked_in") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[{"reservationID":"R-1","guestFirstName":"Alex","guestLastName":"Lee","status":"checked_in","startDate":"2026-11-16","endDate":"2026-11-18"}]}"""
+                    )
+                    else -> jsonResponse(req, 200, """{"success":true,"data":[]}""")
+                }
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_limited_scope_token" }
+        )
+
+        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-17", propertyId = "99")
+        assertTrue("Expected fallback dashboard success on 403, got ${result.exceptionOrNull()}", result.isSuccess)
+        assertEquals(1, result.getOrThrow().occupiedRooms)
+        assertEquals(2, result.getOrThrow().totalRooms)
+        // Only the primary host should be attempted for getDashboard (Bearer + x-api-key fallback, no alternate hosts)
+        assertTrue(
+            "Expected getDashboard to stop host fallback on 403, got urls: $dashboardUrls",
+            dashboardUrls.isNotEmpty() && dashboardUrls.all { it.startsWith("https://api.cloudbeds.com/api/v1.3/") }
+        )
+    }
+
+    @Test
+    fun `getDailyDashboardSummary aborts immediately on persistent HTTP 429 without running fallback queries`() = runBlocking {
+        val requestedEndpoints = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                requestedEndpoints += req.url.encodedPath
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(429)
+                    .message("Too Many Requests")
+                    .header("Retry-After", "0")
+                    .body("""{"success":false,"message":"Rate limit exceeded"}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_rate_limited_token" }
+        )
+
+        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-17", propertyId = "99")
+        assertTrue("Expected failure on persistent 429", result.isFailure)
+        val msg = result.exceptionOrNull()?.message.orEmpty()
+        assertTrue("Expected HTTP 429 message, got: $msg", msg.contains("429") && msg.contains("Rate limit exceeded"))
+        // Should only hit getDashboard (initial + 1 rate-limit retry) and never cascade to getRooms or getReservations
+        assertTrue(
+            "Expected no fallback endpoints after 429, got: $requestedEndpoints",
+            requestedEndpoints.isNotEmpty() && requestedEndpoints.all { it.endsWith("/getDashboard") }
+        )
+        assertEquals(2, requestedEndpoints.size)
+    }
+
+    @Test
     fun `getTransactions parses charges, taxes, fees, and payments chronologically and filters deleted and unrelated rows`() = runBlocking {
         val client = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
@@ -675,6 +799,150 @@ class CloudbedsApiClientTest {
         val result = apiClient.getTransactions(reservationId = "RES-EMPTY", propertyId = "177810")
         assertTrue("Expected empty success, got ${result.exceptionOrNull()}", result.isSuccess)
         assertTrue(result.getOrThrow().isEmpty())
+    }
+
+    @Test
+    fun `getReservationsPage forwards multi-word guest query as firstName and lastName with pageNumber and parses total and count`() = runBlocking {
+        var capturedFirstName: String? = null
+        var capturedLastName: String? = null
+        var capturedPageNumber: String? = null
+        var capturedPageSize: String? = null
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                capturedFirstName = req.url.queryParameter("firstName")
+                capturedLastName = req.url.queryParameter("lastName")
+                capturedPageNumber = req.url.queryParameter("pageNumber")
+                capturedPageSize = req.url.queryParameter("pageSize")
+                jsonResponse(
+                    req,
+                    200,
+                    """
+                    {
+                      "success": true,
+                      "count": 2,
+                      "total": 5,
+                      "data": [
+                        {"reservationID": "R-501", "guestFirstName": "Maria", "guestLastName": "Lopez", "guestEmail": "maria@example.com", "status": "confirmed", "startDate": "2026-12-01", "endDate": "2026-12-03"},
+                        {"reservationID": "R-502", "guestFirstName": "Maria", "guestLastName": "Lopez", "guestEmail": "maria@example.com", "status": "checked_in", "startDate": "2026-12-10", "endDate": "2026-12-12"}
+                      ]
+                    }
+                    """.trimIndent()
+                )
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            apiKeyProvider = { "cbat_valid_search_token" }
+        )
+
+        val result = apiClient.getReservationsPage(
+            filter = ReservationSearchFilter(guestName = "Maria Lopez"),
+            propertyId = "500",
+            pageNumber = 2,
+            pageSize = 2
+        )
+
+        assertTrue("Expected success, got ${result.exceptionOrNull()}", result.isSuccess)
+        assertEquals("Maria", capturedFirstName)
+        assertEquals("Lopez", capturedLastName)
+        assertEquals("2", capturedPageNumber)
+        assertEquals("2", capturedPageSize)
+
+        val page = result.getOrThrow()
+        assertEquals(2, page.reservations.size)
+        assertEquals(2, page.pageNumber)
+        assertEquals(2, page.pageSize)
+        assertEquals(2, page.pageCount)
+        assertEquals(5, page.totalCount)
+        assertTrue("Expected hasMorePages=true since 2*2 < 5", page.hasMorePages)
+        assertFalse("Expected isLocalFilterFallback=false when server accepted guest params", page.isLocalFilterFallback)
+    }
+
+    @Test
+    fun `getReservationsPage forwards single-token guest query as guestName and falls back cleanly when host rejects it`() = runBlocking {
+        val seenUrls = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                seenUrls += url
+                if (req.url.queryParameter("guestName") != null) {
+                    return@Interceptor jsonResponse(
+                        req,
+                        400,
+                        """{"success":false,"message":"Invalid parameter guestName"}"""
+                    )
+                }
+                jsonResponse(
+                    req,
+                    200,
+                    """
+                    {
+                      "success": true,
+                      "count": 2,
+                      "total": 120,
+                      "data": [
+                        {"reservationID": "R-1", "guestFirstName": "Alex", "guestLastName": "Smith", "guestEmail": "alex@example.com", "status": "confirmed"},
+                        {"reservationID": "R-2", "guestFirstName": "Jordan", "guestLastName": "Lee", "guestEmail": "jordan@example.com", "status": "confirmed"}
+                      ]
+                    }
+                    """.trimIndent()
+                )
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            apiKeyProvider = { "cbat_valid_fallback_token" }
+        )
+
+        val result = apiClient.getReservationsPage(
+            filter = ReservationSearchFilter(guestName = "Lopez"),
+            propertyId = "500",
+            pageNumber = 1,
+            pageSize = 50
+        )
+
+        assertTrue("Expected fallback success, got ${result.exceptionOrNull()}", result.isSuccess)
+        assertTrue("Expected initial request to forward guestName=Lopez", seenUrls.first().contains("guestName=Lopez"))
+        assertTrue("Expected retry request without guestName", seenUrls.last().contains("pageNumber=1") && !seenUrls.last().contains("guestName="))
+
+        val page = result.getOrThrow()
+        assertTrue("Expected zero matches on page 1 local scan", page.reservations.isEmpty())
+        assertTrue("Expected isLocalFilterFallback=true", page.isLocalFilterFallback)
+        assertEquals(2, page.pageCount)
+        assertEquals(120, page.totalCount)
+        assertTrue("Expected hasMorePages=true since 1*50 < 120", page.hasMorePages)
+    }
+
+    @Test
+    fun `getReservationsPage does not retry guest query fallback on 401 unauthorized`() = runBlocking {
+        var calls = 0
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                calls++
+                jsonResponse(chain.request(), 401, """{"success":false,"message":"Unauthorized"}""")
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            apiKeyProvider = { "cbat_bad_token" }
+        )
+
+        val result = apiClient.getReservationsPage(
+            filter = ReservationSearchFilter(guestName = "Maria Lopez"),
+            propertyId = "500",
+            pageNumber = 1,
+            pageSize = 50
+        )
+
+        assertTrue(result.isFailure)
+        // Only Bearer + x-api-key auth fallback (2 calls), no guest-param fallback retry
+        assertEquals(2, calls)
     }
 
     private fun jsonResponse(request: Request, code: Int, body: String): Response =

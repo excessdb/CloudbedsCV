@@ -46,7 +46,6 @@ data class ReservationSummary(
     val roomTypeName: String = "",
     val roomName: String = "",
     val ratePlanName: String = "",
-    val sourceName: String = "",
     val adults: Int = 1,
     val children: Int = 0,
     val totalAmount: Double = 0.0,
@@ -98,7 +97,6 @@ data class PaymentReceipt(
     val paymentType: String,
     val isDeposit: Boolean,
     val note: String,
-    val statusMessage: String,
     val guestName: String? = null,
     val propertyName: String? = null,
     val remainingBalance: Double? = null,
@@ -162,6 +160,26 @@ data class ReservationSearchFilter(
         }
         if (status.isNotBlank()) parts += "Status: $status"
         return if (parts.isEmpty()) "Recent reservations" else parts.joinToString(" • ")
+    }
+}
+
+data class ReservationSearchPage(
+    val reservations: List<ReservationSummary>,
+    val pageNumber: Int = 1,
+    val pageSize: Int = DEFAULT_PAGE_SIZE,
+    val pageCount: Int = reservations.size,
+    val totalCount: Int? = null,
+    val isLocalFilterFallback: Boolean = false
+) {
+    val hasMorePages: Boolean
+        get() = when {
+            pageCount <= 0 || pageSize <= 0 -> false
+            totalCount != null -> (pageNumber * pageSize) < totalCount
+            else -> pageCount >= pageSize
+        }
+
+    companion object {
+        const val DEFAULT_PAGE_SIZE = 50
     }
 }
 
