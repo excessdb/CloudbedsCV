@@ -388,6 +388,25 @@ private class ControllableFakeRepository(
         return Result.success(filtered)
     }
 
+    override suspend fun searchReservationsPage(
+        filter: ReservationSearchFilter,
+        pageNumber: Int,
+        pageSize: Int
+    ): Result<com.example.data.model.ReservationSearchPage> {
+        val filtered = reservations.filter { res ->
+            filter.guestName.isBlank() || res.guestName.contains(filter.guestName, ignoreCase = true)
+        }
+        return Result.success(
+            com.example.data.model.ReservationSearchPage(
+                reservations = filtered,
+                pageNumber = pageNumber,
+                pageSize = pageSize,
+                pageCount = filtered.size,
+                totalCount = filtered.size
+            )
+        )
+    }
+
     override suspend fun getReservationDetails(reservationId: String): Result<ReservationSummary> {
         val found = reservations.firstOrNull { it.reservationId == reservationId }
             ?: return Result.failure(IllegalArgumentException("Not found"))
