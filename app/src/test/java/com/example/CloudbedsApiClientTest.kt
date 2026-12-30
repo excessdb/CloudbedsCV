@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.model.ReservationSearchFilter
 import com.example.data.remote.CloudbedsApiClient
 import com.example.data.remote.CloudbedsMcpClient
 import kotlinx.coroutines.CancellationException
@@ -25,6 +26,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import okio.BufferedSource
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -693,6 +695,330 @@ class CloudbedsApiClientTest {
 
         assertSame(apiClient.httpClientForTesting().connectionPool, mcpClient.httpClientForTesting().connectionPool)
         assertSame(apiClient.httpClientForTesting().dispatcher, mcpClient.httpClientForTesting().dispatcher)
+    }
+
+    @Test
+    fun `getTransactions parses charges, taxes, fees, and payments chronologically and filters deleted and unrelated rows`() = runBlocking {
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                assertTrue("Expected reservationID query param in $url", url.contains("reservationID=RES-55"))
+                assertTrue("Expected propertyID query param in $url", url.contains("propertyID=177810"))
+                jsonResponse(
+                    req,
+                    200,
+                    """
+                    {
+                      "success": true,
+                      "data": [
+                        {
+                          "transactionID": "T-3",
+                          "reservationID": "RES-55",
+                          "transactionDateTime": "2026-11-18 10:00:00",
+                          "description": "Visa Payment",
+                          "category": "Payment",
+                          "transactionCategory": "credit",
+                          "amount": -150.00,
+                          "currency": "USD"
+                        },
+                        {
+                          "transactionID": "T-1",
+                          "reservationID": "RES-55",
+                          "transactionDateTime": "2026-11-17 15:00:00",
+                          "description": "Room Charge - King Deluxe",
+                          "category": "Room Revenue",
+                          "transactionCategory": "debit",
+                          "amount": 200.00,
+                          "currency": "USD"
+                        },
+                        {
+                          "transactionID": "T-2",
+                          "reservationID": "RES-55",
+                          "transactionDateTime": "2026-11-17 15:05:00",
+                          "description": "City Occupancy Tax",
+                          "category": "Taxes",
+                          "transactionType": "tax",
+                          "amount": "24.50",
+                          "currency": "USD"
+                        },
+                        {
+                          "transactionID": "T-DEL",
+                          "reservationID": "RES-55",
+                          "transactionDateTime": "2026-11-17 15:10:00",
+                          "description": "Voided Fee",
+                          "category": "Fee",
+                          "amount": 15.00,
+                          "isDeleted": true
+                        },
+                        {
+                          "transactionID": "OTHER-RESERVATION",
+                          "reservationID": "RES-999",
+                          "description": "Private charge for another reservation",
+                          "amount": 90.00,
+                          "currency": "USD"
+                        }
+                      ]
+                    }
+                    """.trimIndent()
+                )
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_test_key_123456" }
+        )
+
+        val result = apiClient.getTransactions(reservationId = "RES-55", propertyId = "177810")
+        assertTrue("Expected success, got ${result.exceptionOrNull()}", result.isSuccess)
+        val items = result.getOrThrow()
+        assertEquals(3, items.size)
+        assertTrue(items.all { it.reservationId == "RES-55" })
+        assertTrue(items.none { it.transactionId == "OTHER-RESERVATION" })
+
+        // Chronological order: T-1 (15:00), T-2 (15:05), T-3 (next day 10:00)
+        assertEquals("T-1", items[0].transactionId)
+        assertEquals(com.example.data.model.FolioTransactionType.CHARGE, items[0].transactionType)
+        assertTrue(items[0].isDebit)
+        assertEquals(200.0, items[0].amount, 0.01)
+
+        assertEquals("T-2", items[1].transactionId)
+        assertEquals(com.example.data.model.FolioTransactionType.TAX, items[1].transactionType)
+        assertTrue(items[1].isDebit)
+        assertEquals(24.5, items[1].amount, 0.01)
+
+        assertEquals("T-3", items[2].transactionId)
+        assertEquals(com.example.data.model.FolioTransactionType.PAYMENT, items[2].transactionType)
+        assertTrue(!items[2].isDebit)
+        assertEquals(150.0, items[2].amount, 0.01)
+    }
+
+    @Test
+    fun `getTransactions handles missing or null fields and wrapped transactions object safely`() = runBlocking {
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                jsonResponse(
+                    chain.request(),
+                    200,
+                    """
+                    {
+                      "success": true,
+                      "data": {
+                        "transactions": [
+                          {
+                            "transactionID": null,
+                            "description": null,
+                            "category": null,
+                            "amount": null,
+                            "currency": null
+                          },
+                          {
+                            "id": "T-FEE",
+                            "date": "2026-11-17",
+                            "itemDescription": "Resort Fee",
+                            "categoryName": "Fees",
+                            "total": 35.0
+                          }
+                        ]
+                      }
+                    }
+                    """.trimIndent()
+                )
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_test_key_123456" }
+        )
+
+        val result = apiClient.getTransactions(reservationId = "RES-99", propertyId = "177810")
+        assertTrue("Expected success, got ${result.exceptionOrNull()}", result.isSuccess)
+        val items = result.getOrThrow()
+        assertEquals(2, items.size)
+
+        // Dated item sorted before undated item
+        assertEquals("T-FEE", items[0].transactionId)
+        assertEquals("Resort Fee", items[0].description)
+        assertEquals(com.example.data.model.FolioTransactionType.FEE, items[0].transactionType)
+        assertEquals(35.0, items[0].amount, 0.01)
+
+        // Partial/null item falls back to safe defaults
+        assertEquals("TXN-1", items[1].transactionId)
+        assertEquals("RES-99", items[1].reservationId)
+        assertEquals("Folio item", items[1].description)
+        assertEquals("USD", items[1].currency)
+        assertEquals(0.0, items[1].amount, 0.01)
+    }
+
+    @Test
+    fun `getTransactions treats empty folio message as empty list`() = runBlocking {
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                jsonResponse(
+                    chain.request(),
+                    200,
+                    """{"success":false,"message":"No transactions found for reservation."}"""
+                )
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_test_key_123456" }
+        )
+
+        val result = apiClient.getTransactions(reservationId = "RES-EMPTY", propertyId = "177810")
+        assertTrue("Expected empty success, got ${result.exceptionOrNull()}", result.isSuccess)
+        assertTrue(result.getOrThrow().isEmpty())
+    }
+
+    @Test
+    fun `getReservationsPage forwards multi-word guest query as firstName and lastName with pageNumber and parses total and count`() = runBlocking {
+        var capturedFirstName: String? = null
+        var capturedLastName: String? = null
+        var capturedPageNumber: String? = null
+        var capturedPageSize: String? = null
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                capturedFirstName = req.url.queryParameter("firstName")
+                capturedLastName = req.url.queryParameter("lastName")
+                capturedPageNumber = req.url.queryParameter("pageNumber")
+                capturedPageSize = req.url.queryParameter("pageSize")
+                jsonResponse(
+                    req,
+                    200,
+                    """
+                    {
+                      "success": true,
+                      "count": 2,
+                      "total": 5,
+                      "data": [
+                        {"reservationID": "R-501", "guestFirstName": "Maria", "guestLastName": "Lopez", "guestEmail": "maria@example.com", "status": "confirmed", "startDate": "2026-12-01", "endDate": "2026-12-03"},
+                        {"reservationID": "R-502", "guestFirstName": "Maria", "guestLastName": "Lopez", "guestEmail": "maria@example.com", "status": "checked_in", "startDate": "2026-12-10", "endDate": "2026-12-12"}
+                      ]
+                    }
+                    """.trimIndent()
+                )
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            apiKeyProvider = { "cbat_valid_search_token" }
+        )
+
+        val result = apiClient.getReservationsPage(
+            filter = ReservationSearchFilter(guestName = "Maria Lopez"),
+            propertyId = "500",
+            pageNumber = 2,
+            pageSize = 2
+        )
+
+        assertTrue("Expected success, got ${result.exceptionOrNull()}", result.isSuccess)
+        assertEquals("Maria", capturedFirstName)
+        assertEquals("Lopez", capturedLastName)
+        assertEquals("2", capturedPageNumber)
+        assertEquals("2", capturedPageSize)
+
+        val page = result.getOrThrow()
+        assertEquals(2, page.reservations.size)
+        assertEquals(2, page.pageNumber)
+        assertEquals(2, page.pageSize)
+        assertEquals(2, page.pageCount)
+        assertEquals(5, page.totalCount)
+        assertTrue("Expected hasMorePages=true since 2*2 < 5", page.hasMorePages)
+        assertFalse("Expected isLocalFilterFallback=false when server accepted guest params", page.isLocalFilterFallback)
+    }
+
+    @Test
+    fun `getReservationsPage forwards single-token guest query as guestName and falls back cleanly when host rejects it`() = runBlocking {
+        val seenUrls = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                seenUrls += url
+                if (req.url.queryParameter("guestName") != null) {
+                    return@Interceptor jsonResponse(
+                        req,
+                        400,
+                        """{"success":false,"message":"Invalid parameter guestName"}"""
+                    )
+                }
+                jsonResponse(
+                    req,
+                    200,
+                    """
+                    {
+                      "success": true,
+                      "count": 2,
+                      "total": 120,
+                      "data": [
+                        {"reservationID": "R-1", "guestFirstName": "Alex", "guestLastName": "Smith", "guestEmail": "alex@example.com", "status": "confirmed"},
+                        {"reservationID": "R-2", "guestFirstName": "Jordan", "guestLastName": "Lee", "guestEmail": "jordan@example.com", "status": "confirmed"}
+                      ]
+                    }
+                    """.trimIndent()
+                )
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            apiKeyProvider = { "cbat_valid_fallback_token" }
+        )
+
+        val result = apiClient.getReservationsPage(
+            filter = ReservationSearchFilter(guestName = "Lopez"),
+            propertyId = "500",
+            pageNumber = 1,
+            pageSize = 50
+        )
+
+        assertTrue("Expected fallback success, got ${result.exceptionOrNull()}", result.isSuccess)
+        assertTrue("Expected initial request to forward guestName=Lopez", seenUrls.first().contains("guestName=Lopez"))
+        assertTrue("Expected retry request without guestName", seenUrls.last().contains("pageNumber=1") && !seenUrls.last().contains("guestName="))
+
+        val page = result.getOrThrow()
+        assertTrue("Expected zero matches on page 1 local scan", page.reservations.isEmpty())
+        assertTrue("Expected isLocalFilterFallback=true", page.isLocalFilterFallback)
+        assertEquals(2, page.pageCount)
+        assertEquals(120, page.totalCount)
+        assertTrue("Expected hasMorePages=true since 1*50 < 120", page.hasMorePages)
+    }
+
+    @Test
+    fun `getReservationsPage does not retry guest query fallback on 401 unauthorized`() = runBlocking {
+        var calls = 0
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                calls++
+                jsonResponse(chain.request(), 401, """{"success":false,"message":"Unauthorized"}""")
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            apiKeyProvider = { "cbat_bad_token" }
+        )
+
+        val result = apiClient.getReservationsPage(
+            filter = ReservationSearchFilter(guestName = "Maria Lopez"),
+            propertyId = "500",
+            pageNumber = 1,
+            pageSize = 50
+        )
+
+        assertTrue(result.isFailure)
+        // Only Bearer + x-api-key auth fallback (2 calls), no guest-param fallback retry
+        assertEquals(2, calls)
     }
 
     private fun directExecutorService() = object : AbstractExecutorService() {
