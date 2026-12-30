@@ -75,6 +75,12 @@ class CloudbedsApiClient(
                 .orEmpty()
             return raw.takeIf { it.isNotBlank() && !it.startsWith("MY_") }
         }
+
+        internal fun sameRootCause(a: String, b: String): Boolean {
+            val normA = a.substringAfter(":", a).trim()
+            val normB = b.substringAfter(":", b).trim()
+            return normA.isNotBlank() && normA.equals(normB, ignoreCase = true)
+        }
     }
 
     private val v12BaseUrl: String = baseUrl.replace("/api/v1.3", "/api/v1.2")
@@ -166,7 +172,7 @@ class CloudbedsApiClient(
 
             // If property lookup hit a terminal account/auth failure (e.g., user has no property access), surface it immediately
             val propErr = propAttempt?.exceptionOrNull()
-            if (propErr is CloudbedsHttpException && (propErr.isTerminal || propErr.httpCode == 401 || propErr.httpCode == 429)) {
+            if (propErr != null && propErr.isTerminalHttpFailure(includeForbidden = false)) {
                 throw propErr
             }
 
@@ -176,8 +182,7 @@ class CloudbedsApiClient(
 
             // Skip cascading fallback queries if auth/rate-limit/property-access already failed terminally on getDashboard
             val dashErr = dashboardResult.exceptionOrNull()
-            val dashHardFailure = dashErr is CloudbedsHttpException &&
-                (dashErr.isTerminal || dashErr.httpCode == 401 || dashErr.httpCode == 429)
+            val dashHardFailure = dashErr.isTerminalHttpFailure(includeForbidden = false)
 
             // 2. Fetch rooms count for accurate denominator if getDashboard omits totals
             val roomsCount = if (dashHardFailure) {
@@ -218,8 +223,7 @@ class CloudbedsApiClient(
 
             // 4. Fetch currently checked-in / in-house count if arrivals didn't fail terminally
             val arrivalsErr = todayArrivalsResult.exceptionOrNull()
-            val arrivalsHardFailure = arrivalsErr is CloudbedsHttpException &&
-                (arrivalsErr.isTerminal || arrivalsErr.httpCode == 401 || arrivalsErr.httpCode == 429)
+            val arrivalsHardFailure = arrivalsErr.isTerminalHttpFailure(includeForbidden = false)
             val inHouseResult = if (dashHardFailure || arrivalsHardFailure) {
                 Result.failure(arrivalsErr ?: dashErr!!)
             } else {
@@ -370,7 +374,7 @@ class CloudbedsApiClient(
             lastError = err
 
             // Do not hammer alternate hosts on explicit auth (401/403), rate-limit (429), or account/property access rejections
-            if (err is CloudbedsHttpException && (err.isTerminal || err.httpCode in setOf(401, 403, 429))) {
+            if (err != null && err.isTerminalHttpFailure()) {
                 return Result.failure(err)
             }
 
@@ -439,7 +443,7 @@ class CloudbedsApiClient(
                     } else {
                         // Only skip getHotelDetails if getHotels failed with auth/rate-limit/property-access rejection
                         val err = hotelsResult.exceptionOrNull()
-                        if (err is CloudbedsHttpException && (err.isTerminal || err.httpCode in setOf(401, 403, 429))) {
+                        if (err != null && err.isTerminalHttpFailure()) {
                             throw err
                         }
                         null
@@ -502,7 +506,7 @@ class CloudbedsApiClient(
             val json = runCatching {
                 getJson("getReservations", baseParams + ("includeGuestsDetails" to "true"), allowEmptyResultError = true)
             }.getOrElse { err ->
-                if (err is CloudbedsHttpException && (err.isTerminal || err.httpCode in setOf(401, 403, 429))) {
+                if (err.isTerminalHttpFailure()) {
                     throw err
                 }
                 getJson("getReservations", baseParams, allowEmptyResultError = true)
@@ -627,14 +631,10 @@ class CloudbedsApiClient(
         endDate: String? = null
     ): Result<List<RatePlan>> = withContext(Dispatchers.IO) {
         runCatching {
-            val effectiveStart = startDate?.trim()?.takeIf { it.isNotBlank() }
-                ?: PmsDateUtils.todayIso()
-            val candidateEnd = endDate?.trim()?.takeIf { it.isNotBlank() }
-            val effectiveEnd = if (candidateEnd != null && candidateEnd > effectiveStart) {
-                candidateEnd
-            } else {
-                PmsDateUtils.addDaysIso(effectiveStart, 1)
-            }
+            val (effectiveStart, effectiveEnd) = PmsDateUtils.normalizeIsoDateRange(
+                startDate = startDate,
+                endDate = endDate
+            )
             val params = buildMap {
                 if (!propertyId.isNullOrBlank()) put("propertyID", propertyId)
                 put("startDate", effectiveStart)
@@ -834,10 +834,12 @@ class CloudbedsApiClient(
         val isAuthOrAccessRejection: Boolean = false
     ) : IllegalStateException(message)
 
-    private fun sameRootCause(a: String, b: String): Boolean {
-        val normA = a.substringAfter(":", a).trim()
-        val normB = b.substringAfter(":", b).trim()
-        return normA.isNotBlank() && normA.equals(normB, ignoreCase = true)
+    private fun Throwable?.isTerminalHttpFailure(includeForbidden: Boolean = true): Boolean {
+        val err = this as? CloudbedsHttpException ?: return false
+        return err.isTerminal ||
+            err.httpCode == 401 ||
+            err.httpCode == 429 ||
+            (includeForbidden && err.httpCode == 403)
     }
 
     private fun getJson(
@@ -858,7 +860,7 @@ class CloudbedsApiClient(
             val err = attempt.exceptionOrNull()
             if (primaryError == null) primaryError = err
             lastError = err
-            if (err is CloudbedsHttpException && (err.isTerminal || err.httpCode in setOf(401, 403, 429))) {
+            if (err != null && err.isTerminalHttpFailure()) {
                 throw err
             }
         }

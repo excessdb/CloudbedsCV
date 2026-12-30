@@ -708,12 +708,11 @@ class PmsChatViewModel(
             (resolvedCheckIn != existingDraft.checkInDate || resolvedCheckOut != existingDraft.checkOutDate)
 
         // Fetch live availability & rate plans for the requested stay window
-        val effectiveRateStart = resolvedCheckIn.ifBlank { currentPropertyDate() }
-        val effectiveRateEnd = if (resolvedCheckOut.isNotBlank() && resolvedCheckOut > effectiveRateStart) {
-            resolvedCheckOut
-        } else {
-            nextPropertyDate(effectiveRateStart)
-        }
+        val (effectiveRateStart, effectiveRateEnd) = PmsDateUtils.normalizeIsoDateRange(
+            startDate = resolvedCheckIn,
+            endDate = resolvedCheckOut,
+            defaultStartDate = currentPropertyDate()
+        )
 
         val roomTypes = if (datesChanged || currentState.cachedRoomTypes.isEmpty()) {
             repository.getRoomTypes(
@@ -939,12 +938,11 @@ class PmsChatViewModel(
         appendUserMessage("New booking")
         viewModelScope.launch {
             try {
-                val effectiveStart = draft.checkInDate.ifBlank { currentPropertyDate() }
-                val effectiveEnd = if (draft.checkOutDate.isNotBlank() && draft.checkOutDate > effectiveStart) {
-                    draft.checkOutDate
-                } else {
-                    nextPropertyDate(effectiveStart)
-                }
+                val (effectiveStart, effectiveEnd) = PmsDateUtils.normalizeIsoDateRange(
+                    startDate = draft.checkInDate,
+                    endDate = draft.checkOutDate,
+                    defaultStartDate = currentPropertyDate()
+                )
                 val roomTypes = repository.getRoomTypes(
                     startDate = draft.checkInDate.takeIf { it.isNotBlank() },
                     endDate = draft.checkOutDate.takeIf { it.isNotBlank() }
@@ -1087,13 +1085,11 @@ class PmsChatViewModel(
         startDate: String? = null,
         endDate: String? = null
     ) {
-        val effectiveStart = startDate?.trim()?.takeIf { it.isNotBlank() } ?: currentPropertyDate()
-        val candidateEnd = endDate?.trim()?.takeIf { it.isNotBlank() }
-        val effectiveEnd = if (candidateEnd != null && candidateEnd > effectiveStart) {
-            candidateEnd
-        } else {
-            nextPropertyDate(effectiveStart)
-        }
+        val (effectiveStart, effectiveEnd) = PmsDateUtils.normalizeIsoDateRange(
+            startDate = startDate,
+            endDate = endDate,
+            defaultStartDate = currentPropertyDate()
+        )
         repository.getRatePlans(
             startDate = effectiveStart,
             endDate = effectiveEnd

@@ -82,9 +82,7 @@ open class CloudbedsRepository(
         if (dashResult.isFailure && propResult.isFailure && explicitId == null) {
             val dashMsg = dashResult.exceptionOrNull()?.message.orEmpty()
             val propMsg = propResult.exceptionOrNull()?.message.orEmpty()
-            val dashRoot = dashMsg.substringAfter(":", dashMsg).trim()
-            val propRoot = propMsg.substringAfter(":", propMsg).trim()
-            val combined = if (dashMsg.isNotBlank() && (propRoot.equals(dashRoot, ignoreCase = true) || dashMsg.contains(propMsg))) {
+            val combined = if (dashMsg.isNotBlank() && (CloudbedsApiClient.sameRootCause(dashMsg, propMsg) || dashMsg.contains(propMsg))) {
                 dashMsg
             } else {
                 listOfNotNull(

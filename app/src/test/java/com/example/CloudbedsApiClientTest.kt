@@ -10,6 +10,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -495,6 +496,76 @@ class CloudbedsApiClientTest {
             quote.substitutionNote.contains("2-bed", ignoreCase = true) &&
                 quote.substitutionNote.contains("Double Queen Suite")
         )
+    }
+
+    @Test
+    fun `sameRootCause matches colon-prefixed messages case-insensitively and rejects blanks`() {
+        assertTrue(
+            CloudbedsApiClient.sameRootCause(
+                "Cloudbeds getDashboard failed (HTTP 401): Invalid API key",
+                "Cloudbeds getHotelDetails failed (HTTP 401):  invalid api key "
+            )
+        )
+        assertTrue(CloudbedsApiClient.sameRootCause("Invalid API key", "invalid api key"))
+        assertFalse(
+            CloudbedsApiClient.sameRootCause(
+                "Cloudbeds getDashboard failed (HTTP 401): Invalid API key",
+                "Cloudbeds getHotelDetails failed (HTTP 400): Missing propertyID"
+            )
+        )
+        assertFalse(CloudbedsApiClient.sameRootCause("", ""))
+        assertFalse(CloudbedsApiClient.sameRootCause("getDashboard:   ", "getHotelDetails:   "))
+    }
+
+    @Test
+    fun `getDailyDashboardSummary stops dashboard host fallback on HTTP 403 while falling back to getRooms and getReservations`() = runBlocking {
+        val dashboardUrls = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                when {
+                    url.contains("getDashboard") -> {
+                        dashboardUrls += url
+                        jsonResponse(
+                            req,
+                            403,
+                            """{"success":false,"message":"Insufficient scope for getDashboard"}"""
+                        )
+                    }
+                    url.contains("getRooms") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[{"propertyID":"99","rooms":[{"roomID":"1"},{"roomID":"2"},{"roomID":"3"},{"roomID":"4"}]}]}"""
+                    )
+                    url.contains("status=checked_in") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[{"reservationID":"R-01","guestFirstName":"Mia","guestLastName":"Lee","status":"checked_in","startDate":"2026-11-16","endDate":"2026-11-18"}]}"""
+                    )
+                    else -> jsonResponse(req, 200, """{"success":true,"data":[]}""")
+                }
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_scope_limited_token" }
+        )
+
+        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-17", propertyId = "99")
+        assertTrue("Expected fallback dashboard success on 403, got ${result.exceptionOrNull()}", result.isSuccess)
+        assertTrue("Expected getDashboard to be called", dashboardUrls.isNotEmpty())
+        assertTrue(
+            "Expected HTTP 403 to stop dashboard host fallback, got: $dashboardUrls",
+            dashboardUrls.all { it.startsWith("https://api.cloudbeds.com/api/v1.3/getDashboard") }
+        )
+        val summary = result.getOrThrow()
+        assertEquals(1, summary.occupiedRooms)
+        assertEquals(4, summary.totalRooms)
+        assertEquals(3, summary.availableRooms)
+        assertEquals(25.0f, summary.occupancyPercent, 0.01f)
     }
 
     private fun jsonResponse(request: Request, code: Int, body: String): Response =
