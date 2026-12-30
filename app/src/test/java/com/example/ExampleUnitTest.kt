@@ -357,4 +357,115 @@ class ExampleUnitTest {
         val repo = com.example.data.repository.CloudbedsRepository()
         assertEquals("", repo.getOverridePropertyId())
     }
+
+    @Test
+    fun `PmsDateUtils parses formats and validates UTC ISO dates strictly`() {
+        val millis = com.example.data.PmsDateUtils.parseIsoDateToUtcMillis("2026-11-20")
+        assertTrue(millis != null)
+        assertEquals("2026-11-20", com.example.data.PmsDateUtils.utcMillisToIso(millis!!))
+
+        // Valid leap day and standard dates
+        assertTrue(com.example.data.PmsDateUtils.isValidIsoDate("2024-02-29"))
+        assertTrue(com.example.data.PmsDateUtils.isValidIsoDate("2026-01-01"))
+
+        // Strict rejection of invalid calendar dates and malformed strings
+        assertFalse(com.example.data.PmsDateUtils.isValidIsoDate("2026-02-30"))
+        assertFalse(com.example.data.PmsDateUtils.isValidIsoDate("2025-02-29"))
+        assertFalse(com.example.data.PmsDateUtils.isValidIsoDate("2026-13-01"))
+        assertFalse(com.example.data.PmsDateUtils.isValidIsoDate("2026-1-5"))
+        assertFalse(com.example.data.PmsDateUtils.isValidIsoDate("2026-11-20extra"))
+        assertFalse(com.example.data.PmsDateUtils.isValidIsoDate("not-a-date"))
+        assertFalse(com.example.data.PmsDateUtils.isValidIsoDate(""))
+
+        // Stay ranges require check-out strictly after check-in
+        assertTrue(com.example.data.PmsDateUtils.isValidStayRange("2026-11-20", "2026-11-23"))
+        assertFalse(com.example.data.PmsDateUtils.isValidStayRange("2026-11-20", "2026-11-20"))
+        assertFalse(com.example.data.PmsDateUtils.isValidStayRange("2026-11-23", "2026-11-20"))
+        assertFalse(com.example.data.PmsDateUtils.isValidStayRange("2026-02-30", "2026-03-02"))
+    }
+
+    @Test
+    fun `booking draft rejects invalid date formats and reversed stay ranges`() {
+        val baseDraft = BookingDraft(
+            guestFirstName = "Elena",
+            guestLastName = "Vance",
+            guestEmail = "elena@example.com",
+            roomTypeId = "101",
+            roomTypeName = "Deluxe King"
+        )
+
+        val invalidDateDraft = baseDraft.copy(
+            checkInDate = "2026-02-30",
+            checkOutDate = "2026-03-02"
+        )
+        assertFalse(invalidDateDraft.isDatesComplete)
+        assertFalse(invalidDateDraft.isReadyToCreate)
+        assertTrue(invalidDateDraft.missingFields().contains("Valid check-in date (YYYY-MM-DD)"))
+
+        val reversedDraft = baseDraft.copy(
+            checkInDate = "2026-11-25",
+            checkOutDate = "2026-11-23"
+        )
+        assertFalse(reversedDraft.isDatesComplete)
+        assertFalse(reversedDraft.isReadyToCreate)
+        assertTrue(reversedDraft.missingFields().contains("Check-out date must be after check-in date"))
+
+        val sameDayDraft = baseDraft.copy(
+            checkInDate = "2026-11-23",
+            checkOutDate = "2026-11-23"
+        )
+        assertFalse(sameDayDraft.isDatesComplete)
+        assertFalse(sameDayDraft.isReadyToCreate)
+        assertTrue(sameDayDraft.missingFields().contains("Check-out date must be after check-in date"))
+    }
+
+    @Test
+    fun `PmsDateUtils converts ISO dates to UTC millis and formats human readable ranges`() {
+        val millis = com.example.data.PmsDateUtils.isoToUtcMillis("2026-03-14")
+        assertTrue(millis != null)
+        assertEquals("2026-03-14", com.example.data.PmsDateUtils.utcMillisToIso(millis!!))
+        assertEquals("Mar 14", com.example.data.PmsDateUtils.formatDisplayDate("2026-03-14"))
+        assertEquals(
+            "Mar 14 – Mar 16, 2 nights",
+            com.example.data.PmsDateUtils.formatDateRangeLabel("2026-03-14", "2026-03-16")
+        )
+        assertEquals(
+            "Mar 14 – Mar 15, 1 night",
+            com.example.data.PmsDateUtils.formatDateRangeLabel("2026-03-14", "2026-03-15")
+        )
+        assertEquals(
+            "Mar 14",
+            com.example.data.PmsDateUtils.formatDateRangeLabel("2026-03-14", "2026-03-14")
+        )
+        // 2026-03-11 is Wednesday -> Friday 2026-03-13 to Sunday 2026-03-15
+        assertEquals(
+            "2026-03-13" to "2026-03-15",
+            com.example.data.PmsDateUtils.weekendRangeIso("2026-03-11")
+        )
+    }
+
+    @Test
+    fun `booking draft tracks 3 required steps and accepts phone-only or email-only guest`() {
+        val phoneOnly = BookingDraft(
+            guestFirstName = "Maya",
+            guestLastName = "Lin",
+            guestPhone = "+1-555-0199",
+            checkInDate = "2026-05-14",
+            checkOutDate = "2026-05-16",
+            roomTypeId = "RT-KING",
+            roomTypeName = "Deluxe King"
+        )
+        assertTrue(phoneOnly.isGuestComplete)
+        assertEquals(3, phoneOnly.requiredStepsCompletedCount)
+        assertTrue(phoneOnly.isReadyToCreate)
+
+        val partial = BookingDraft(
+            guestFirstName = "Maya",
+            guestLastName = "Lin",
+            guestEmail = "maya@example.com"
+        )
+        assertTrue(partial.isGuestComplete)
+        assertEquals(1, partial.requiredStepsCompletedCount)
+        assertFalse(partial.isReadyToCreate)
+    }
 }

@@ -22,6 +22,7 @@ import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomSubstitutionPolicy
 import com.example.data.model.RoomTypeInfo
+import com.example.data.remote.CloudbedsApiClient
 import com.example.data.remote.CloudbedsMcpClient
 import com.example.data.repository.CloudbedsRepository
 import com.example.ui.presenter.HospitalityCopyPresenter
@@ -56,6 +57,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val TAG = "PmsChatViewModel"
 private const val STREAM_FLUSH_INTERVAL_MS = 50L
@@ -79,6 +81,9 @@ class PmsChatViewModel(
 
     private val hasLocalAdminSettingsEdit = AtomicBoolean(false)
     private val isDashboardRefreshInFlight = AtomicBoolean(false)
+
+    // Bumped when the property connection changes, so late replies for the old one are dropped
+    private val connectionGeneration = AtomicInteger(0)
 
     private val _uiState = MutableStateFlow(
         PmsChatUiState(
@@ -138,7 +143,8 @@ class PmsChatViewModel(
                 activeSheet = sheet,
                 isSheetSubmitting = false,
                 sheetError = null,
-                connectionError = if (sheet == ActiveSheet.ConnectionStatus) null else it.connectionError
+                connectionError = if (sheet == ActiveSheet.ConnectionStatus) null else it.connectionError,
+                connectionErrorDetails = if (sheet == ActiveSheet.ConnectionStatus) null else it.connectionErrorDetails
             )
         }
     }
@@ -150,6 +156,7 @@ class PmsChatViewModel(
                 isSheetSubmitting = false,
                 sheetError = null,
                 connectionError = null,
+                connectionErrorDetails = null,
                 folioState = null
             )
         }
@@ -263,77 +270,58 @@ class PmsChatViewModel(
     }
 
     fun clearConnectionError() {
-        _uiState.update { it.copy(connectionError = null) }
+        _uiState.update { it.copy(connectionError = null, connectionErrorDetails = null) }
     }
 
     fun connectProperty(apiKey: String, propertyId: String) {
-        if (_uiState.value.isTestingConnection) return
+        if (_uiState.value.isTestingConnection || rejectConnectionChangeWhileBusy()) return
         val trimmedKey = apiKey.trim()
         val trimmedPropertyId = propertyId.trim()
         viewModelScope.launch {
-            _uiState.update { it.copy(isTestingConnection = true, connectionError = null) }
+            _uiState.update {
+                it.copy(isTestingConnection = true, connectionError = null, connectionErrorDetails = null)
+            }
             try {
                 repository.testAndConnect(
                     apiKey = trimmedKey.takeIf { it.isNotBlank() },
                     propertyId = trimmedPropertyId.takeIf { it.isNotBlank() }
                 ).fold(
                     onSuccess = { verifiedProperty ->
+                        discardPreviousPropertyState()
                         _uiState.update {
                             it.copy(
                                 isTestingConnection = false,
-                                connectionError = null,
                                 connectionStatus = it.connectionStatus.copy(
                                     apiKeyConfigured = repository.isApiKeyConfigured(),
                                     maskedApiKey = repository.maskedApiKey(),
                                     property = verifiedProperty,
                                     overridePropertyId = repository.getOverridePropertyId(),
                                     isEncryptedOnDevice = repository.isUsingDeviceEncryptedKey()
-                                ),
-                                dashboardSummary = null,
-                                dashboardError = null
+                                )
                             )
                         }
                         refreshConnectionStatus()
                         refreshDashboard(postToChat = false)
                     },
-                    onFailure = { err ->
-                        val rawMsg = err.localizedMessage?.takeIf { it.isNotBlank() }
-                            ?: "Unable to verify Cloudbeds credentials. Check your API key and Property ID."
-                        val safeMsg = redactSensitiveKey(rawMsg, trimmedKey)
-                        _uiState.update {
-                            it.copy(
-                                isTestingConnection = false,
-                                connectionError = safeMsg
-                            )
-                        }
-                    }
+                    onFailure = { err -> showConnectionFailure(err, trimmedKey) }
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val safeMsg = redactSensitiveKey(
-                    e.localizedMessage?.takeIf { it.isNotBlank() }
-                        ?: "Unable to verify Cloudbeds credentials.",
-                    trimmedKey
-                )
-                _uiState.update {
-                    it.copy(
-                        isTestingConnection = false,
-                        connectionError = safeMsg
-                    )
-                }
+                showConnectionFailure(e, trimmedKey)
             }
         }
     }
 
     fun disconnectProperty() {
+        if (rejectConnectionChangeWhileBusy()) return
         repository.disconnect()
+        discardPreviousPropertyState()
         _uiState.update {
             it.copy(
                 isTestingConnection = false,
                 connectionError = null,
-                dashboardSummary = null,
-                dashboardError = null,
+                connectionErrorDetails = null,
                 connectionStatus = it.connectionStatus.copy(
                     apiKeyConfigured = repository.isApiKeyConfigured(),
                     maskedApiKey = repository.maskedApiKey(),
@@ -345,14 +333,61 @@ class PmsChatViewModel(
         }
     }
 
-    private fun redactSensitiveKey(message: String, rawKey: String): String {
-        val cleaned = rawKey.trim()
-        return if (cleaned.length >= 6) {
-            message.replace(cleaned, "[REDACTED]")
-        } else {
-            message
+    /** A write that is still running must finish against the property it was started for. */
+    private fun rejectConnectionChangeWhileBusy(): Boolean {
+        if (!_uiState.value.isProcessing) return false
+        _uiState.update {
+            it.copy(
+                connectionError = "Wait for the current request to finish, then try again.",
+                connectionErrorDetails = null
+            )
+        }
+        return true
+    }
+
+    /** Nothing loaded or staged for the previous connection may be shown or submitted under the new one. */
+    private fun discardPreviousPropertyState() {
+        connectionGeneration.incrementAndGet()
+        _uiState.update { state ->
+            val pending = state.pendingAction
+            state.copy(
+                messages = if (pending != null) {
+                    markPendingCardStatus(state.messages, pending.actionId, PendingActionStatus.CANCELED)
+                } else {
+                    state.messages
+                },
+                pendingAction = null,
+                pendingConfirmation = null,
+                activeBookingDraft = null,
+                selectedRatePlan = null,
+                cachedRoomTypes = emptyList(),
+                roomTypesError = null,
+                cachedRatePlans = emptyList(),
+                recentReservations = emptyList(),
+                folioState = null,
+                dashboardSummary = null,
+                dashboardError = null
+            )
         }
     }
+
+    private fun showConnectionFailure(err: Throwable, enteredKey: String) {
+        val presented = HospitalityCopyPresenter.presentConnectionError(err)
+        _uiState.update {
+            it.copy(
+                isTestingConnection = false,
+                connectionError = redactSensitiveKey(presented.guidance, enteredKey),
+                connectionErrorDetails = presented.technicalDetails?.let { details ->
+                    redactSensitiveKey(details, enteredKey)
+                }
+            )
+        }
+    }
+
+    private fun redactSensitiveKey(message: String, enteredKey: String): String =
+        listOf(enteredKey.trim(), CloudbedsApiClient.sanitizeApiKey(enteredKey))
+            .filter { it.length >= 6 }
+            .fold(message) { text, key -> text.replace(key, "[REDACTED]") }
 
     fun updatePropertyIdOverride(propertyId: String) {
         connectProperty(apiKey = "", propertyId = propertyId)
@@ -386,7 +421,13 @@ class PmsChatViewModel(
                 )
             }
             try {
+                val generation = connectionGeneration.get()
                 val status = repository.refreshConnectionStatus()
+                if (generation != connectionGeneration.get()) {
+                    _uiState.update { it.copy(isConnectionRefreshing = false) }
+                    refreshConnectionStatus()
+                    return@launch
+                }
                 _uiState.update {
                     it.copy(
                         connectionStatus = status,
@@ -414,6 +455,7 @@ class PmsChatViewModel(
 
     fun refreshDashboard(postToChat: Boolean = false) {
         if (!isDashboardRefreshInFlight.compareAndSet(false, true)) return
+        val generation = connectionGeneration.get()
         _uiState.update { it.copy(isDashboardLoading = true, dashboardError = null) }
         val today = currentPropertyDate()
         viewModelScope.launch {
@@ -433,6 +475,10 @@ class PmsChatViewModel(
                 if (_uiState.value.isDashboardLoading) {
                     _uiState.update { it.copy(isDashboardLoading = false) }
                 }
+                // The refresh asked for by the new connection was skipped while this one ran
+                if (generation != connectionGeneration.get() && repository.isApiKeyConfigured()) {
+                    refreshDashboard(postToChat = false)
+                }
             }
         }
     }
@@ -449,7 +495,14 @@ class PmsChatViewModel(
             _uiState.update { it.copy(isDashboardLoading = true, dashboardError = null) }
         }
         try {
+            val generation = connectionGeneration.get()
             val result = repository.getDailyDashboard(today)
+            if (generation != connectionGeneration.get()) {
+                if (manageLoadingFlag) {
+                    _uiState.update { it.copy(isDashboardLoading = false) }
+                }
+                return
+            }
             val summary = result.getOrNull()
             val err = result.exceptionOrNull()
             if (summary != null) {
@@ -788,7 +841,10 @@ class PmsChatViewModel(
                         rateId = targetRateId,
                         startDate = plan.rateStartDate,
                         endDate = plan.rateEndDate,
-                        rateAmount = plan.rateAmount
+                        rateAmount = plan.rateAmount,
+                        minLos = plan.minLos,
+                        maxLos = plan.maxLos,
+                        stopSell = plan.stopSell
                     )
                     stagePendingAction(
                         action = action,
@@ -1268,7 +1324,10 @@ class PmsChatViewModel(
                         rateId = pending.rateId,
                         startDate = pending.startDate,
                         endDate = pending.endDate,
-                        rateAmount = pending.rateAmount
+                        rateAmount = pending.rateAmount,
+                        minLos = pending.minLos,
+                        maxLos = pending.maxLos,
+                        stopSell = pending.stopSell
                     )
                     is PendingPmsAction.ProcessPayment -> performProcessPayment(
                         reservationId = pending.reservationId,
@@ -1408,7 +1467,10 @@ class PmsChatViewModel(
         rateId: String,
         startDate: String,
         endDate: String,
-        rateAmount: Double?
+        rateAmount: Double?,
+        minLos: Int? = null,
+        maxLos: Int? = null,
+        stopSell: Boolean? = null
     ): PendingPmsAction.UpdateRatePlan {
         val currency = _uiState.value.connectionStatus.property?.currencyCode?.ifBlank { "USD" } ?: "USD"
         val details = buildList {
@@ -1416,6 +1478,9 @@ class PmsChatViewModel(
             add("Rate Plan ID" to "#$rateId")
             add("Dates" to "$startDate → $endDate")
             rateAmount?.let { add("Rate Amount" to PmsDateUtils.formatCurrency(it, currency)) }
+            minLos?.let { add("Min LOS" to "$it nights") }
+            maxLos?.let { add("Max LOS" to "$it nights") }
+            stopSell?.let { add("Stop Sell" to if (it) "On: stop new bookings" else "Off: reopen bookings") }
         }
         return PendingPmsAction.UpdateRatePlan(
             actionId = UUID.randomUUID().toString(),
@@ -1423,6 +1488,9 @@ class PmsChatViewModel(
             startDate = startDate,
             endDate = endDate,
             rateAmount = rateAmount,
+            minLos = minLos,
+            maxLos = maxLos,
+            stopSell = stopSell,
             title = "Confirm Rate Plan Update",
             summary = "Update rate plan #$rateId for $startDate → $endDate.",
             details = details
@@ -2272,36 +2340,154 @@ class PmsChatViewModel(
         }
     }
 
+    fun fetchRoomTypesForBooking(
+        startDate: String? = null,
+        endDate: String? = null
+    ) {
+        if (_uiState.value.isLoadingRoomTypes) return
+        val generation = connectionGeneration.get()
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingRoomTypes = true, roomTypesError = null) }
+            try {
+                val result = repository.getRoomTypes(
+                    startDate = startDate?.trim()?.takeIf { it.isNotBlank() },
+                    endDate = endDate?.trim()?.takeIf { it.isNotBlank() }
+                )
+                if (generation != connectionGeneration.get()) {
+                    _uiState.update { it.copy(isLoadingRoomTypes = false) }
+                    return@launch
+                }
+                result.fold(
+                    onSuccess = { fetched ->
+                        _uiState.update {
+                            it.copy(
+                                cachedRoomTypes = fetched,
+                                isLoadingRoomTypes = false,
+                                roomTypesError = if (fetched.isEmpty()) {
+                                    "No room types returned by Cloudbeds."
+                                } else {
+                                    null
+                                }
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        _uiState.update {
+                            it.copy(
+                                isLoadingRoomTypes = false,
+                                roomTypesError = "Couldn't load room types from Cloudbeds. Check your connection and retry."
+                            )
+                        }
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            }
+        }
+    }
+
+    suspend fun searchReservationsForPayment(query: String): Result<List<ReservationSummary>> {
+        val cleaned = query.trim()
+        if (cleaned.isBlank()) return Result.success(_uiState.value.recentReservations)
+        val looksLikeId = cleaned.all { it.isDigit() || it == '-' || it == '_' } ||
+            cleaned.startsWith("RES", ignoreCase = true)
+        val filter = if (looksLikeId) {
+            ReservationSearchFilter(reservationId = cleaned)
+        } else {
+            ReservationSearchFilter(guestName = cleaned)
+        }
+        val primary = repository.searchReservations(filter)
+        val resolved = if (primary.isSuccess && primary.getOrNull().isNullOrEmpty() && looksLikeId) {
+            repository.getReservationDetails(cleaned).map { listOf(it) }.recoverCatching {
+                repository.searchReservations(ReservationSearchFilter(guestName = cleaned))
+                    .getOrDefault(emptyList())
+            }
+        } else {
+            primary
+        }
+        resolved.getOrNull()?.let { cacheReservations(it) }
+        return resolved
+    }
+
+    fun updateRatePlan(
+        rateId: String,
+        startDate: String,
+        endDate: String,
+        rateAmount: Double?,
+        minLos: Int?,
+        maxLos: Int?,
+        stopSell: Boolean?
+    ) {
+        val sheet = _uiState.value.activeSheet as? ActiveSheet.EditRatePlan
+        launchProcessingAction(
+            fromSheet = sheet != null,
+            beforeLaunch = {
+                // This submission replaces a rate change the assistant is still waiting on
+                cancelSupersededPendingAction {
+                    it is PendingPmsAction.UpdateRatePlan && it.rateId == rateId
+                }
+            }
+        ) {
+            performUpdateRatePlan(
+                rateId = rateId,
+                startDate = startDate,
+                endDate = endDate,
+                rateAmount = rateAmount,
+                minLos = minLos,
+                maxLos = maxLos,
+                stopSell = stopSell,
+                sheet = sheet
+            )
+        }
+    }
+
     private suspend fun performUpdateRatePlan(
         rateId: String,
         startDate: String,
         endDate: String,
-        rateAmount: Double?
+        rateAmount: Double?,
+        minLos: Int? = null,
+        maxLos: Int? = null,
+        stopSell: Boolean? = null,
+        sheet: ActiveSheet? = null
     ) {
         repository.updateRatePlan(
             rateId = rateId,
             startDate = startDate,
             endDate = endDate,
-            rateAmount = rateAmount
+            rateAmount = rateAmount,
+            minLos = minLos,
+            maxLos = maxLos,
+            stopSell = stopSell
         ).fold(
             onSuccess = { msg ->
+                closeSheetIfStill(sheet)
                 appendAssistantMessage(
-                    text = "Rate plan #$rateId updated for $startDate → $endDate.",
+                    text = if (startDate == endDate) {
+                        "Rate plan #$rateId updated for $startDate."
+                    } else {
+                        "Rate plan #$rateId updated for $startDate through $endDate."
+                    },
                     toolBadge = HospitalityCopyPresenter.badgeForOperation("postRate"),
                     attachment = ChatAttachment.RateUpdateConfirmation(rateId, msg)
                 )
             },
             onFailure = { err ->
-                appendApiError(
-                    operation = "postRate",
-                    err = err,
-                    retryAction = ErrorRecoveryAction.RetryUpdateRatePlan(
-                        rateId = rateId,
-                        startDate = startDate,
-                        endDate = endDate,
-                        rateAmount = rateAmount
+                if (!showSheetError(sheet, "postRate", err)) {
+                    appendApiError(
+                        operation = "postRate",
+                        err = err,
+                        retryAction = ErrorRecoveryAction.RetryUpdateRatePlan(
+                            rateId = rateId,
+                            startDate = startDate,
+                            endDate = endDate,
+                            rateAmount = rateAmount,
+                            minLos = minLos,
+                            maxLos = maxLos,
+                            stopSell = stopSell
+                        )
                     )
-                )
+                }
             }
         )
     }
@@ -2506,7 +2692,10 @@ class PmsChatViewModel(
                 rateId = action.rateId,
                 startDate = action.startDate,
                 endDate = action.endDate,
-                rateAmount = action.rateAmount
+                rateAmount = action.rateAmount,
+                minLos = action.minLos,
+                maxLos = action.maxLos,
+                stopSell = action.stopSell
             ) to "Please review and confirm this rate plan update before it is sent to Cloudbeds."
 
             is ErrorRecoveryAction.RetryProcessPayment -> paymentAction(

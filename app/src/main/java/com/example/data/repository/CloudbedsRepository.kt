@@ -345,13 +345,19 @@ open class CloudbedsRepository(
         rateId: String,
         startDate: String,
         endDate: String,
-        rateAmount: Double? = null
+        rateAmount: Double? = null,
+        minLos: Int? = null,
+        maxLos: Int? = null,
+        stopSell: Boolean? = null
     ): Result<String> {
         return apiClient.postRateUpdate(
             rateId = rateId,
             startDate = startDate,
             endDate = endDate,
             rateAmount = rateAmount,
+            minLos = minLos,
+            maxLos = maxLos,
+            stopSell = stopSell,
             propertyId = resolvePropertyId()
         )
     }

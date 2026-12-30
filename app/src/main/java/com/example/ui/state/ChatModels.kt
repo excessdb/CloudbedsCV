@@ -49,7 +49,10 @@ sealed interface ErrorRecoveryAction {
         val rateId: String,
         val startDate: String,
         val endDate: String,
-        val rateAmount: Double?
+        val rateAmount: Double?,
+        val minLos: Int? = null,
+        val maxLos: Int? = null,
+        val stopSell: Boolean? = null
     ) : ErrorRecoveryAction
     data class RetryProcessPayment(
         val reservationId: String,
@@ -128,6 +131,9 @@ sealed interface PendingPmsAction {
         val startDate: String,
         val endDate: String,
         val rateAmount: Double?,
+        val minLos: Int? = null,
+        val maxLos: Int? = null,
+        val stopSell: Boolean? = null,
         override val title: String,
         override val summary: String,
         override val details: List<Pair<String, String>>
@@ -252,6 +258,7 @@ sealed interface ActiveSheet {
     data object SearchReservations : ActiveSheet
     data class EditReservation(val reservation: ReservationSummary) : ActiveSheet
     data class ProcessPayment(val reservation: ReservationSummary?) : ActiveSheet
+    data class EditRatePlan(val ratePlan: RatePlan) : ActiveSheet
     data class ViewFolio(val reservation: ReservationSummary) : ActiveSheet
     data object GuidedBookingEditor : ActiveSheet
     data object ConnectionStatus : ActiveSheet
@@ -300,6 +307,7 @@ data class PmsChatUiState(
     ),
     val isTestingConnection: Boolean = false,
     val connectionError: String? = null,
+    val connectionErrorDetails: String? = null,
     val isConnectionRefreshing: Boolean = false,
     val connectionRefreshError: String? = null,
     val dashboardSummary: DailyDashboardSummary? = null,
@@ -309,6 +317,8 @@ data class PmsChatUiState(
     val selectedRatePlan: RatePlan? = null,
     val activeBookingDraft: BookingDraft? = null,
     val cachedRoomTypes: List<RoomTypeInfo> = emptyList(),
+    val isLoadingRoomTypes: Boolean = false,
+    val roomTypesError: String? = null,
     val cachedRatePlans: List<RatePlan> = emptyList(),
     val recentReservations: List<ReservationSummary> = emptyList(),
     val adminSettings: AdminAutomationSettings = AdminAutomationSettings(),

@@ -1057,6 +1057,9 @@ class CloudbedsApiClient(
         startDate: String,
         endDate: String,
         rateAmount: Double? = null,
+        minLos: Int? = null,
+        maxLos: Int? = null,
+        stopSell: Boolean? = null,
         propertyId: String? = null
     ): Result<String> = withContext(ioDispatcher) {
         runCatchingCancellable {
@@ -1068,6 +1071,9 @@ class CloudbedsApiClient(
                 if (rateAmount != null) {
                     add("rate", String.format(java.util.Locale.US, "%.2f", rateAmount))
                 }
+                if (minLos != null) add("minLos", minLos.toString())
+                if (maxLos != null) add("maxLos", maxLos.toString())
+                if (stopSell != null) add("stopSell", if (stopSell) "1" else "0")
             }
             val json = executeFormRequest("POST", "postRate", formBuilder.build())
             json.optString("message", "Rate plan $rateId updated for $startDate to $endDate.")

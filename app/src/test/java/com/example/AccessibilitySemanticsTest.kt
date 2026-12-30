@@ -252,7 +252,7 @@ class AccessibilitySemanticsTest {
             .assert(hasClickLabel("Send quick prompt"))
 
         // Booking draft chip exposes Role.Button and actionLabel while keeping Close IconButton separate
-        composeTestRule.onNodeWithText("Booking Draft (2/4)")
+        composeTestRule.onNodeWithText("Booking Draft (2/3 required)")
             .assertIsDisplayed()
             .assert(hasButtonRole())
             .assert(hasClickLabel("Edit booking draft"))

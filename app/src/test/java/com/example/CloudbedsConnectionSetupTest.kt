@@ -1,5 +1,10 @@
 package com.example
 
+import org.robolectric.Shadows.shadowOf
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CopyOnWriteArrayList
+import android.os.Looper
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
@@ -290,6 +295,85 @@ class CloudbedsConnectionSetupTest {
         composeTestRule.onNodeWithText("Connect Your Cloudbeds Property").performScrollTo().assertIsDisplayed()
     }
 
+    @Test
+    fun `disconnecting drops staged actions, late replies, and never sends the key to the docs server`() {
+        val store = CloudbedsConnectionStore(context, softwareCipher)
+        store.save(apiKey = "cbat_live_valid_9999", propertyId = "31200", verifiedProperty = null)
+        val dashboardRequested = CountDownLatch(1)
+        val releaseDashboard = CountDownLatch(1)
+        val mcpRequests = CopyOnWriteArrayList<Request>()
+        val httpClient = buildMockCloudbedsHttpClient(
+            validKey = "cbat_live_valid_9999",
+            allowedPropertyId = "31200",
+            propertyName = "Grand Harbor Hotel",
+            onRequest = { request ->
+                val url = request.url.toString()
+                if (url.contains("developers.cloudbeds.com/mcp")) mcpRequests += request
+                if (url.contains("getDashboard")) {
+                    dashboardRequested.countDown()
+                    releaseDashboard.await(5, TimeUnit.SECONDS)
+                }
+            }
+        )
+        val viewModel = PmsChatViewModel(
+            repository = buildRepository(store, httpClient),
+            aiOrchestrator = StagingAiOrchestrator()
+        )
+        pumpUntil { dashboardRequested.count == 0L && mcpRequests.isNotEmpty() }
+
+        viewModel.sendUserMessage("Run the payment tool")
+        pumpUntil { viewModel.uiState.value.pendingAction != null && !viewModel.uiState.value.isProcessing }
+
+        viewModel.disconnectProperty()
+
+        assertNull(viewModel.uiState.value.pendingAction)
+        assertNull(viewModel.uiState.value.pendingConfirmation)
+
+        // The old property's dashboard answers only now
+        releaseDashboard.countDown()
+        pumpUntil { !viewModel.uiState.value.isDashboardLoading }
+        repeat(20) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+
+        assertNull(viewModel.uiState.value.dashboardSummary)
+        assertNull(viewModel.uiState.value.dashboardError)
+        assertTrue(viewModel.uiState.value.recentReservations.isEmpty())
+        mcpRequests.forEach {
+            assertNull(it.header("x-api-key"))
+            assertNull(it.header("Authorization"))
+        }
+    }
+
+    private fun pumpUntil(condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (!condition() && System.currentTimeMillis() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("Timed out waiting for state", condition())
+    }
+
+    private class StagingAiOrchestrator : BedDeskAiOrchestrator() {
+        override suspend fun planManagerAction(
+            userMessage: String,
+            recentHistory: List<Pair<String, String>>,
+            property: PropertySummary?,
+            selectedRatePlan: RatePlan?,
+            activeDraft: BookingDraft?,
+            recentReservations: List<ReservationSummary>,
+            adminSettings: AdminAutomationSettings
+        ): Result<BedDeskActionPlan> = Result.success(
+            BedDeskActionPlan(
+                intent = PmsIntent.MCP_TOOL_CALL,
+                assistantMessage = "Staging.",
+                mcpToolName = "post_payment"
+            )
+        )
+    }
+
     private fun buildRepository(
         store: CloudbedsConnectionStore,
         httpClient: OkHttpClient
@@ -301,10 +385,7 @@ class CloudbedsConnectionSetupTest {
                 baseUrl = "https://api.cloudbeds.com/api/v1.3",
                 apiKeyProvider = keyProvider
             ),
-            mcpClient = CloudbedsMcpClient(
-                httpClient = httpClient,
-                apiKeyProvider = keyProvider
-            ),
+            mcpClient = CloudbedsMcpClient(httpClient = httpClient),
             connectionStore = store
         )
     }
@@ -312,12 +393,14 @@ class CloudbedsConnectionSetupTest {
     private fun buildMockCloudbedsHttpClient(
         validKey: String,
         allowedPropertyId: String,
-        propertyName: String
+        propertyName: String,
+        onRequest: (Request) -> Unit = {}
     ): OkHttpClient {
         return OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
                 val req = chain.request()
                 val url = req.url.toString()
+                onRequest(req)
                 if (url.contains("developers.cloudbeds.com/mcp")) {
                     return@Interceptor jsonResponse(
                         req,

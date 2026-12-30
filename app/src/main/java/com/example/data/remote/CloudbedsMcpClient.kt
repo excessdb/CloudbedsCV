@@ -24,8 +24,7 @@ class CloudbedsMcpClient(
     private val httpClient: OkHttpClient = CloudbedsApiClient.sharedHttpClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
-        .build(),
-    private val apiKeyProvider: () -> String = { CloudbedsApiClient.resolveDefaultCloudbedsApiKey() }
+        .build()
 ) {
     internal fun httpClientForTesting(): OkHttpClient = httpClient
 
@@ -144,11 +143,7 @@ class CloudbedsMcpClient(
             .header("Accept", "application/json, text/event-stream")
             .header("Content-Type", "application/json")
 
-        val apiKey = CloudbedsApiClient.sanitizeApiKey(apiKeyProvider())
-        if (apiKey.isNotBlank() && apiKey != "MY_CLOUDBEDS_API_KEY") {
-            requestBuilder.header("X-API-KEY", apiKey)
-            requestBuilder.header("Authorization", "Bearer $apiKey")
-        }
+        // This is the public developer documentation server. Never send it the property's API key.
         sessionId?.let { requestBuilder.header("Mcp-Session-Id", it) }
 
         val call = httpClient.newCall(requestBuilder.build())
