@@ -5,9 +5,11 @@ import com.example.data.remote.CloudbedsApiClient
 import com.example.data.remote.CloudbedsMcpClient
 import com.example.data.repository.CloudbedsRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -1601,6 +1603,124 @@ class CloudbedsApiClientTest {
     }
 
     @Test
+    fun `HTTP 429 retry respects clamped Retry-After delays and succeeds on retry`() = runBlocking {
+        // 1. Retry-After: 0 clamps up to 300ms minimum
+        val zeroHits = AtomicInteger(0)
+        val zeroClient = CloudbedsApiClient(
+            httpClient = OkHttpClient.Builder()
+                .addInterceptor(Interceptor { chain ->
+                    val req = chain.request()
+                    if (zeroHits.incrementAndGet() == 1) {
+                        rateLimitResponse(req, retryAfter = "0")
+                    } else {
+                        jsonResponse(req, 200, """{"success":true,"data":[{"propertyID":"1","propertyName":"Alpha"}]}""")
+                    }
+                })
+                .build(),
+            apiKeyProvider = { "cbat_retry_test_key" }
+        )
+        val zeroStart = System.nanoTime()
+        val zeroResult = zeroClient.getHotels()
+        val zeroElapsedMs = (System.nanoTime() - zeroStart) / 1_000_000L
+        assertTrue("Expected retry success for Retry-After=0, got ${zeroResult.exceptionOrNull()}", zeroResult.isSuccess)
+        assertEquals(2, zeroHits.get())
+        assertTrue("Expected clamped delay >= 250ms for Retry-After=0, was ${zeroElapsedMs}ms", zeroElapsedMs >= 250L)
+
+        // 2. Non-numeric Retry-After defaults to 1000ms
+        val invalidHeaderHits = AtomicInteger(0)
+        val invalidHeaderClient = CloudbedsApiClient(
+            httpClient = OkHttpClient.Builder()
+                .addInterceptor(Interceptor { chain ->
+                    val req = chain.request()
+                    if (invalidHeaderHits.incrementAndGet() == 1) {
+                        rateLimitResponse(req, retryAfter = "not-a-number")
+                    } else {
+                        jsonResponse(req, 200, """{"success":true,"data":[{"propertyID":"2","propertyName":"Beta"}]}""")
+                    }
+                })
+                .build(),
+            apiKeyProvider = { "cbat_retry_test_key" }
+        )
+        val invalidStart = System.nanoTime()
+        val invalidResult = invalidHeaderClient.getHotels()
+        val invalidElapsedMs = (System.nanoTime() - invalidStart) / 1_000_000L
+        assertTrue("Expected retry success for non-numeric Retry-After, got ${invalidResult.exceptionOrNull()}", invalidResult.isSuccess)
+        assertEquals(2, invalidHeaderHits.get())
+        assertTrue("Expected default ~1000ms delay for non-numeric Retry-After, was ${invalidElapsedMs}ms", invalidElapsedMs >= 900L)
+
+        // 3. Large Retry-After clamps down to 1500ms maximum
+        val largeHits = AtomicInteger(0)
+        val largeClient = CloudbedsApiClient(
+            httpClient = OkHttpClient.Builder()
+                .addInterceptor(Interceptor { chain ->
+                    val req = chain.request()
+                    if (largeHits.incrementAndGet() == 1) {
+                        rateLimitResponse(req, retryAfter = "30")
+                    } else {
+                        jsonResponse(req, 200, """{"success":true,"data":[{"propertyID":"3","propertyName":"Gamma"}]}""")
+                    }
+                })
+                .build(),
+            apiKeyProvider = { "cbat_retry_test_key" }
+        )
+        val largeStart = System.nanoTime()
+        val largeResult = largeClient.getHotels()
+        val largeElapsedMs = (System.nanoTime() - largeStart) / 1_000_000L
+        assertTrue("Expected retry success for Retry-After=30, got ${largeResult.exceptionOrNull()}", largeResult.isSuccess)
+        assertEquals(2, largeHits.get())
+        assertTrue(
+            "Expected clamped delay between 1400ms and 5000ms for Retry-After=30, was ${largeElapsedMs}ms",
+            largeElapsedMs in 1400L..5000L
+        )
+    }
+
+    @Test
+    fun `cancelling during HTTP 429 retry delay propagates CancellationException without sending retry or fallback requests`() = runBlocking {
+        val requestCount = AtomicInteger(0)
+        val firstRequestReturned = CompletableDeferred<Unit>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                requestCount.incrementAndGet()
+                firstRequestReturned.complete(Unit)
+                rateLimitResponse(req, retryAfter = "10")
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_cancel_test_key" }
+        )
+
+        var returnedResult: Result<*>? = null
+        var caughtCancellation = false
+        val job = launch {
+            try {
+                returnedResult = apiClient.getHotels()
+            } catch (e: CancellationException) {
+                caughtCancellation = true
+                throw e
+            }
+        }
+
+        firstRequestReturned.await()
+        // Allow executeRawWithRateLimitRetry to enter suspending delay(1500L)
+        delay(50)
+        val cancelStart = System.nanoTime()
+        job.cancelAndJoin()
+        val cancelElapsedMs = (System.nanoTime() - cancelStart) / 1_000_000L
+
+        assertTrue("Expected CancellationException to propagate", caughtCancellation)
+        assertNull("Expected no Result to be returned on cancellation", returnedResult)
+        assertEquals("Expected no retry or fallback base URL requests after cancellation", 1, requestCount.get())
+        assertTrue(
+            "Expected prompt cancellation instead of blocking 1500ms sleep, took ${cancelElapsedMs}ms",
+            cancelElapsedMs < 1000L
+        )
+    }
+
+    @Test
     fun `getTransactions parses charges, taxes, fees, and payments chronologically and filters deleted and unrelated rows`() = runBlocking {
         val client = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
@@ -2156,6 +2276,17 @@ class CloudbedsApiClientTest {
         override fun execute(command: Runnable) { command.run() }
     }
 
+    private fun rateLimitResponse(request: Request, retryAfter: String?): Response =
+        Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(429)
+            .message("Too Many Requests")
+            .apply {
+                if (retryAfter != null) header("Retry-After", retryAfter)
+            }
+            .body("""{"success":false,"message":"Rate limit exceeded"}""".toResponseBody("application/json".toMediaType()))
+            .build()
     private fun jsonResponse(request: Request, code: Int, body: String): Response =
         Response.Builder()
             .request(request)
