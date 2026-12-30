@@ -34,6 +34,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -53,6 +54,7 @@ import com.example.R
 import com.example.data.model.DailyDashboardSummary
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
+import com.example.ui.state.LocalRecompositionTracker
 import com.example.ui.theme.BedDeskTheme
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -71,6 +73,9 @@ fun OperationsSummaryDashboard(
     onOpenConnectionSheet: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    LocalRecompositionTracker.current?.let { track ->
+        SideEffect { track("OperationsSummaryDashboard") }
+    }
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
