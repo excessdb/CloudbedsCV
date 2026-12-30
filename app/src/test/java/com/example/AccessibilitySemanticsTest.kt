@@ -140,7 +140,7 @@ class AccessibilitySemanticsTest {
         composeTestRule.onAllNodesWithContentDescription("Expand summary dashboard").assertCountEquals(0)
 
         // Heading inside expanded dashboard content
-        composeTestRule.onNodeWithText("UPCOMING CHECK-INS TODAY (1)")
+        composeTestRule.onNodeWithText("ARRIVALS TODAY (1)")
             .assertIsDisplayed()
             .assert(isHeading())
 
@@ -151,7 +151,7 @@ class AccessibilitySemanticsTest {
             .performClick()
         assertEquals(1, refreshClicks)
 
-        // UpcomingCheckInRow exposes Role.Button + actionLabel while preserving child Check In button
+        // Reservation row exposes Role.Button + actionLabel while preserving child Check In button
         composeTestRule.onNodeWithTag("dashboard_checkin_row_RES-101")
             .assertIsDisplayed()
             .assert(hasButtonRole())

@@ -321,7 +321,11 @@ class PmsChatViewModel(
             val result = repository.getDailyDashboard(today)
             val summary = result.getOrNull()
             val err = result.exceptionOrNull()
-            if (summary != null) cacheReservations(summary.upcomingCheckIns)
+            if (summary != null) {
+                cacheReservations(
+                    summary.upcomingCheckIns + summary.departures + summary.inHouseGuests
+                )
+            }
             val resolvedProp = if (fallbackToCachedProperty) repository.getCachedProperty() else null
             _uiState.update { state ->
                 state.copy(
@@ -771,16 +775,16 @@ class PmsChatViewModel(
                     val action = PendingPmsAction.McpToolCall(
                         actionId = UUID.randomUUID().toString(),
                         toolName = toolName,
-                        title = "Confirm MCP Tool Call",
-                        summary = "Execute unlisted or state-changing MCP tool `$toolName`.",
+                        title = "Confirm property tool",
+                        summary = "Run the property tool `$toolName`. It may change data in your property system.",
                         details = listOf(
-                            "Action" to "MCP Tool Call (tools/call)",
+                            "Action" to "Run property tool",
                             "Tool Name" to toolName
                         )
                     )
                     stagePendingAction(
                         action = action,
-                        introText = "MCP tool `$toolName` is not on the read-only allowlist. Please confirm if you want to run it."
+                        introText = "The property tool `$toolName` may change data, so please confirm before I run it."
                     )
                 }
             }
@@ -1159,8 +1163,8 @@ class PmsChatViewModel(
                         ).fold(
                             onSuccess = { resultText ->
                                 appendAssistantMessage(
-                                    text = "Executed Cloudbeds MCP tool `${pending.toolName}`.",
-                                    toolBadge = "MCP · ${pending.toolName}",
+                                    text = "Completed your property tool request.",
+                                    toolBadge = HospitalityCopyPresenter.badgeForOperation("MCP ${pending.toolName}"),
                                     attachment = ChatAttachment.McpOutputCard(pending.toolName, resultText)
                                 )
                             },
@@ -1234,17 +1238,36 @@ class PmsChatViewModel(
 
     // Direct UI actions
     private fun launchProcessingAction(
+        pendingReservationId: String? = null,
         beforeLaunch: (() -> Unit)? = null,
         block: suspend () -> Unit
     ) {
         if (_uiState.value.isProcessing) return
         beforeLaunch?.invoke()
+        _uiState.update { state ->
+            state.copy(
+                isProcessing = true,
+                pendingReservationIds = if (pendingReservationId != null) {
+                    state.pendingReservationIds + pendingReservationId
+                } else {
+                    state.pendingReservationIds
+                }
+            )
+        }
         viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true) }
             try {
                 block()
             } finally {
-                _uiState.update { it.copy(isProcessing = false) }
+                _uiState.update { state ->
+                    state.copy(
+                        isProcessing = false,
+                        pendingReservationIds = if (pendingReservationId != null) {
+                            state.pendingReservationIds - pendingReservationId
+                        } else {
+                            state.pendingReservationIds
+                        }
+                    )
+                }
             }
         }
     }
@@ -1763,42 +1786,51 @@ class PmsChatViewModel(
     }
 
     fun checkInReservation(reservationId: String) =
-        launchProcessingAction { performCheckIn(reservationId) }
+        launchProcessingAction(pendingReservationId = reservationId) { performCheckIn(reservationId) }
 
     private suspend fun performCheckIn(reservationId: String) =
         performReservationStatusTransition(
+            reservationId = reservationId,
             action = { repository.checkInReservation(reservationId) },
+            targetStatus = ReservationStatus.CHECKED_IN,
             pastTenseVerb = "Checked in",
             errorLabel = "putReservation (Check-In)"
         )
 
     fun checkOutReservation(reservationId: String) =
-        launchProcessingAction { performCheckOut(reservationId) }
+        launchProcessingAction(pendingReservationId = reservationId) { performCheckOut(reservationId) }
 
     private suspend fun performCheckOut(reservationId: String) =
         performReservationStatusTransition(
+            reservationId = reservationId,
             action = { repository.checkOutReservation(reservationId) },
+            targetStatus = ReservationStatus.CHECKED_OUT,
             pastTenseVerb = "Checked out",
             errorLabel = "putReservation (Check-Out)"
         )
 
     private suspend fun performReservationStatusTransition(
+        reservationId: String,
         action: suspend () -> Result<ReservationSummary>,
+        targetStatus: ReservationStatus,
         pastTenseVerb: String,
         errorLabel: String
     ) {
-        action().fold(
-            onSuccess = { updated ->
-                cacheReservations(listOf(updated))
-                refreshDashboard(postToChat = false)
-                appendAssistantMessage(
-                    text = "$pastTenseVerb reservation #${updated.reservationId} (${updated.guestName}).",
-                    toolBadge = HospitalityCopyPresenter.badgeForOperation(errorLabel),
-                    attachment = ChatAttachment.ReservationDetail(updated)
-                )
-            },
-            onFailure = { err -> appendApiError(errorLabel, err) }
-        )
+        withPendingReservation(reservationId, statusChange = targetStatus) {
+            action().fold(
+                onSuccess = { updated ->
+                    cacheReservations(listOf(updated))
+                    syncReservationInMessages(updated)
+                    refreshDashboard(postToChat = false)
+                    appendAssistantMessage(
+                        text = "$pastTenseVerb reservation #${updated.reservationId} (${updated.guestName}).",
+                        toolBadge = HospitalityCopyPresenter.badgeForOperation(errorLabel),
+                        attachment = ChatAttachment.ReservationDetail(updated)
+                    )
+                },
+                onFailure = { err -> appendApiError(errorLabel, err) }
+            )
+        }
     }
 
     fun editReservation(
@@ -1812,7 +1844,10 @@ class PmsChatViewModel(
         endDate: String?,
         notes: String?
     ) {
-        launchProcessingAction(beforeLaunch = { closeSheet() }) {
+        launchProcessingAction(
+            pendingReservationId = reservationId,
+            beforeLaunch = { closeSheet() }
+        ) {
             performEditReservation(
                 reservationId = reservationId,
                 status = status,
@@ -1838,27 +1873,30 @@ class PmsChatViewModel(
         endDate: String?,
         notes: String?
     ) {
-        repository.updateReservation(
-            reservationId = reservationId,
-            status = status,
-            guestFirstName = guestFirstName,
-            guestLastName = guestLastName,
-            guestEmail = guestEmail,
-            guestPhone = guestPhone,
-            startDate = startDate,
-            endDate = endDate,
-            notes = notes
-        ).fold(
-            onSuccess = { updated ->
-                cacheReservations(listOf(updated))
-                appendAssistantMessage(
-                    text = "Updated reservation #${updated.reservationId} in Cloudbeds.",
-                    toolBadge = HospitalityCopyPresenter.badgeForOperation("putReservation"),
-                    attachment = ChatAttachment.ReservationDetail(updated)
-                )
-            },
-            onFailure = { err -> appendApiError("putReservation", err) }
-        )
+        withPendingReservation(reservationId) {
+            repository.updateReservation(
+                reservationId = reservationId,
+                status = status,
+                guestFirstName = guestFirstName,
+                guestLastName = guestLastName,
+                guestEmail = guestEmail,
+                guestPhone = guestPhone,
+                startDate = startDate,
+                endDate = endDate,
+                notes = notes
+            ).fold(
+                onSuccess = { updated ->
+                    cacheReservations(listOf(updated))
+                    syncReservationInMessages(updated)
+                    appendAssistantMessage(
+                        text = "Updated reservation #${updated.reservationId} in Cloudbeds.",
+                        toolBadge = HospitalityCopyPresenter.badgeForOperation("putReservation"),
+                        attachment = ChatAttachment.ReservationDetail(updated)
+                    )
+                },
+                onFailure = { err -> appendApiError("putReservation", err) }
+            )
+        }
     }
 
     private suspend fun performUpdateRatePlan(
@@ -1891,7 +1929,10 @@ class PmsChatViewModel(
         description: String?,
         isDeposit: Boolean
     ) {
-        launchProcessingAction(beforeLaunch = { closeSheet() }) {
+        launchProcessingAction(
+            pendingReservationId = reservationId,
+            beforeLaunch = { closeSheet() }
+        ) {
             performProcessPayment(
                 reservationId = reservationId,
                 amount = amount,
@@ -1909,70 +1950,114 @@ class PmsChatViewModel(
         description: String?,
         isDeposit: Boolean
     ) {
-        repository.processPayment(
-            reservationId = reservationId,
-            amount = amount,
-            paymentType = paymentType,
-            description = description,
-            isDeposit = isDeposit
-        ).fold(
-            onSuccess = { receipt ->
-                val paymentLabel = HospitalityCopyPresenter.paymentMethodLabel(receipt.paymentType)
-                val propertyName = resolveCachedPropertyName()
-                val existingReservation = findCachedReservation(receipt.reservationId)
-                val refreshResult = try {
-                    repository.getReservationDetails(receipt.reservationId)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Result.failure(e)
-                }
-
-                refreshResult.fold(
-                    onSuccess = { refreshed ->
-                        syncUpdatedReservation(refreshed)
-                        val enrichedReceipt = receipt.copy(
-                            currency = refreshed.currency.ifBlank { receipt.currency },
-                            guestName = refreshed.guestName.takeIf { it.isNotBlank() }
-                                ?: existingReservation?.guestName?.takeIf { it.isNotBlank() },
-                            propertyName = propertyName,
-                            remainingBalance = refreshed.balanceDue,
-                            isBalanceRefreshFailed = false
-                        )
-                        val formattedAmount = CurrencyFormatter.format(
-                            enrichedReceipt.amount,
-                            enrichedReceipt.currency
-                        )
-                        val formattedBalance = CurrencyFormatter.format(
-                            refreshed.balanceDue,
-                            enrichedReceipt.currency
-                        )
-                        appendAssistantMessage(
-                            text = "Recorded $formattedAmount ($paymentLabel) for reservation #${enrichedReceipt.reservationId}. Updated balance due: $formattedBalance.",
-                            toolBadge = HospitalityCopyPresenter.badgeForOperation("postPayment"),
-                            attachment = ChatAttachment.PaymentReceiptCard(enrichedReceipt)
-                        )
-                    },
-                    onFailure = {
-                        val unverifiedReceipt = receipt.copy(
-                            guestName = existingReservation?.guestName?.takeIf { it.isNotBlank() },
-                            propertyName = propertyName,
-                            remainingBalance = null,
-                            isBalanceRefreshFailed = true
-                        )
-                        val formattedAmount = CurrencyFormatter.format(
-                            unverifiedReceipt.amount,
-                            unverifiedReceipt.currency
-                        )
-                        appendAssistantMessage(
-                            text = "Recorded $formattedAmount ($paymentLabel) for reservation #${unverifiedReceipt.reservationId}, but could not refresh the updated balance. Tap Retry Refresh on the receipt before collecting again.",
-                            toolBadge = HospitalityCopyPresenter.badgeForOperation("postPayment"),
-                            attachment = ChatAttachment.PaymentReceiptCard(unverifiedReceipt)
-                        )
+        withPendingReservation(reservationId) {
+            repository.processPayment(
+                reservationId = reservationId,
+                amount = amount,
+                paymentType = paymentType,
+                description = description,
+                isDeposit = isDeposit
+            ).fold(
+                onSuccess = { receipt ->
+                    if (repository.isApiKeyConfigured()) {
+                        refreshDashboard(postToChat = false)
                     }
+                    val paymentLabel = HospitalityCopyPresenter.paymentMethodLabel(receipt.paymentType)
+                    val propertyName = resolveCachedPropertyName()
+                    val existingReservation = findCachedReservation(receipt.reservationId)
+                    val refreshResult = try {
+                        repository.getReservationDetails(receipt.reservationId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+
+                    refreshResult.fold(
+                        onSuccess = { refreshed ->
+                            syncUpdatedReservation(refreshed)
+                            val enrichedReceipt = receipt.copy(
+                                currency = refreshed.currency.ifBlank { receipt.currency },
+                                guestName = refreshed.guestName.takeIf { it.isNotBlank() }
+                                    ?: existingReservation?.guestName?.takeIf { it.isNotBlank() },
+                                propertyName = propertyName,
+                                remainingBalance = refreshed.balanceDue,
+                                isBalanceRefreshFailed = false
+                            )
+                            val formattedAmount = CurrencyFormatter.format(
+                                enrichedReceipt.amount,
+                                enrichedReceipt.currency
+                            )
+                            val formattedBalance = CurrencyFormatter.format(
+                                refreshed.balanceDue,
+                                enrichedReceipt.currency
+                            )
+                            appendAssistantMessage(
+                                text = "Recorded $formattedAmount ($paymentLabel) for reservation #${enrichedReceipt.reservationId}. Updated balance due: $formattedBalance.",
+                                toolBadge = HospitalityCopyPresenter.badgeForOperation("postPayment"),
+                                attachment = ChatAttachment.PaymentReceiptCard(enrichedReceipt)
+                            )
+                        },
+                        onFailure = {
+                            val unverifiedReceipt = receipt.copy(
+                                guestName = existingReservation?.guestName?.takeIf { it.isNotBlank() },
+                                propertyName = propertyName,
+                                remainingBalance = null,
+                                isBalanceRefreshFailed = true
+                            )
+                            val formattedAmount = CurrencyFormatter.format(
+                                unverifiedReceipt.amount,
+                                unverifiedReceipt.currency
+                            )
+                            appendAssistantMessage(
+                                text = "Recorded $formattedAmount ($paymentLabel) for reservation #${unverifiedReceipt.reservationId}, but could not refresh the updated balance. Tap Retry Refresh on the receipt before collecting again.",
+                                toolBadge = HospitalityCopyPresenter.badgeForOperation("postPayment"),
+                                attachment = ChatAttachment.PaymentReceiptCard(unverifiedReceipt)
+                            )
+                        }
+                    )
+                },
+                onFailure = { err -> appendApiError("postPayment", err) }
+            )
+        }
+    }
+
+    private suspend fun withPendingReservation(
+        reservationId: String,
+        statusChange: ReservationStatus? = null,
+        block: suspend () -> Unit
+    ) {
+        _uiState.update {
+            it.copy(
+                pendingReservationIds = it.pendingReservationIds + reservationId,
+                pendingStatusChange = statusChange
+            )
+        }
+        try {
+            block()
+        } finally {
+            _uiState.update {
+                it.copy(
+                    pendingReservationIds = it.pendingReservationIds - reservationId,
+                    pendingStatusChange = null
                 )
-            },
-            onFailure = { err -> appendApiError("postPayment", err) }
+            }
+        }
+    }
+
+    private fun syncReservationInMessages(updated: ReservationSummary) {
+        syncUpdatedReservation(updated)
+    }
+
+    private fun DailyDashboardSummary.withUpdatedReservation(
+        updated: ReservationSummary
+    ): DailyDashboardSummary {
+        fun List<ReservationSummary>.replaced() =
+            map { if (it.reservationId == updated.reservationId) updated else it }
+        return copy(
+            upcomingCheckIns = upcomingCheckIns.replaced(),
+            departures = departures.replaced(),
+            inHouseGuests = inHouseGuests.replaced()
         )
     }
 
@@ -2068,21 +2153,19 @@ class PmsChatViewModel(
                             msg
                         }
                     }
+                    is ChatAttachment.DashboardSummaryCard -> {
+                        val summary = att.summary.withUpdatedReservation(updated)
+                        if (summary != att.summary) {
+                            msg.copy(attachment = att.copy(summary = summary))
+                        } else {
+                            msg
+                        }
+                    }
                     else -> msg
                 }
             }
 
-            val updatedDashboard = state.dashboardSummary?.let { dash ->
-                if (dash.upcomingCheckIns.any { it.reservationId == updated.reservationId }) {
-                    dash.copy(
-                        upcomingCheckIns = dash.upcomingCheckIns.map { res ->
-                            if (res.reservationId == updated.reservationId) updated else res
-                        }
-                    )
-                } else {
-                    dash
-                }
-            }
+            val updatedDashboard = state.dashboardSummary?.withUpdatedReservation(updated)
 
             val updatedFolio = state.folioState?.let { folio ->
                 if (folio.reservation.reservationId == updated.reservationId) {

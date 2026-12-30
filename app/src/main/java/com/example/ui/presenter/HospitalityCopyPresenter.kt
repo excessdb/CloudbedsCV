@@ -1,6 +1,10 @@
 package com.example.ui.presenter
 
+import java.io.IOException
+import java.net.ConnectException
+import java.net.UnknownHostException
 import java.util.Locale
+import org.json.JSONException
 
 data class PresentedError(
     val chatSummary: String,
@@ -105,12 +109,40 @@ object HospitalityCopyPresenter {
         return "$cleanName · $statusText"
     }
 
+    private val httpStatusPattern = Regex("""\(HTTP (\d{3})""")
+
+    /**
+     * True when a write may have reached the property system but no clear answer came back,
+     * so repeating it could charge a guest or book a room twice.
+     */
+    fun isOutcomeUnknown(err: Throwable): Boolean {
+        // These fail before anything is sent
+        if (err is UnknownHostException || err is ConnectException) return false
+        if (err is IOException || err is JSONException) return true
+        val message = err.message.orEmpty()
+        val status = httpStatusPattern.find(message)?.groupValues?.get(1)?.toInt() ?: return false
+        return status == 408 || status >= 500 || (status in 200..299 && "non-JSON" in message)
+    }
+
     fun presentApiError(operation: String, err: Throwable): PresentedError {
         val normalized = operation.trim().lowercase(Locale.US)
         val rawMessage = err.localizedMessage?.trim().orEmpty()
         val badge = badgeForOperation(operation)
 
+        val outcomeUnknown = (normalized == "postpayment" || normalized == "postreservation") &&
+            isOutcomeUnknown(err)
+
         val (chatSummary, title, defaultGuidance) = when {
+            outcomeUnknown && normalized == "postpayment" -> Triple(
+                "I could not confirm whether that payment went through.",
+                "Payment status unknown",
+                "Check the reservation balance and folio in Cloudbeds before collecting or recording this payment again."
+            )
+            outcomeUnknown -> Triple(
+                "I could not confirm whether that reservation was created.",
+                "Reservation status unknown",
+                "Search for the reservation before trying again, so the room is not booked twice."
+            )
             normalized == "postpayment" -> Triple(
                 "I could not record that payment.",
                 "Could not record payment",
@@ -178,11 +210,16 @@ object HospitalityCopyPresenter {
             )
         }
 
-        val guidance = buildActionableGuidance(
-            normalizedOperation = normalized,
-            rawMessage = rawMessage,
-            defaultGuidance = defaultGuidance
-        )
+        // Generic "try again" advice would be unsafe when the write may already have happened
+        val guidance = if (outcomeUnknown) {
+            defaultGuidance
+        } else {
+            buildActionableGuidance(
+                normalizedOperation = normalized,
+                rawMessage = rawMessage,
+                defaultGuidance = defaultGuidance
+            )
+        }
 
         val technicalDetails = buildString {
             append("Reference: ")
@@ -248,7 +285,7 @@ object HospitalityCopyPresenter {
         val lower = rawMessage.lowercase(Locale.US)
         return when {
             normalizedOperation == "postpayment" &&
-                (lower.contains("402") || lower.contains("declined") || lower.contains("card") || lower.contains("gateway")) ->
+                (lower.contains("http 402") || lower.contains("(402)") || lower.contains("declined")) ->
                 "The payment processor rejected this card. Confirm the card details with the guest or choose another payment method."
             lower.contains("401") || lower.contains("403") || lower.contains("unauthorized") ||
                 lower.contains("access_token") || lower.contains("api key") ->

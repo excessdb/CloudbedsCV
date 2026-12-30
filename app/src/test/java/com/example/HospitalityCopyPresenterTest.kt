@@ -97,4 +97,34 @@ class HospitalityCopyPresenterTest {
         val pending = ReservationSearchFilter(status = "confirmation_pending")
         assertEquals("Status: Pending", pending.describe())
     }
+
+    @Test
+    fun `payment with no clear answer says to check before charging again`() {
+        val unclear = listOf(
+            java.net.SocketTimeoutException("timeout"),
+            java.io.IOException("Connection reset"),
+            IllegalStateException("Cloudbeds postPayment failed (HTTP 504): Gateway Time-out"),
+            IllegalStateException("Cloudbeds postPayment returned non-JSON (HTTP 200, text/html): <html>")
+        )
+        unclear.forEach { err ->
+            val presented = HospitalityCopyPresenter.presentApiError("postPayment", err)
+            assertEquals("Payment status unknown", presented.title)
+            assertFalse(presented.guidance, presented.guidance.contains("try again", ignoreCase = true))
+            assertFalse(presented.guidance, presented.guidance.contains("rejected", ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun `payment that never left the device or was refused is not reported as unknown`() {
+        val clear = listOf(
+            java.net.UnknownHostException("Unable to resolve host"),
+            java.net.ConnectException("Failed to connect"),
+            IllegalStateException("Cloudbeds postPayment failed (HTTP 400): Invalid card type"),
+            IllegalStateException("Cloudbeds postPayment rejected: Amount is required")
+        )
+        clear.forEach { err ->
+            val presented = HospitalityCopyPresenter.presentApiError("postPayment", err)
+            assertEquals("Could not record payment", presented.title)
+        }
+    }
 }
