@@ -59,7 +59,7 @@ class DashboardBusySyncTest {
     fun `dashboard displays loading skeleton while summary is loading and swaps to live metrics`() {
         val dashboardGate = CompletableDeferred<Unit>()
         val fakeRepo = ControllableFakeRepository(dashboardGate = dashboardGate)
-        val viewModel = PmsChatViewModel(fakeRepo, StubAiOrchestrator())
+        val viewModel = PmsChatViewModel(fakeRepo, DashboardBusyStubAiOrchestrator())
 
         composeTestRule.setContent {
             BedDeskTheme {
@@ -68,7 +68,10 @@ class DashboardBusySyncTest {
         }
         composeTestRule.waitForIdle()
 
-        // Skeleton must be visible before live metrics arrive
+        // Expand dashboard (collapsed by default) and verify skeleton is visible before live metrics arrive
+        composeTestRule.onNodeWithTag("dashboard_expand_toggle").performClick()
+        composeTestRule.waitForIdle()
+
         composeTestRule.onNodeWithTag("dashboard_loading_skeleton").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("dashboard_skeleton_ring").assertIsDisplayed()
         composeTestRule.onNodeWithTag("dashboard_skeleton_kpi_0").assertIsDisplayed()
@@ -90,7 +93,7 @@ class DashboardBusySyncTest {
     fun `tapping check-in disables conflicting controls and shows inline spinner until completion`() {
         val checkInGate = CompletableDeferred<Unit>()
         val fakeRepo = ControllableFakeRepository(checkInGate = checkInGate)
-        val viewModel = PmsChatViewModel(fakeRepo, StubAiOrchestrator())
+        val viewModel = PmsChatViewModel(fakeRepo, DashboardBusyStubAiOrchestrator())
 
         composeTestRule.setContent {
             BedDeskTheme {
@@ -105,8 +108,10 @@ class DashboardBusySyncTest {
 
         composeTestRule.onNodeWithTag("checkin_button_RES-101").performScrollTo().assertIsEnabled()
 
-        // Tap Check In — request suspends on checkInGate
+        // Tap Check In -> confirm in dialog -> request suspends on checkInGate
         composeTestRule.onNodeWithTag("checkin_button_RES-101").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("confirmation_confirm_button").performClick()
         composeTestRule.waitForIdle()
 
         // Active reservation shows inline spinner + busy label and is disabled
@@ -119,15 +124,12 @@ class DashboardBusySyncTest {
         composeTestRule.onNodeWithTag("pay_res_button_RES-101").assertIsNotEnabled()
         composeTestRule.onNodeWithTag("refine_search_button").assertIsNotEnabled()
 
-        // Quick-action chips and top bar buttons are disabled while processing
-        composeTestRule.onNodeWithTag("quick_dashboard_chip").assertIsNotEnabled()
+        // Quick-action chips and top bar controls are disabled while processing
         composeTestRule.onNodeWithTag("quick_search_chip").assertIsNotEnabled()
         composeTestRule.onNodeWithTag("quick_new_booking_chip").assertIsNotEnabled()
         composeTestRule.onNodeWithTag("quick_rate_plans_chip").assertIsNotEnabled()
         composeTestRule.onNodeWithTag("quick_payment_chip").assertIsNotEnabled()
-        composeTestRule.onNodeWithTag("topbar_search_button").assertIsNotEnabled()
-        composeTestRule.onNodeWithTag("topbar_rates_button").assertIsNotEnabled()
-        composeTestRule.onNodeWithTag("topbar_mcp_button").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("connection_status_button").assertIsNotEnabled()
         composeTestRule.onNodeWithTag("topbar_admin_settings_button").assertIsNotEnabled()
 
         // Complete check-in and verify controls re-enable
@@ -137,13 +139,13 @@ class DashboardBusySyncTest {
         assertEquals(false, viewModel.uiState.value.isProcessing)
         assertTrue(viewModel.uiState.value.pendingReservationIds.isEmpty())
         composeTestRule.onNodeWithTag("quick_search_chip").assertIsEnabled()
-        composeTestRule.onNodeWithTag("topbar_search_button").assertIsEnabled()
+        composeTestRule.onNodeWithTag("topbar_admin_settings_button").assertIsEnabled()
     }
 
     @Test
     fun `check-in, edit, payment, and check-out sync earlier ReservationsList and ReservationDetail cards in place`() {
         val fakeRepo = ControllableFakeRepository()
-        val viewModel = PmsChatViewModel(fakeRepo, StubAiOrchestrator())
+        val viewModel = PmsChatViewModel(fakeRepo, DashboardBusyStubAiOrchestrator())
 
         composeTestRule.setContent {
             BedDeskTheme {
@@ -312,7 +314,7 @@ class DashboardBusySyncTest {
     }
 }
 
-private class StubAiOrchestrator : BedDeskAiOrchestrator() {
+private class DashboardBusyStubAiOrchestrator : BedDeskAiOrchestrator() {
     override suspend fun planManagerAction(
         userMessage: String,
         recentHistory: List<Pair<String, String>>,
