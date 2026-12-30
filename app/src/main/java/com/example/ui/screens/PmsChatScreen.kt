@@ -80,6 +80,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.data.model.AdminSettingsStore
+import com.example.data.model.PaymentReceipt
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
@@ -87,6 +88,7 @@ import com.example.ui.components.AdminSettingsSheet
 import com.example.ui.components.ConnectionStatusSheet
 import com.example.ui.components.DashboardContent
 import com.example.ui.components.EditReservationSheet
+import com.example.ui.components.FolioDetailSheet
 import com.example.ui.components.GuidedBookingAttachmentCard
 import com.example.ui.components.GuidedBookingEditorSheet
 import com.example.ui.components.OperationsSummaryDashboard
@@ -156,7 +158,21 @@ private fun PmsChatScreenContent(
     val onPayReservation = remember(viewModel) {
         { res: ReservationSummary -> viewModel.openSheet(ActiveSheet.ProcessPayment(res)) }
     }
+    val onViewFolio = remember(viewModel) {
+        { res: ReservationSummary -> viewModel.openFolioSheet(res) }
+    }
+    val onRetryRefreshBalance = remember(viewModel) {
+        { receipt: PaymentReceipt ->
+            viewModel.retryRefreshBalanceForReceipt(
+                reservationId = receipt.reservationId,
+                transactionId = receipt.transactionId
+            )
+        }
+    }
     val onRefineSearch = remember(viewModel) { { viewModel.openSheet(ActiveSheet.SearchReservations) } }
+    val onLoadMoreReservations = remember(viewModel) {
+        { messageId: String -> viewModel.loadMoreReservations(messageId) }
+    }
     val onSelectRoomType = remember(viewModel) { { room: RoomTypeInfo -> viewModel.selectBookingRoomType(room) } }
     val onSelectBookingRatePlan = remember(viewModel) { { plan: RatePlan -> viewModel.selectBookingRatePlan(plan) } }
     val onOpenBookingEditor = remember(viewModel) { { viewModel.openSheet(ActiveSheet.GuidedBookingEditor) } }
@@ -295,7 +311,10 @@ private fun PmsChatScreenContent(
                             onCheckOut = onCheckOut,
                             onEditReservation = onEditReservation,
                             onPayReservation = onPayReservation,
+                            onViewFolio = onViewFolio,
+                            onRetryRefreshBalance = onRetryRefreshBalance,
                             onRefineSearch = onRefineSearch,
+                            onLoadMoreReservations = onLoadMoreReservations,
                             onSelectRoomType = onSelectRoomType,
                             onSelectBookingRatePlan = onSelectBookingRatePlan,
                             onOpenBookingEditor = onOpenBookingEditor,
@@ -403,6 +422,19 @@ private fun PmsChatScreenContent(
                 onDismiss = { viewModel.closeSheet() },
                 onSubmitPayment = { resId, amount, method, note, isDeposit ->
                     viewModel.processPayment(resId, amount, method, note, isDeposit)
+                }
+            )
+        }
+
+        is ActiveSheet.ViewFolio -> {
+            val folioState = uiState.folioState
+                ?: com.example.ui.state.FolioSheetState(reservation = sheet.reservation)
+            FolioDetailSheet(
+                folioState = folioState,
+                onDismiss = { viewModel.closeSheet() },
+                onRetry = { viewModel.retryLoadFolio() },
+                onPay = { res ->
+                    viewModel.openSheet(ActiveSheet.ProcessPayment(res))
                 }
             )
         }
@@ -847,7 +879,10 @@ private fun ChatMessageRow(
     onCheckOut: (com.example.data.model.ReservationSummary) -> Unit,
     onEditReservation: (com.example.data.model.ReservationSummary) -> Unit,
     onPayReservation: (com.example.data.model.ReservationSummary) -> Unit,
+    onViewFolio: (com.example.data.model.ReservationSummary) -> Unit,
+    onRetryRefreshBalance: (com.example.data.model.PaymentReceipt) -> Unit,
     onRefineSearch: () -> Unit,
+    onLoadMoreReservations: (String) -> Unit,
     onSelectRoomType: (com.example.data.model.RoomTypeInfo) -> Unit,
     onSelectBookingRatePlan: (com.example.data.model.RatePlan) -> Unit,
     onOpenBookingEditor: () -> Unit,
@@ -930,7 +965,16 @@ private fun ChatMessageRow(
                         onCheckOut = onCheckOut,
                         onEdit = onEditReservation,
                         onPay = onPayReservation,
-                        onRefineSearch = onRefineSearch
+                        onViewFolio = onViewFolio,
+                        onRefineSearch = onRefineSearch,
+                        totalCount = attachment.totalCount,
+                        scannedCount = attachment.scannedCount,
+                        pageNumber = attachment.pageNumber,
+                        hasMorePages = attachment.hasMorePages,
+                        isLoadingMore = attachment.isLoadingMore,
+                        isLocalFilterFallback = attachment.isLocalFilterFallback,
+                        loadMoreError = attachment.loadMoreError,
+                        onLoadMore = { onLoadMoreReservations(message.id) }
                     )
                 }
 
@@ -940,7 +984,8 @@ private fun ChatMessageRow(
                         onCheckIn = { onCheckIn(attachment.reservation) },
                         onCheckOut = { onCheckOut(attachment.reservation) },
                         onEdit = { onEditReservation(attachment.reservation) },
-                        onPay = { onPayReservation(attachment.reservation) }
+                        onPay = { onPayReservation(attachment.reservation) },
+                        onViewFolio = { onViewFolio(attachment.reservation) }
                     )
                 }
 
@@ -966,7 +1011,10 @@ private fun ChatMessageRow(
                 }
 
                 is ChatAttachment.PaymentReceiptCard -> {
-                    PaymentReceiptAttachmentCard(receipt = attachment.receipt)
+                    PaymentReceiptAttachmentCard(
+                        receipt = attachment.receipt,
+                        onRetryRefreshBalance = onRetryRefreshBalance
+                    )
                 }
 
                 is ChatAttachment.DashboardSummaryCard -> {

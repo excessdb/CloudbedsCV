@@ -20,6 +20,7 @@ import com.example.data.model.DailyDashboardSummary
 import com.example.data.model.PropertySummary
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
+import com.example.data.model.ReservationSearchPage
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.repository.CloudbedsRepository
@@ -348,6 +349,20 @@ private class PerfFakeCloudbedsRepository(
 
     override suspend fun searchReservations(filter: ReservationSearchFilter): Result<List<ReservationSummary>> =
         Result.success(reservations)
+
+    override suspend fun searchReservationsPage(
+        filter: ReservationSearchFilter,
+        pageNumber: Int,
+        pageSize: Int
+    ): Result<ReservationSearchPage> = Result.success(
+        ReservationSearchPage(
+            reservations = reservations,
+            pageNumber = pageNumber,
+            pageSize = maxOf(pageSize, reservations.size),
+            pageCount = reservations.size,
+            totalCount = reservations.size
+        )
+    )
 
     override suspend fun getRatePlans(startDate: String?, endDate: String?): Result<List<RatePlan>> =
         Result.success(ratePlans)
