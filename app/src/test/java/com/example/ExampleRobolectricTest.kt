@@ -872,8 +872,7 @@ private class FakeCloudbedsRepository(
             currency = "USD",
             paymentType = paymentType,
             isDeposit = isDeposit,
-            note = description.orEmpty(),
-            statusMessage = "Posted"
+            note = description.orEmpty()
         )
     )
 }
