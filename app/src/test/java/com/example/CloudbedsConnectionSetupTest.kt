@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
@@ -215,6 +216,9 @@ class CloudbedsConnectionSetupTest {
 
         // Top warning banner and dashboard Connect Property CTA are visible
         composeTestRule.onNodeWithTag("secrets_warning_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chat_message_list").performScrollToKey("operations_dashboard")
+        composeTestRule.onNodeWithTag("dashboard_expand_toggle").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("dashboard_connect_property_button").performScrollTo().assertIsDisplayed()
 
         // Open Property Connection sheet from dashboard button

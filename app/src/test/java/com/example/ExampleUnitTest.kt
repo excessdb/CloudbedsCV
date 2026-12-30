@@ -5,6 +5,7 @@ import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -71,6 +72,57 @@ class ExampleUnitTest {
         assertEquals("2026-11-25", com.example.data.PmsDateUtils.addDaysIso("2026-11-23", 2))
         assertEquals(2, com.example.data.PmsDateUtils.calculateNights("2026-11-23", "2026-11-25"))
         assertEquals("$518.00", com.example.data.PmsDateUtils.formatCurrency(518.0, "USD"))
+    }
+
+    @Test
+    fun `PmsDateUtils normalizeIsoDateRange trims whitespace and advances invalid or equal end dates`() {
+        assertEquals(
+            "2026-11-22" to "2026-11-25",
+            com.example.data.PmsDateUtils.normalizeIsoDateRange(
+                startDate = " 2026-11-22 ",
+                endDate = " 2026-11-25 ",
+                defaultStartDate = "2026-11-20"
+            )
+        )
+        assertEquals(
+            "2026-11-22" to "2026-11-23",
+            com.example.data.PmsDateUtils.normalizeIsoDateRange(
+                startDate = null,
+                endDate = "   ",
+                defaultStartDate = "2026-11-22"
+            )
+        )
+        assertEquals(
+            "2026-11-22" to "2026-11-23",
+            com.example.data.PmsDateUtils.normalizeIsoDateRange(
+                startDate = "2026-11-22",
+                endDate = "2026-11-22",
+                defaultStartDate = "2026-11-20"
+            )
+        )
+        assertEquals(
+            "2026-11-22" to "2026-11-23",
+            com.example.data.PmsDateUtils.normalizeIsoDateRange(
+                startDate = "2026-11-22",
+                endDate = "2026-11-20",
+                defaultStartDate = "2026-11-20"
+            )
+        )
+    }
+
+    @Test
+    fun `BookingRoomMatcher parseRequestedBedCount preserves three-plus cap while inferBedCount distinguishes four beds`() {
+        assertEquals(3, com.example.data.BookingRoomMatcher.parseRequestedBedCount("4 beds"))
+        assertEquals(3, com.example.data.BookingRoomMatcher.parseRequestedBedCount("four beds"))
+        assertEquals(4, com.example.data.BookingRoomMatcher.inferBedCount("Family Suite", "4 beds"))
+        assertEquals(4, com.example.data.BookingRoomMatcher.inferBedCount("Family Suite", "four twins"))
+        assertEquals(3, com.example.data.BookingRoomMatcher.parseRequestedBedCount("3 beds"))
+        assertEquals(3, com.example.data.BookingRoomMatcher.inferBedCount("Triple Room", "3 beds"))
+        assertEquals(1, com.example.data.BookingRoomMatcher.parseRequestedBedCount("1 bed"))
+        assertEquals(1, com.example.data.BookingRoomMatcher.parseRequestedBedCount("", "Deluxe King"))
+        assertEquals(2, com.example.data.BookingRoomMatcher.parseRequestedBedCount("2 queen beds"))
+        assertNull(com.example.data.BookingRoomMatcher.parseRequestedBedCount("   "))
+        assertNull(com.example.data.BookingRoomMatcher.parseRequestedBedCount("ocean view"))
     }
 
     @Test
