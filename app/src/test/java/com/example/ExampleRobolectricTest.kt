@@ -1,6 +1,8 @@
 package com.example
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -14,6 +16,8 @@ import com.example.ai.BedDeskActionPlan
 import com.example.ai.BedDeskAiOrchestrator
 import com.example.ai.PmsIntent
 import com.example.data.model.AdminAutomationSettings
+import com.example.data.model.AdminSettingsStore
+import com.example.data.model.AssistantTone
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
 import com.example.data.model.DailyDashboardSummary
@@ -24,6 +28,7 @@ import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
+import com.example.data.model.RoomSubstitutionPolicy
 import com.example.data.model.RoomTypeInfo
 import com.example.data.repository.CloudbedsRepository
 import com.example.ui.screens.PmsChatScreen
@@ -31,6 +36,7 @@ import com.example.ui.theme.BedDeskTheme
 import com.example.viewmodel.PmsChatViewModel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -301,6 +307,99 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithText("Late checkout until 1 PM is $40.").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `startup loads saved admin settings asynchronously after rendering defaults immediately`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = AdminSettingsStore(context)
+        val persisted = AdminAutomationSettings(
+            automationsEnabled = false,
+            roomSubstitutionPolicy = RoomSubstitutionPolicy.NOTIFY_ONLY,
+            assistantTone = AssistantTone.EXECUTIVE_CONCISE,
+            preferredLanguage = "Spanish",
+            propertyKnowledgeSource = "Check-out is 11 AM."
+        )
+        store.save(persisted)
+
+        val ioDispatcher = StandardTestDispatcher()
+        val viewModel = PmsChatViewModel(
+            repository = FakeCloudbedsRepository(),
+            aiOrchestrator = FakeAiOrchestrator(),
+            adminSettingsStore = AdminSettingsStore(context),
+            ioDispatcher = ioDispatcher
+        )
+
+        // Immediately exposes defaults before background I/O executes
+        assertEquals(AdminAutomationSettings(), viewModel.uiState.value.adminSettings)
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(AdminAutomationSettings(), viewModel.uiState.value.adminSettings)
+
+        // Run deferred IO work and flush main looper
+        ioDispatcher.scheduler.advanceUntilIdle()
+        composeTestRule.waitForIdle()
+
+        assertEquals(persisted, viewModel.uiState.value.adminSettings)
+    }
+
+    @Test
+    fun `startup async settings load does not overwrite user edits made before loading finishes`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val persisted = AdminAutomationSettings(
+            assistantTone = AssistantTone.EXECUTIVE_CONCISE,
+            preferredLanguage = "French"
+        )
+        AdminSettingsStore(context).save(persisted)
+
+        val ioDispatcher = StandardTestDispatcher()
+        val viewModel = PmsChatViewModel(
+            repository = FakeCloudbedsRepository(),
+            aiOrchestrator = FakeAiOrchestrator(),
+            adminSettingsStore = AdminSettingsStore(context),
+            ioDispatcher = ioDispatcher
+        )
+
+        val userEdit = AdminAutomationSettings(
+            assistantTone = AssistantTone.WARM_HOSPITALITY,
+            preferredLanguage = "Japanese",
+            autoTranslateEnabled = true
+        )
+        viewModel.updateAdminSettings(userEdit)
+        assertEquals(userEdit, viewModel.uiState.value.adminSettings)
+
+        ioDispatcher.scheduler.advanceUntilIdle()
+        composeTestRule.waitForIdle()
+
+        assertEquals(userEdit, viewModel.uiState.value.adminSettings)
+    }
+
+    @Test
+    fun `AdminSettingsStore opens SharedPreferences lazily on first access`() {
+        val baseContext = ApplicationProvider.getApplicationContext<Context>()
+        var sharedPrefsLookups = 0
+        val trackingContext = object : ContextWrapper(baseContext) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
+                sharedPrefsLookups++
+                return super.getSharedPreferences(name, mode)
+            }
+        }
+
+        val store = AdminSettingsStore(trackingContext)
+        assertEquals(0, sharedPrefsLookups)
+
+        store.load()
+        assertEquals(1, sharedPrefsLookups)
+
+        // Subsequent calls reuse the lazy instance
+        store.load()
+        assertEquals(1, sharedPrefsLookups)
     }
 }
 
