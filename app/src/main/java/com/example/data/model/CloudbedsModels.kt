@@ -138,6 +138,26 @@ data class ReservationSearchFilter(
     }
 }
 
+data class ReservationSearchPage(
+    val reservations: List<ReservationSummary>,
+    val pageNumber: Int = 1,
+    val pageSize: Int = DEFAULT_PAGE_SIZE,
+    val pageCount: Int = reservations.size,
+    val totalCount: Int? = null,
+    val isLocalFilterFallback: Boolean = false
+) {
+    val hasMorePages: Boolean
+        get() = when {
+            pageCount <= 0 || pageSize <= 0 -> false
+            totalCount != null -> (pageNumber * pageSize) < totalCount
+            else -> pageCount >= pageSize
+        }
+
+    companion object {
+        const val DEFAULT_PAGE_SIZE = 50
+    }
+}
+
 data class BookingDraft(
     val guestFirstName: String = "",
     val guestLastName: String = "",
