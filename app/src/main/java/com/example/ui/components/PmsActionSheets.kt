@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -37,7 +36,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -504,24 +502,16 @@ fun GuidedBookingEditorSheet(
                     MaterialTheme.colorScheme.onSurfaceVariant
                 }
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                roomTypes.forEach { room ->
-                    FilterChip(
-                        selected = selectedRoomId == room.roomTypeId,
-                        onClick = {
-                            selectedRoomId = room.roomTypeId
-                            selectedRoomName = room.roomTypeName
-                            if (roomTypeError != null) roomTypeError = null
-                        },
-                        label = { Text(room.roomTypeName) }
-                    )
-                }
-            }
+            HorizontalFilterChipRow(
+                items = roomTypes,
+                selected = { selectedRoomId == it.roomTypeId },
+                onSelect = { room ->
+                    selectedRoomId = room.roomTypeId
+                    selectedRoomName = room.roomTypeName
+                    if (roomTypeError != null) roomTypeError = null
+                },
+                labelText = { it.roomTypeName }
+            )
             roomTypeError?.let { err ->
                 Text(
                     text = err,
@@ -549,28 +539,17 @@ fun GuidedBookingEditorSheet(
         }
 
         if (ratePlans.isNotEmpty()) {
-            Text(
-                text = "Rate Plan",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            HorizontalFilterChipRow(
+                items = ratePlans,
+                selected = { selectedRateId == it.rateId },
+                onSelect = { plan ->
+                    selectedRateId = plan.rateId
+                    selectedRateName = plan.name
+                },
+                labelText = { it.name },
+                sectionLabel = "Rate Plan",
+                labelSpacing = 10.dp
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ratePlans.forEach { plan ->
-                    FilterChip(
-                        selected = selectedRateId == plan.rateId,
-                        onClick = {
-                            selectedRateId = plan.rateId
-                            selectedRateName = plan.name
-                        },
-                        label = { Text(plan.name) }
-                    )
-                }
-            }
         }
 
         AccessibleOutlinedTextField(
@@ -734,17 +713,13 @@ fun ProcessPaymentSheet(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Mark as Booking Deposit", style = MaterialTheme.typography.bodyMedium)
-            Switch(
-                checked = isDeposit,
-                onCheckedChange = { isDeposit = it }
-            )
-        }
+        AccessibleToggleRow(
+            title = "Mark as Booking Deposit",
+            checked = isDeposit,
+            onCheckedChange = { isDeposit = it },
+            titleFontWeight = null,
+            testTag = "payment_booking_deposit_toggle"
+        )
 
         AccessibleOutlinedTextField(
             value = note,
