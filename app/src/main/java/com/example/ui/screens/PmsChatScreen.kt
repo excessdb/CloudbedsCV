@@ -163,6 +163,7 @@ private fun PmsChatScreenContent(
                         ?: "Cloudbeds PMS",
                     apiConfigured = uiState.connectionStatus.apiKeyConfigured,
                     mcpReachable = uiState.connectionStatus.mcpReachable,
+                    isProcessing = uiState.isProcessing,
                     onSearchClick = { viewModel.openSheet(ActiveSheet.SearchReservations) },
                     onRatePlansClick = { viewModel.loadRatePlans() },
                     onConnectionClick = { viewModel.openSheet(ActiveSheet.ConnectionStatus) },
@@ -208,6 +209,7 @@ private fun PmsChatScreenContent(
                 ) {
                     item(key = "hero_welcome") {
                         ConciergeHeroBanner(
+                            isProcessing = uiState.isProcessing,
                             onPromptClick = { prompt -> viewModel.sendUserMessage(prompt) }
                         )
                     }
@@ -219,6 +221,8 @@ private fun PmsChatScreenContent(
                             isLoading = uiState.isDashboardLoading,
                             errorMessage = uiState.dashboardError,
                             expanded = uiState.isDashboardExpanded,
+                            isProcessing = uiState.isProcessing,
+                            pendingReservationIds = uiState.pendingReservationIds,
                             onToggleExpand = { viewModel.toggleDashboardExpanded() },
                             onRefresh = { viewModel.refreshDashboard(postToChat = false) },
                             onCheckIn = { res -> viewModel.checkInReservation(res.reservationId) },
@@ -235,6 +239,7 @@ private fun PmsChatScreenContent(
                         ChatMessageRow(
                             message = message,
                             isProcessing = uiState.isProcessing,
+                            pendingReservationIds = uiState.pendingReservationIds,
                             onCheckIn = { res -> viewModel.checkInReservation(res.reservationId) },
                             onCheckOut = { res -> viewModel.checkOutReservation(res.reservationId) },
                             onEditReservation = { res ->
@@ -306,6 +311,7 @@ private fun PmsChatScreenContent(
                         ) {
                             AssistChip(
                                 onClick = { viewModel.refreshDashboard(postToChat = true) },
+                                enabled = !uiState.isProcessing,
                                 label = { Text("Dashboard") },
                                 leadingIcon = {
                                     Icon(
@@ -318,6 +324,7 @@ private fun PmsChatScreenContent(
                             )
                             AssistChip(
                                 onClick = { viewModel.openSheet(ActiveSheet.SearchReservations) },
+                                enabled = !uiState.isProcessing,
                                 label = { Text("Search") },
                                 leadingIcon = {
                                     Icon(
@@ -330,6 +337,7 @@ private fun PmsChatScreenContent(
                             )
                             AssistChip(
                                 onClick = { viewModel.startGuidedBooking() },
+                                enabled = !uiState.isProcessing,
                                 label = { Text("New Booking") },
                                 leadingIcon = {
                                     Icon(
@@ -342,6 +350,7 @@ private fun PmsChatScreenContent(
                             )
                             AssistChip(
                                 onClick = { viewModel.loadRatePlans() },
+                                enabled = !uiState.isProcessing,
                                 label = { Text("Rate Plans") },
                                 leadingIcon = {
                                     Icon(
@@ -360,6 +369,7 @@ private fun PmsChatScreenContent(
                                         )
                                     )
                                 },
+                                enabled = !uiState.isProcessing,
                                 label = { Text("Payment") },
                                 leadingIcon = {
                                     Icon(
@@ -431,6 +441,7 @@ private fun PmsChatScreenContent(
     when (val sheet = uiState.activeSheet) {
         ActiveSheet.SearchReservations -> {
             SearchReservationsSheet(
+                isProcessing = uiState.isProcessing,
                 onDismiss = { viewModel.closeSheet() },
                 onSearch = { filter -> viewModel.searchReservations(filter) }
             )
@@ -439,6 +450,7 @@ private fun PmsChatScreenContent(
         is ActiveSheet.EditReservation -> {
             EditReservationSheet(
                 reservation = sheet.reservation,
+                isProcessing = uiState.isProcessing,
                 onDismiss = { viewModel.closeSheet() },
                 onSave = { status, first, last, email, phone, start, end, notes ->
                     viewModel.editReservation(
@@ -465,6 +477,7 @@ private fun PmsChatScreenContent(
                 initialDraft = draft,
                 roomTypes = uiState.cachedRoomTypes,
                 ratePlans = uiState.cachedRatePlans,
+                isProcessing = uiState.isProcessing,
                 onDismiss = { viewModel.closeSheet() },
                 onSaveDraft = { updated ->
                     viewModel.updateBookingDraft(updated)
@@ -480,6 +493,7 @@ private fun PmsChatScreenContent(
         is ActiveSheet.ProcessPayment -> {
             ProcessPaymentSheet(
                 reservation = sheet.reservation,
+                isProcessing = uiState.isProcessing,
                 onDismiss = { viewModel.closeSheet() },
                 onSubmitPayment = { resId, amount, method, note, isDeposit ->
                     viewModel.processPayment(resId, amount, method, note, isDeposit)
@@ -516,6 +530,7 @@ private fun TopOperationsBar(
     propertyName: String,
     apiConfigured: Boolean,
     mcpReachable: Boolean,
+    isProcessing: Boolean = false,
     onSearchClick: () -> Unit,
     onRatePlansClick: () -> Unit,
     onConnectionClick: () -> Unit,
@@ -582,6 +597,7 @@ private fun TopOperationsBar(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
                         onClick = onSearchClick,
+                        enabled = !isProcessing,
                         modifier = Modifier.testTag("topbar_search_button")
                     ) {
                         Icon(
@@ -591,6 +607,7 @@ private fun TopOperationsBar(
                     }
                     IconButton(
                         onClick = onRatePlansClick,
+                        enabled = !isProcessing,
                         modifier = Modifier.testTag("topbar_rates_button")
                     ) {
                         Icon(
@@ -600,6 +617,7 @@ private fun TopOperationsBar(
                     }
                     IconButton(
                         onClick = onConnectionClick,
+                        enabled = !isProcessing,
                         modifier = Modifier.testTag("topbar_mcp_button")
                     ) {
                         Icon(
@@ -609,6 +627,7 @@ private fun TopOperationsBar(
                     }
                     IconButton(
                         onClick = onAdminSettingsClick,
+                        enabled = !isProcessing,
                         modifier = Modifier.testTag("topbar_admin_settings_button")
                     ) {
                         Icon(
@@ -625,7 +644,8 @@ private fun TopOperationsBar(
 
 @Composable
 private fun ConciergeHeroBanner(
-    onPromptClick: (String) -> Unit
+    onPromptClick: (String) -> Unit,
+    isProcessing: Boolean = false
 ) {
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -673,17 +693,34 @@ private fun ConciergeHeroBanner(
                     "View all rate plans",
                     "Create a new reservation",
                     "Check property details"
-                ).forEach { prompt ->
+                ).forEachIndexed { index, prompt ->
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.clickable { onPromptClick(prompt) }
+                        color = if (isProcessing) {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isProcessing) {
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                            } else {
+                                MaterialTheme.colorScheme.outline
+                            }
+                        ),
+                        modifier = Modifier
+                            .clickable(enabled = !isProcessing) { onPromptClick(prompt) }
+                            .testTag("hero_prompt_pill_$index")
                     ) {
                         Text(
                             text = prompt,
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = if (isProcessing) {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                         )
                     }
@@ -778,6 +815,7 @@ private fun ActiveContextRibbon(
 private fun ChatMessageRow(
     message: ChatMessage,
     isProcessing: Boolean,
+    pendingReservationIds: Set<String> = emptySet(),
     onCheckIn: (com.example.data.model.ReservationSummary) -> Unit,
     onCheckOut: (com.example.data.model.ReservationSummary) -> Unit,
     onEditReservation: (com.example.data.model.ReservationSummary) -> Unit,
@@ -858,6 +896,8 @@ private fun ChatMessageRow(
                     ReservationsListAttachmentCard(
                         reservations = attachment.reservations,
                         filter = attachment.filter,
+                        isProcessing = isProcessing,
+                        pendingReservationIds = pendingReservationIds,
                         onCheckIn = onCheckIn,
                         onCheckOut = onCheckOut,
                         onEdit = onEditReservation,
@@ -869,6 +909,8 @@ private fun ChatMessageRow(
                 is ChatAttachment.ReservationDetail -> {
                     ReservationCard(
                         reservation = attachment.reservation,
+                        isProcessing = isProcessing,
+                        isPending = attachment.reservation.reservationId in pendingReservationIds,
                         onCheckIn = { onCheckIn(attachment.reservation) },
                         onCheckOut = { onCheckOut(attachment.reservation) },
                         onEdit = { onEditReservation(attachment.reservation) },
@@ -914,6 +956,8 @@ private fun ChatMessageRow(
                         Box(modifier = Modifier.padding(14.dp)) {
                             DashboardContent(
                                 summary = attachment.summary,
+                                isProcessing = isProcessing,
+                                pendingReservationIds = pendingReservationIds,
                                 onCheckIn = onCheckIn,
                                 onInspectReservation = onEditReservation
                             )

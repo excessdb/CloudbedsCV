@@ -1,8 +1,14 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,12 +41,15 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,7 +72,9 @@ fun OperationsSummaryDashboard(
     onCheckIn: (ReservationSummary) -> Unit,
     onInspectReservation: (ReservationSummary) -> Unit,
     onOpenConnectionSheet: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isProcessing: Boolean = false,
+    pendingReservationIds: Set<String> = emptySet()
 ) {
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -107,7 +119,7 @@ fun OperationsSummaryDashboard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
                         onClick = onRefresh,
-                        enabled = !isLoading,
+                        enabled = !isLoading && !isProcessing,
                         modifier = Modifier.testTag("dashboard_refresh_button")
                     ) {
                         if (isLoading) {
@@ -155,6 +167,10 @@ fun OperationsSummaryDashboard(
                             }
                         }
 
+                        isLoading && summary == null -> {
+                            DashboardLoadingSkeleton()
+                        }
+
                         errorMessage != null && summary == null -> {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 SimpleInfoAttachmentCard(
@@ -168,9 +184,10 @@ fun OperationsSummaryDashboard(
                                 ) {
                                     OutlinedButton(
                                         onClick = onRefresh,
-                                        enabled = !isLoading,
+                                        enabled = !isLoading && !isProcessing,
                                         modifier = Modifier
                                             .weight(1f)
+                                            .heightIn(min = 48.dp)
                                             .testTag("dashboard_error_retry_button")
                                     ) {
                                         Text("Retry Sync")
@@ -179,6 +196,7 @@ fun OperationsSummaryDashboard(
                                         onClick = onOpenConnectionSheet,
                                         modifier = Modifier
                                             .weight(1f)
+                                            .heightIn(min = 48.dp)
                                             .testTag("dashboard_error_connection_button")
                                     ) {
                                         Text("Check Connection")
@@ -191,7 +209,9 @@ fun OperationsSummaryDashboard(
                             DashboardContent(
                                 summary = summary,
                                 onCheckIn = onCheckIn,
-                                onInspectReservation = onInspectReservation
+                                onInspectReservation = onInspectReservation,
+                                isProcessing = isProcessing,
+                                pendingReservationIds = pendingReservationIds
                             )
                         }
                     }
@@ -202,10 +222,113 @@ fun OperationsSummaryDashboard(
 }
 
 @Composable
+private fun DashboardLoadingSkeleton() {
+    val infiniteTransition = rememberInfiniteTransition(label = "dashboard_skeleton_pulse")
+    val pulseAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "skeleton_alpha"
+    )
+    val placeholderColor = MaterialTheme.colorScheme.surfaceContainerHigh
+
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("dashboard_loading_skeleton")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp)
+                .graphicsLayer { alpha = pulseAlpha },
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Top row matching OccupancyRingGauge + 3 KPI tiles + caption
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .size(92.dp)
+                        .testTag("dashboard_skeleton_ring")
+                ) {
+                    val strokePx = 9.dp.toPx()
+                    val diameter = size.minDimension - strokePx
+                    val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
+                    drawArc(
+                        color = placeholderColor,
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = Size(diameter, diameter),
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        repeat(3) { index ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(68.dp)
+                                    .clip(MaterialTheme.shapes.small)
+                                    .background(placeholderColor)
+                                    .testTag("dashboard_skeleton_kpi_$index")
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.75f)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(placeholderColor)
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+
+            // Two arrival row placeholders reserving explicit height
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                repeat(2) { index ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .clip(MaterialTheme.shapes.small)
+                            .background(placeholderColor)
+                            .testTag("dashboard_skeleton_arrival_$index")
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun DashboardContent(
     summary: DailyDashboardSummary,
     onCheckIn: (ReservationSummary) -> Unit,
-    onInspectReservation: (ReservationSummary) -> Unit
+    onInspectReservation: (ReservationSummary) -> Unit,
+    isProcessing: Boolean = false,
+    pendingReservationIds: Set<String> = emptySet()
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Occupancy visualization + KPI row
@@ -295,6 +418,8 @@ fun DashboardContent(
                 summary.upcomingCheckIns.take(4).forEach { res ->
                     UpcomingCheckInRow(
                         reservation = res,
+                        isProcessing = isProcessing,
+                        isPending = res.reservationId in pendingReservationIds,
                         onCheckIn = { onCheckIn(res) },
                         onInspect = { onInspectReservation(res) }
                     )
@@ -407,6 +532,8 @@ private fun DashboardKpiTile(
 @Composable
 private fun UpcomingCheckInRow(
     reservation: ReservationSummary,
+    isProcessing: Boolean = false,
+    isPending: Boolean = false,
     onCheckIn: () -> Unit,
     onInspect: () -> Unit
 ) {
@@ -416,7 +543,7 @@ private fun UpcomingCheckInRow(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onInspect)
+            .clickable(enabled = !isProcessing, onClick = onInspect)
             .testTag("dashboard_checkin_row_${reservation.reservationId}")
     ) {
         Row(
@@ -466,10 +593,37 @@ private fun UpcomingCheckInRow(
             ) {
                 Button(
                     onClick = onCheckIn,
-                    colors = ButtonDefaults.buttonColors(containerColor = SageEmerald),
-                    modifier = Modifier.testTag("dashboard_checkin_btn_${reservation.reservationId}")
+                    enabled = !isProcessing,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SageEmerald,
+                        disabledContainerColor = if (isPending) {
+                            SageEmerald.copy(alpha = 0.72f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+                        },
+                        disabledContentColor = if (isPending) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                        }
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("dashboard_checkin_btn_${reservation.reservationId}")
                 ) {
-                    Text("Check In")
+                    if (isPending) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .testTag("dashboard_checkin_progress_${reservation.reservationId}"),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Checking in…")
+                    } else {
+                        Text("Check In")
+                    }
                 }
             } else {
                 ReservationStatusPill(status = reservation.status)

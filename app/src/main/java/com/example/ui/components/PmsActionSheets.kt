@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -20,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -61,7 +64,8 @@ import com.example.ui.theme.TerracottaRed
 @Composable
 fun SearchReservationsSheet(
     onDismiss: () -> Unit,
-    onSearch: (ReservationSearchFilter) -> Unit
+    onSearch: (ReservationSearchFilter) -> Unit,
+    isProcessing: Boolean = false
 ) {
     BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -160,11 +164,22 @@ fun SearchReservationsSheet(
                         )
                     )
                 },
+                enabled = !isProcessing,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .testTag("execute_search_button")
             ) {
-                Text("Search Reservations")
+                if (isProcessing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Searching…")
+                } else {
+                    Text("Search Reservations")
+                }
             }
             Spacer(modifier = Modifier.height(16.dp))
         }
@@ -185,7 +200,8 @@ fun EditReservationSheet(
         startDate: String?,
         endDate: String?,
         notes: String?
-    ) -> Unit
+    ) -> Unit,
+    isProcessing: Boolean = false
 ) {
     BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -299,11 +315,22 @@ fun EditReservationSheet(
                         notes.takeIf { it.isNotBlank() }
                     )
                 },
+                enabled = !isProcessing,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .testTag("save_reservation_edit_button")
             ) {
-                Text("Save Changes to Cloudbeds")
+                if (isProcessing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Saving…")
+                } else {
+                    Text("Save Changes to Cloudbeds")
+                }
             }
             Spacer(modifier = Modifier.height(16.dp))
         }
@@ -318,7 +345,8 @@ fun GuidedBookingEditorSheet(
     ratePlans: List<RatePlan>,
     onDismiss: () -> Unit,
     onSaveDraft: (BookingDraft) -> Unit,
-    onSubmitBooking: (BookingDraft) -> Unit
+    onSubmitBooking: (BookingDraft) -> Unit,
+    isProcessing: Boolean = false
 ) {
     BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -504,18 +532,31 @@ fun GuidedBookingEditorSheet(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
                     onClick = { onSaveDraft(currentDraft) },
-                    modifier = Modifier.weight(1f)
+                    enabled = !isProcessing,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
                 ) {
                     Text("Update Draft")
                 }
                 Button(
                     onClick = { onSubmitBooking(currentDraft) },
-                    enabled = currentDraft.isReadyToCreate,
+                    enabled = currentDraft.isReadyToCreate && !isProcessing,
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .testTag("sheet_create_booking_button")
                 ) {
-                    Text("Create Booking")
+                    if (isProcessing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Booking…")
+                    } else {
+                        Text("Create Booking")
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
@@ -534,7 +575,8 @@ fun ProcessPaymentSheet(
         paymentType: String,
         description: String?,
         isDeposit: Boolean
-    ) -> Unit
+    ) -> Unit,
+    isProcessing: Boolean = false
 ) {
     BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -631,12 +673,22 @@ fun ProcessPaymentSheet(
                         )
                     }
                 },
-                enabled = reservationId.isNotBlank() && parsedAmount != null && parsedAmount > 0.0,
+                enabled = !isProcessing && reservationId.isNotBlank() && parsedAmount != null && parsedAmount > 0.0,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .testTag("submit_payment_button")
             ) {
-                Text("Post Payment to Cloudbeds")
+                if (isProcessing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Processing…")
+                } else {
+                    Text("Post Payment to Cloudbeds")
+                }
             }
             Spacer(modifier = Modifier.height(16.dp))
         }

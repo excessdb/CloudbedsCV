@@ -174,8 +174,8 @@ class PmsChatViewModel(
     fun refreshDashboard(postToChat: Boolean = false) {
         if (_uiState.value.isDashboardLoading) return
         val today = currentPropertyDate()
+        _uiState.update { it.copy(isDashboardLoading = true, dashboardError = null) }
         viewModelScope.launch {
-            _uiState.update { it.copy(isDashboardLoading = true, dashboardError = null) }
             try {
                 repository.getDailyDashboard(today).fold(
                     onSuccess = { summary ->
@@ -1151,56 +1151,82 @@ class PmsChatViewModel(
 
     fun checkInReservation(reservationId: String) {
         if (_uiState.value.isProcessing) return
+        _uiState.update {
+            it.copy(
+                isProcessing = true,
+                pendingReservationIds = it.pendingReservationIds + reservationId
+            )
+        }
         viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true) }
             try {
                 performCheckIn(reservationId)
             } finally {
-                _uiState.update { it.copy(isProcessing = false) }
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        pendingReservationIds = it.pendingReservationIds - reservationId
+                    )
+                }
             }
         }
     }
 
     private suspend fun performCheckIn(reservationId: String) {
-        repository.checkInReservation(reservationId).fold(
-            onSuccess = { updated ->
-                cacheReservations(listOf(updated))
-                refreshDashboard(postToChat = false)
-                appendAssistantMessage(
-                    text = "Checked in reservation #${updated.reservationId} (${updated.guestName}).",
-                    toolBadge = "Cloudbeds · putReservation",
-                    attachment = ChatAttachment.ReservationDetail(updated)
-                )
-            },
-            onFailure = { err -> appendApiError("putReservation (Check-In)", err) }
-        )
+        withPendingReservation(reservationId) {
+            repository.checkInReservation(reservationId).fold(
+                onSuccess = { updated ->
+                    cacheReservations(listOf(updated))
+                    syncReservationInMessages(updated)
+                    refreshDashboard(postToChat = false)
+                    appendAssistantMessage(
+                        text = "Checked in reservation #${updated.reservationId} (${updated.guestName}).",
+                        toolBadge = "Cloudbeds · putReservation",
+                        attachment = ChatAttachment.ReservationDetail(updated)
+                    )
+                },
+                onFailure = { err -> appendApiError("putReservation (Check-In)", err) }
+            )
+        }
     }
 
     fun checkOutReservation(reservationId: String) {
         if (_uiState.value.isProcessing) return
+        _uiState.update {
+            it.copy(
+                isProcessing = true,
+                pendingReservationIds = it.pendingReservationIds + reservationId
+            )
+        }
         viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true) }
             try {
                 performCheckOut(reservationId)
             } finally {
-                _uiState.update { it.copy(isProcessing = false) }
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        pendingReservationIds = it.pendingReservationIds - reservationId
+                    )
+                }
             }
         }
     }
 
     private suspend fun performCheckOut(reservationId: String) {
-        repository.checkOutReservation(reservationId).fold(
-            onSuccess = { updated ->
-                cacheReservations(listOf(updated))
-                refreshDashboard(postToChat = false)
-                appendAssistantMessage(
-                    text = "Checked out reservation #${updated.reservationId} (${updated.guestName}).",
-                    toolBadge = "Cloudbeds · putReservation",
-                    attachment = ChatAttachment.ReservationDetail(updated)
-                )
-            },
-            onFailure = { err -> appendApiError("putReservation (Check-Out)", err) }
-        )
+        withPendingReservation(reservationId) {
+            repository.checkOutReservation(reservationId).fold(
+                onSuccess = { updated ->
+                    cacheReservations(listOf(updated))
+                    syncReservationInMessages(updated)
+                    refreshDashboard(postToChat = false)
+                    appendAssistantMessage(
+                        text = "Checked out reservation #${updated.reservationId} (${updated.guestName}).",
+                        toolBadge = "Cloudbeds · putReservation",
+                        attachment = ChatAttachment.ReservationDetail(updated)
+                    )
+                },
+                onFailure = { err -> appendApiError("putReservation (Check-Out)", err) }
+            )
+        }
     }
 
     fun editReservation(
@@ -1216,8 +1242,13 @@ class PmsChatViewModel(
     ) {
         if (_uiState.value.isProcessing) return
         closeSheet()
+        _uiState.update {
+            it.copy(
+                isProcessing = true,
+                pendingReservationIds = it.pendingReservationIds + reservationId
+            )
+        }
         viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true) }
             try {
                 performEditReservation(
                     reservationId = reservationId,
@@ -1231,7 +1262,12 @@ class PmsChatViewModel(
                     notes = notes
                 )
             } finally {
-                _uiState.update { it.copy(isProcessing = false) }
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        pendingReservationIds = it.pendingReservationIds - reservationId
+                    )
+                }
             }
         }
     }
@@ -1247,27 +1283,30 @@ class PmsChatViewModel(
         endDate: String?,
         notes: String?
     ) {
-        repository.updateReservation(
-            reservationId = reservationId,
-            status = status,
-            guestFirstName = guestFirstName,
-            guestLastName = guestLastName,
-            guestEmail = guestEmail,
-            guestPhone = guestPhone,
-            startDate = startDate,
-            endDate = endDate,
-            notes = notes
-        ).fold(
-            onSuccess = { updated ->
-                cacheReservations(listOf(updated))
-                appendAssistantMessage(
-                    text = "Updated reservation #${updated.reservationId} in Cloudbeds.",
-                    toolBadge = "Cloudbeds · putReservation",
-                    attachment = ChatAttachment.ReservationDetail(updated)
-                )
-            },
-            onFailure = { err -> appendApiError("putReservation", err) }
-        )
+        withPendingReservation(reservationId) {
+            repository.updateReservation(
+                reservationId = reservationId,
+                status = status,
+                guestFirstName = guestFirstName,
+                guestLastName = guestLastName,
+                guestEmail = guestEmail,
+                guestPhone = guestPhone,
+                startDate = startDate,
+                endDate = endDate,
+                notes = notes
+            ).fold(
+                onSuccess = { updated ->
+                    cacheReservations(listOf(updated))
+                    syncReservationInMessages(updated)
+                    appendAssistantMessage(
+                        text = "Updated reservation #${updated.reservationId} in Cloudbeds.",
+                        toolBadge = "Cloudbeds · putReservation",
+                        attachment = ChatAttachment.ReservationDetail(updated)
+                    )
+                },
+                onFailure = { err -> appendApiError("putReservation", err) }
+            )
+        }
     }
 
     private suspend fun performUpdateRatePlan(
@@ -1308,8 +1347,13 @@ class PmsChatViewModel(
     ) {
         if (_uiState.value.isProcessing) return
         closeSheet()
+        _uiState.update {
+            it.copy(
+                isProcessing = true,
+                pendingReservationIds = it.pendingReservationIds + reservationId
+            )
+        }
         viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true) }
             try {
                 performProcessPayment(
                     reservationId = reservationId,
@@ -1319,7 +1363,12 @@ class PmsChatViewModel(
                     isDeposit = isDeposit
                 )
             } finally {
-                _uiState.update { it.copy(isProcessing = false) }
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        pendingReservationIds = it.pendingReservationIds - reservationId
+                    )
+                }
             }
         }
     }
@@ -1331,22 +1380,142 @@ class PmsChatViewModel(
         description: String?,
         isDeposit: Boolean
     ) {
-        repository.processPayment(
-            reservationId = reservationId,
-            amount = amount,
-            paymentType = paymentType,
-            description = description,
-            isDeposit = isDeposit
-        ).fold(
-            onSuccess = { receipt ->
-                appendAssistantMessage(
-                    text = "Processed ${String.format(Locale.US, "%.2f", receipt.amount)} ${receipt.currency} (${receipt.paymentType}) for reservation #${receipt.reservationId}.",
-                    toolBadge = "Cloudbeds · postPayment",
-                    attachment = ChatAttachment.PaymentReceiptCard(receipt)
-                )
-            },
-            onFailure = { err -> appendApiError("postPayment", err) }
-        )
+        withPendingReservation(reservationId) {
+            repository.processPayment(
+                reservationId = reservationId,
+                amount = amount,
+                paymentType = paymentType,
+                description = description,
+                isDeposit = isDeposit
+            ).fold(
+                onSuccess = { receipt ->
+                    val refreshed = repository.getReservationDetails(receipt.reservationId).getOrNull()
+                    syncPaymentInMessages(
+                        reservationId = receipt.reservationId,
+                        paidAmountDelta = receipt.amount,
+                        refreshed = refreshed
+                    )
+                    appendAssistantMessage(
+                        text = "Processed ${String.format(Locale.US, "%.2f", receipt.amount)} ${receipt.currency} (${receipt.paymentType}) for reservation #${receipt.reservationId}.",
+                        toolBadge = "Cloudbeds · postPayment",
+                        attachment = ChatAttachment.PaymentReceiptCard(receipt)
+                    )
+                },
+                onFailure = { err -> appendApiError("postPayment", err) }
+            )
+        }
+    }
+
+    private suspend fun withPendingReservation(
+        reservationId: String,
+        block: suspend () -> Unit
+    ) {
+        _uiState.update { it.copy(pendingReservationIds = it.pendingReservationIds + reservationId) }
+        try {
+            block()
+        } finally {
+            _uiState.update { it.copy(pendingReservationIds = it.pendingReservationIds - reservationId) }
+        }
+    }
+
+    private fun syncReservationInMessages(updated: ReservationSummary) {
+        _uiState.update { state ->
+            val updatedMessages = state.messages.map { msg ->
+                when (val att = msg.attachment) {
+                    is ChatAttachment.ReservationDetail -> {
+                        if (att.reservation.reservationId == updated.reservationId) {
+                            msg.copy(attachment = att.copy(reservation = updated))
+                        } else {
+                            msg
+                        }
+                    }
+                    is ChatAttachment.ReservationsList -> {
+                        if (att.reservations.any { it.reservationId == updated.reservationId }) {
+                            msg.copy(
+                                attachment = att.copy(
+                                    reservations = att.reservations.map { res ->
+                                        if (res.reservationId == updated.reservationId) updated else res
+                                    }
+                                )
+                            )
+                        } else {
+                            msg
+                        }
+                    }
+                    is ChatAttachment.DashboardSummaryCard -> {
+                        if (att.summary.upcomingCheckIns.any { it.reservationId == updated.reservationId }) {
+                            msg.copy(
+                                attachment = att.copy(
+                                    summary = att.summary.copy(
+                                        upcomingCheckIns = att.summary.upcomingCheckIns.map { res ->
+                                            if (res.reservationId == updated.reservationId) updated else res
+                                        }
+                                    )
+                                )
+                            )
+                        } else {
+                            msg
+                        }
+                    }
+                    else -> msg
+                }
+            }
+            val updatedDashboard = state.dashboardSummary?.let { dash ->
+                if (dash.upcomingCheckIns.any { it.reservationId == updated.reservationId }) {
+                    dash.copy(
+                        upcomingCheckIns = dash.upcomingCheckIns.map { res ->
+                            if (res.reservationId == updated.reservationId) updated else res
+                        }
+                    )
+                } else {
+                    dash
+                }
+            }
+            state.copy(
+                messages = updatedMessages,
+                dashboardSummary = updatedDashboard
+            )
+        }
+    }
+
+    private fun syncPaymentInMessages(
+        reservationId: String,
+        paidAmountDelta: Double,
+        refreshed: ReservationSummary?
+    ) {
+        val currentState = _uiState.value
+        val existing = currentState.recentReservations.firstOrNull { it.reservationId == reservationId }
+            ?: currentState.messages.asReversed().firstNotNullOfOrNull { msg ->
+                when (val att = msg.attachment) {
+                    is ChatAttachment.ReservationDetail ->
+                        att.reservation.takeIf { it.reservationId == reservationId }
+                    is ChatAttachment.ReservationsList ->
+                        att.reservations.firstOrNull { it.reservationId == reservationId }
+                    else -> null
+                }
+            }
+
+        val target = when {
+            refreshed != null && (
+                existing == null ||
+                    refreshed.balanceDue != existing.balanceDue ||
+                    refreshed.paidAmount != existing.paidAmount
+                ) -> refreshed
+            refreshed != null -> refreshed.copy(
+                paidAmount = refreshed.paidAmount + paidAmountDelta,
+                balanceDue = (refreshed.balanceDue - paidAmountDelta).coerceAtLeast(0.0)
+            )
+            existing != null -> existing.copy(
+                paidAmount = existing.paidAmount + paidAmountDelta,
+                balanceDue = (existing.balanceDue - paidAmountDelta).coerceAtLeast(0.0)
+            )
+            else -> null
+        }
+
+        if (target != null) {
+            cacheReservations(listOf(target))
+            syncReservationInMessages(target)
+        }
     }
 
     private fun cacheReservations(items: List<ReservationSummary>) {

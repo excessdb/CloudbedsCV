@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.PriceCheck
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -71,7 +73,9 @@ fun ReservationsListAttachmentCard(
     onCheckOut: (ReservationSummary) -> Unit,
     onEdit: (ReservationSummary) -> Unit,
     onPay: (ReservationSummary) -> Unit,
-    onRefineSearch: () -> Unit
+    onRefineSearch: () -> Unit,
+    isProcessing: Boolean = false,
+    pendingReservationIds: Set<String> = emptySet()
 ) {
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -104,7 +108,10 @@ fun ReservationsListAttachmentCard(
                 }
                 OutlinedButton(
                     onClick = onRefineSearch,
-                    modifier = Modifier.testTag("refine_search_button")
+                    enabled = !isProcessing,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("refine_search_button")
                 ) {
                     Text("Filter")
                 }
@@ -140,6 +147,8 @@ fun ReservationsListAttachmentCard(
                     reservations.forEach { reservation ->
                         ReservationCard(
                             reservation = reservation,
+                            isProcessing = isProcessing,
+                            isPending = reservation.reservationId in pendingReservationIds,
                             onCheckIn = { onCheckIn(reservation) },
                             onCheckOut = { onCheckOut(reservation) },
                             onEdit = { onEdit(reservation) },
@@ -159,7 +168,9 @@ fun ReservationCard(
     onCheckIn: () -> Unit,
     onCheckOut: () -> Unit,
     onEdit: () -> Unit,
-    onPay: () -> Unit
+    onPay: () -> Unit,
+    isProcessing: Boolean = false,
+    isPending: Boolean = false
 ) {
     Surface(
         shape = MaterialTheme.shapes.small,
@@ -302,55 +313,125 @@ fun ReservationCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (reservation.status == ReservationStatus.CONFIRMED ||
+                val showCheckIn = reservation.status == ReservationStatus.CONFIRMED ||
                     reservation.status == ReservationStatus.PENDING
-                ) {
+                val showCheckOut = reservation.status == ReservationStatus.CHECKED_IN
+                if (showCheckIn) {
                     Button(
                         onClick = onCheckIn,
-                        colors = ButtonDefaults.buttonColors(containerColor = SageEmerald),
-                        modifier = Modifier.testTag("checkin_button_${reservation.reservationId}")
+                        enabled = !isProcessing,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SageEmerald,
+                            disabledContainerColor = if (isPending) {
+                                SageEmerald.copy(alpha = 0.72f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+                            },
+                            disabledContentColor = if (isPending) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                            }
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("checkin_button_${reservation.reservationId}")
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Login,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Check In")
+                        if (isPending) {
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .testTag("reservation_action_progress_${reservation.reservationId}"),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Checking in…")
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Login,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Check In")
+                        }
                     }
                 }
-                if (reservation.status == ReservationStatus.CHECKED_IN) {
+                if (showCheckOut) {
                     Button(
                         onClick = onCheckOut,
+                        enabled = !isProcessing,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            disabledContainerColor = if (isPending) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+                            },
+                            disabledContentColor = if (isPending) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                            }
                         ),
-                        modifier = Modifier.testTag("checkout_button_${reservation.reservationId}")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("checkout_button_${reservation.reservationId}")
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Logout,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Check Out")
+                        if (isPending) {
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .testTag("reservation_action_progress_${reservation.reservationId}"),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Checking out…")
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Logout,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Check Out")
+                        }
                     }
                 }
                 OutlinedButton(
                     onClick = onEdit,
-                    modifier = Modifier.testTag("edit_res_button_${reservation.reservationId}")
+                    enabled = !isProcessing,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("edit_res_button_${reservation.reservationId}")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Edit,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Edit")
+                    if (isPending && !showCheckIn && !showCheckOut) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .testTag("reservation_action_progress_${reservation.reservationId}"),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Updating…")
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Edit")
+                    }
                 }
                 OutlinedButton(
                     onClick = onPay,
-                    modifier = Modifier.testTag("pay_res_button_${reservation.reservationId}")
+                    enabled = !isProcessing,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("pay_res_button_${reservation.reservationId}")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Payments,
@@ -664,8 +745,10 @@ fun GuidedBookingAttachmentCard(
             ) {
                 OutlinedButton(
                     onClick = onOpenDetailsEditor,
+                    enabled = !isSubmitting,
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .testTag("guided_booking_edit_button")
                 ) {
                     Icon(
@@ -681,6 +764,7 @@ fun GuidedBookingAttachmentCard(
                     enabled = draft.isReadyToCreate && !isSubmitting,
                     modifier = Modifier
                         .weight(1.4f)
+                        .heightIn(min = 48.dp)
                         .testTag("confirm_create_booking_button")
                 ) {
                     Text(if (isSubmitting) "Booking…" else "Confirm & Book")

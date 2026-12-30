@@ -84,6 +84,7 @@ data class PmsChatUiState(
     val messages: List<ChatMessage> = emptyList(),
     val inputText: String = "",
     val isProcessing: Boolean = false,
+    val pendingReservationIds: Set<String> = emptySet(),
     val connectionStatus: CloudbedsConnectionStatus = CloudbedsConnectionStatus(
         apiKeyConfigured = false,
         maskedApiKey = "Checking…"
