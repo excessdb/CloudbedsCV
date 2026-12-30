@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import androidx.activity.ComponentDialog
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -32,11 +33,13 @@ import com.example.viewmodel.PmsChatViewModel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w411dp-h915dp")
@@ -98,6 +101,33 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithTag("reservations_list_card").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("reservation_card_RES-101").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `search reservations action sheet dismisses cleanly on back press`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("quick_search_chip").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("search_guest_name_input").assertIsDisplayed()
+
+        val sheetDialog = ShadowDialog.getLatestDialog() as ComponentDialog
+        composeTestRule.runOnUiThread {
+            sheetDialog.onBackPressedDispatcher.onBackPressed()
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("search_guest_name_input").assertDoesNotExist()
+        assertNull(viewModel.uiState.value.activeSheet)
     }
 
     @Test

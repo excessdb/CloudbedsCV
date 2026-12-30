@@ -35,7 +35,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -62,7 +61,6 @@ import com.example.ui.theme.AmberStatus
 import com.example.ui.theme.AmberStatusContainer
 import com.example.ui.theme.SageEmerald
 import com.example.ui.theme.SageEmeraldContainer
-import com.example.ui.theme.TerracottaContainer
 import com.example.ui.theme.TerracottaRed
 import java.util.Locale
 
