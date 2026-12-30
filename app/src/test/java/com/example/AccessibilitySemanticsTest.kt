@@ -196,7 +196,7 @@ class AccessibilitySemanticsTest {
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithText("Add CLOUDBEDS_API_KEY", substring = true)
+        composeTestRule.onNodeWithText("Connect your property in Property Connection", substring = true)
             .assertIsDisplayed()
             .assert(hasButtonRole())
             .assert(hasClickLabel("Open connection status"))

@@ -5,7 +5,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -32,6 +34,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Hotel
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
@@ -59,6 +63,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -78,6 +83,7 @@ import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
+import com.example.ui.presenter.HospitalityCopyPresenter
 import com.example.ui.state.PendingActionStatus
 import com.example.ui.state.PendingPmsAction
 import com.example.ui.theme.AmberStatus
@@ -1253,7 +1259,7 @@ fun PaymentReceiptAttachmentCard(
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "${CurrencyFormatter.format(receipt.amount, receipt.currency)} via ${receipt.paymentType.uppercase(Locale.US)}",
+                text = "${CurrencyFormatter.format(receipt.amount, receipt.currency)} via ${HospitalityCopyPresenter.paymentMethodLabel(receipt.paymentType)}",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onTertiaryContainer
             )
@@ -1557,7 +1563,8 @@ private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, v
 fun SimpleInfoAttachmentCard(
     title: String,
     body: String,
-    isError: Boolean = false
+    isError: Boolean = false,
+    technicalDetails: String? = null
 ) {
     val bg: Color = if (isError) {
         MaterialTheme.colorScheme.errorContainer
@@ -1565,7 +1572,7 @@ fun SimpleInfoAttachmentCard(
         MaterialTheme.colorScheme.surfaceContainerLow
     }
     val border: Color = if (isError) {
-        MaterialTheme.colorScheme.error
+        MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
     } else {
         MaterialTheme.colorScheme.outlineVariant
     }
@@ -1579,6 +1586,9 @@ fun SimpleInfoAttachmentCard(
     } else {
         MaterialTheme.colorScheme.onSurface
     }
+    val cleanDetails = technicalDetails?.trim().takeIf { !it.isNullOrBlank() }
+    var showTechnicalDetails by rememberSaveable(cleanDetails) { mutableStateOf(false) }
+
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = bg,
@@ -1588,32 +1598,79 @@ fun SimpleInfoAttachmentCard(
             .statusLiveRegion(isError = isError, mergeDescendants = true)
             .testTag(if (isError) "error_info_card" else "info_card")
     ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.Top
-        ) {
-            if (isError) {
-                Icon(
-                    imageVector = Icons.Default.ErrorOutline,
-                    contentDescription = "Error notice",
-                    tint = titleColor,
-                    modifier = Modifier.size(20.dp)
-                )
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                if (isError) {
+                    Icon(
+                        imageVector = Icons.Default.ErrorOutline,
+                        contentDescription = "Error notice",
+                        tint = titleColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                SelectionContainer {
+                    Column(modifier = Modifier.weight(1f, fill = false)) {
+                        SectionHeading(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = titleColor
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = body,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = bodyColor
+                        )
+                    }
+                }
             }
-            SelectionContainer {
-                Column {
-                    SectionHeading(
-                        text = title,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = titleColor
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
+
+            if (cleanDetails != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showTechnicalDetails = !showTechnicalDetails }
+                        .padding(vertical = 4.dp, horizontal = 2.dp)
+                        .testTag("technical_details_toggle")
+                ) {
                     Text(
-                        text = body,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = bodyColor
+                        text = if (showTechnicalDetails) "Hide technical details" else "Show technical details",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Icon(
+                        imageVector = if (showTechnicalDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                AnimatedVisibility(visible = showTechnicalDetails) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .testTag("technical_details_content")
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                text = cleanDetails,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
