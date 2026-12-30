@@ -1,6 +1,7 @@
 package com.example.data.model
 
 import android.content.Context
+import androidx.core.content.edit
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -78,13 +79,13 @@ data class AdminAutomationSettings(
     }
 }
 
-class AdminSettingsStore(context: Context?) {
+open class AdminSettingsStore(context: Context?) {
     private val appContext = context?.applicationContext
     private val prefs by lazy {
         appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 
-    fun load(): AdminAutomationSettings {
+    open fun load(): AdminAutomationSettings {
         val raw = prefs?.getString(KEY_SETTINGS_JSON, null) ?: return AdminAutomationSettings()
         return runCatching {
             val json = JSONObject(raw)
@@ -125,7 +126,7 @@ class AdminSettingsStore(context: Context?) {
     }
 
     fun save(settings: AdminAutomationSettings) {
-        val editor = prefs?.edit() ?: return
+        val sharedPrefs = prefs ?: return
         val rulesArray = JSONArray().apply {
             settings.keywordRules.forEach { rule ->
                 put(
@@ -148,7 +149,9 @@ class AdminSettingsStore(context: Context?) {
             put("sentimentEscalationEnabled", settings.sentimentEscalationEnabled)
             put("keywordRules", rulesArray)
         }
-        editor.putString(KEY_SETTINGS_JSON, json.toString()).apply()
+        sharedPrefs.edit {
+            putString(KEY_SETTINGS_JSON, json.toString())
+        }
     }
 
     private companion object {

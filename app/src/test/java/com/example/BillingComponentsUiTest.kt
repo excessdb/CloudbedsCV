@@ -63,8 +63,8 @@ class BillingComponentsUiTest {
             }
         }
 
-        composeTestRule.onNodeWithText("Total USD 400.00 • Paid USD 150.00").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Balance Due: USD 250.00").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Total $400.00 • Paid $150.00").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Balance Due: $250.00").assertIsDisplayed()
         composeTestRule.onNodeWithTag("folio_res_button_R-42").assertIsDisplayed().performClick()
         assertTrue(folioClicked)
     }
@@ -141,7 +141,7 @@ class BillingComponentsUiTest {
         composeTestRule.onNodeWithText("Room Charge - Queen").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("Occupancy Tax").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("Visa Deposit").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("-USD 100.00").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("-$100.00").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("folio_pay_button").performScrollTo().performClick()
         assertEquals("R-88", payClickedFor?.reservationId)
     }
