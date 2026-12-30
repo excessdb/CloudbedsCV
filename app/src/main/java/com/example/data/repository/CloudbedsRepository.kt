@@ -236,6 +236,7 @@ open class CloudbedsRepository(
         return apiClient.getReservationsPage(
             filter = filter,
             propertyId = resolvePropertyId(),
+            includeGuestsDetails = true,
             pageNumber = pageNumber,
             pageSize = pageSize
         )
