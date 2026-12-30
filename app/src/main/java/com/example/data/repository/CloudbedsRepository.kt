@@ -91,11 +91,7 @@ open class CloudbedsRepository(
             }
 
             val lookupKey = targetId.orEmpty()
-            val existing = if (!forceRefresh) {
-                inFlightLookups[lookupKey]?.takeIf { it.deferred.isActive }
-            } else {
-                null
-            }
+            val existing = inFlightLookups[lookupKey]?.takeIf { it.deferred.isActive }
 
             if (existing != null) {
                 existing.activeWaiters++
