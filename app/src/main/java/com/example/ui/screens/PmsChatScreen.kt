@@ -57,7 +57,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +69,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,6 +95,9 @@ import com.example.ui.components.ReservationCard
 import com.example.ui.components.ReservationsListAttachmentCard
 import com.example.ui.components.SearchReservationsSheet
 import com.example.ui.components.SimpleInfoAttachmentCard
+import com.example.ui.components.chatMessageBubbleSemantics
+import com.example.ui.components.formatAssistantReplyAnnouncement
+import com.example.ui.components.politeLiveRegion
 import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
@@ -126,6 +133,25 @@ private fun PmsChatScreenContent(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
+    val latestAssistantMessage = remember(uiState.messages) {
+        uiState.messages.lastOrNull {
+            it.sender == MessageSender.ASSISTANT && !it.isStreaming && it.text.isNotBlank()
+        }
+    }
+    val initialAssistantMessageId = remember { latestAssistantMessage?.id }
+    var announcedAssistantMessageId by remember { mutableStateOf<String?>(null) }
+    var latestAssistantAnnouncement by remember { mutableStateOf("") }
+
+    LaunchedEffect(latestAssistantMessage?.id) {
+        val message = latestAssistantMessage ?: return@LaunchedEffect
+        if (message.id != initialAssistantMessageId && message.id != announcedAssistantMessageId) {
+            announcedAssistantMessageId = message.id
+            latestAssistantAnnouncement = formatAssistantReplyAnnouncement(
+                text = message.text,
+                toolBadge = message.toolBadge
+            )
+        }
+    }
 
     LaunchedEffect(uiState.messages.size) {
         if (uiState.messages.size > 1) {
@@ -197,6 +223,17 @@ private fun PmsChatScreenContent(
                     }
                 }
 
+                // Dedicated polite live-region host for new assistant replies outside LazyColumn
+                Box(
+                    modifier = Modifier
+                        .size(0.dp)
+                        .testTag("assistant_reply_live_region")
+                        .politeLiveRegion()
+                        .semantics {
+                            contentDescription = latestAssistantAnnouncement
+                        }
+                )
+
                 // Chat stream
                 LazyColumn(
                     state = listState,
@@ -259,7 +296,10 @@ private fun PmsChatScreenContent(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(vertical = 4.dp)
+                                modifier = Modifier
+                                    .padding(vertical = 4.dp)
+                                    .politeLiveRegion(mergeDescendants = true)
+                                    .testTag("chat_processing_indicator")
                             ) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
@@ -775,7 +815,7 @@ private fun ActiveContextRibbon(
 }
 
 @Composable
-private fun ChatMessageRow(
+internal fun ChatMessageRow(
     message: ChatMessage,
     isProcessing: Boolean,
     onCheckIn: (com.example.data.model.ReservationSummary) -> Unit,
@@ -806,7 +846,10 @@ private fun ChatMessageRow(
                 MaterialTheme.colorScheme.surface
             },
             border = if (isUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            modifier = Modifier.widthIn(max = 620.dp)
+            modifier = Modifier
+                .widthIn(max = 620.dp)
+                .chatMessageBubbleSemantics(message.sender)
+                .testTag("chat_message_bubble_${message.id}")
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 if (!isUser && !message.toolBadge.isNullOrBlank()) {
@@ -846,6 +889,14 @@ private fun ChatMessageRow(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.75f),
                         modifier = Modifier.align(Alignment.End)
+                    )
+                } else if (message.toolBadge.isNullOrBlank() && message.timestampLabel.isNotBlank()) {
+                    Spacer(
+                        modifier = Modifier
+                            .size(0.dp)
+                            .semantics {
+                                contentDescription = message.timestampLabel
+                            }
                     )
                 }
             }
