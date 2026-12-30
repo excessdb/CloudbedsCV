@@ -95,60 +95,8 @@ class CloudbedsApiClient(
         }
     }
 
-    private val v12BaseUrl: String = baseUrl.replace("/api/v1.3", "/api/v1.2")
-
-    private val fallbackBaseUrls: List<String> = if (baseUrl == "https://api.cloudbeds.com/api/v1.3") {
-        listOf(
-            "https://api.cloudbeds.com/api/v1.3",
-            "https://api.cloudbeds.com/api/v1.2",
-            "https://hotels.cloudbeds.com/api/v1.3",
-            "https://hotels.cloudbeds.com/api/v1.2"
-        )
-    } else {
-        listOf(baseUrl, v12BaseUrl).distinct()
-    }
-
-    @Volatile
-    private var preferredBaseUrl: String? = null
-
     @Volatile
     private var preferredBearerAuth: Boolean? = null
-
-    private fun orderedBaseUrls(): List<String> {
-        val preferred = preferredBaseUrl
-        return if (preferred != null && fallbackBaseUrls.contains(preferred)) {
-            listOf(preferred) + fallbackBaseUrls.filterNot { it == preferred }
-        } else {
-            fallbackBaseUrls
-        }
-    }
-
-    private fun orderedDashboardBaseUrls(): List<String> {
-        val preferred = preferredBaseUrl
-        // Cloudbeds documents getDashboard primarily on v1.2 while v1.3 mirrors many endpoints
-        val hostOrdered = if (preferred != null && preferred.contains("hotels.cloudbeds.com")) {
-            listOf(
-                "https://hotels.cloudbeds.com/api/v1.2",
-                "https://hotels.cloudbeds.com/api/v1.3",
-                "https://api.cloudbeds.com/api/v1.2",
-                "https://api.cloudbeds.com/api/v1.3"
-            )
-        } else if (baseUrl == "https://api.cloudbeds.com/api/v1.3") {
-            listOf(
-                "https://api.cloudbeds.com/api/v1.3",
-                "https://api.cloudbeds.com/api/v1.2",
-                "https://hotels.cloudbeds.com/api/v1.2",
-                "https://hotels.cloudbeds.com/api/v1.3"
-            )
-        } else {
-            orderedBaseUrls()
-        }
-        return if (baseUrl == "https://api.cloudbeds.com/api/v1.3") {
-            hostOrdered.distinct()
-        } else {
-            orderedBaseUrls()
-        }
-    }
 
     fun isApiKeyConfigured(): Boolean {
         val key = apiKeyProvider().trim()
@@ -188,7 +136,7 @@ class CloudbedsApiClient(
                 throw propErr
             }
 
-            // 1. Fetch Cloudbeds dashboard metrics (trying v1.3/v1.2, api/hotels hosts, with/without date)
+            // 1. Fetch Cloudbeds dashboard metrics (with optional no-date retry)
             val dashboardResult = fetchDashboardJson(effectivePropertyId, todayDate)
             val dashboardJson = dashboardResult.getOrNull()
 
@@ -366,19 +314,35 @@ class CloudbedsApiClient(
         val withoutDateParams = buildMap {
             if (!propertyId.isNullOrBlank()) put("propertyID", propertyId)
         }
-        fun fetchAtBase(targetBase: String, params: Map<String, String>): JSONObject =
-            extractDashboardObject(getJsonAtBase(targetBase, "getDashboard", params))
+        val attempt = runCatching {
+            val json = getJson("getDashboard", withDateParams)
+            extractDashboardObject(json)
                 ?: error("Cloudbeds getDashboard returned an empty payload.")
-        return executeAcrossBaseUrls(
-            baseUrls = orderedDashboardBaseUrls(),
-            fallbackErrorMessage = "Cloudbeds getDashboard failed.",
-            onAttemptFailure = { targetBase, err ->
-                // If parameter validation (HTTP 400) or empty payload occurred with date param, retry once without date on same base
-                val shouldRetryWithoutDate = withDateParams != withoutDateParams &&
-                    (err !is CloudbedsHttpException || err.httpCode == 400)
-                if (shouldRetryWithoutDate) runCatching { fetchAtBase(targetBase, withoutDateParams) } else null
+        }
+        if (attempt.isSuccess) {
+            return attempt
+        }
+        val err = attempt.exceptionOrNull()
+
+        // Do not retry without date on explicit auth (401/403), rate-limit (429), or account/property access rejections
+        if (err != null && err.isTerminalOrAuthFailure(includeForbidden = true)) {
+            return Result.failure(err)
+        }
+
+        // If parameter validation (HTTP 400) or empty payload occurred with date param, retry once without date
+        val shouldRetryWithoutDate = withDateParams != withoutDateParams &&
+            (err !is CloudbedsHttpException || err.httpCode == 400)
+        if (shouldRetryWithoutDate) {
+            val noDateAttempt = runCatching {
+                val json = getJson("getDashboard", withoutDateParams)
+                extractDashboardObject(json)
+                    ?: error("Cloudbeds getDashboard returned an empty payload.")
             }
-        ) { targetBase -> fetchAtBase(targetBase, withDateParams) }
+            if (noDateAttempt.isSuccess) {
+                return noDateAttempt
+            }
+        }
+        return Result.failure(err ?: IllegalStateException("Cloudbeds getDashboard failed."))
     }
 
     private fun extractDashboardObject(json: JSONObject): JSONObject? {
@@ -924,53 +888,13 @@ class CloudbedsApiClient(
         this is CloudbedsHttpException &&
             (isTerminal || httpCode == 401 || httpCode == 429 || (includeForbidden && httpCode == 403))
 
-    private fun <T> executeAcrossBaseUrls(
-        baseUrls: List<String>,
-        fallbackErrorMessage: String,
-        onAttemptFailure: ((targetBase: String, error: Throwable?) -> Result<T>?)? = null,
-        block: (targetBase: String) -> T
-    ): Result<T> {
-        var primaryError: Throwable? = null
-        var lastError: Throwable? = null
-        for (targetBase in baseUrls) {
-            val attempt = runCatching { block(targetBase) }
-            if (attempt.isSuccess) {
-                preferredBaseUrl = targetBase
-                return attempt
-            }
-            val err = attempt.exceptionOrNull()
-            if (primaryError == null) primaryError = err
-            lastError = err
-            // Do not hammer alternate hosts on explicit auth (401/403), rate-limit (429), or account/property access rejections
-            if (err != null && err.isTerminalOrAuthFailure(includeForbidden = true)) return Result.failure(err)
-            onAttemptFailure?.invoke(targetBase, err)?.let { fallbackAttempt ->
-                if (fallbackAttempt.isSuccess) {
-                    preferredBaseUrl = targetBase
-                    return fallbackAttempt
-                }
-                lastError = fallbackAttempt.exceptionOrNull()
-            }
-        }
-        return Result.failure(primaryError ?: lastError ?: IllegalStateException(fallbackErrorMessage))
-    }
-
     private fun getJson(
-        endpoint: String,
-        params: Map<String, String>,
-        allowEmptyResultError: Boolean = false
-    ): JSONObject = executeAcrossBaseUrls(
-        baseUrls = orderedBaseUrls(),
-        fallbackErrorMessage = "Cloudbeds $endpoint failed."
-    ) { targetBase -> getJsonAtBase(targetBase, endpoint, params, allowEmptyResultError) }.getOrThrow()
-
-    private fun getJsonAtBase(
-        targetBaseUrl: String,
         endpoint: String,
         params: Map<String, String>,
         allowEmptyResultError: Boolean = false
     ): JSONObject {
         val apiKey = requireConfiguredApiKey()
-        val urlBuilder = "$targetBaseUrl/$endpoint".toHttpUrl().newBuilder()
+        val urlBuilder = "$baseUrl/$endpoint".toHttpUrl().newBuilder()
         params.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
         val url = urlBuilder.build()
         val requestBuilder = Request.Builder()
@@ -990,9 +914,8 @@ class CloudbedsApiClient(
         body: RequestBody
     ): JSONObject {
         val apiKey = requireConfiguredApiKey()
-        val activeBase = preferredBaseUrl ?: baseUrl
         val builder = Request.Builder()
-            .url("$activeBase/$endpoint")
+            .url("$baseUrl/$endpoint")
             .header("Accept", "application/json")
             .header("User-Agent", "BedDesk-Android/1.0")
         if (method == "PUT") builder.put(body) else builder.post(body)
