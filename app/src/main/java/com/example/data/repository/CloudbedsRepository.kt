@@ -333,7 +333,15 @@ open class CloudbedsRepository(
         )
     }
 
-    open suspend fun invokeMcpTool(toolName: String, arguments: JSONObject): Result<String> {
-        return mcpClient.callTool(toolName, arguments)
+    open suspend fun invokeMcpTool(
+        toolName: String,
+        arguments: JSONObject,
+        confirmedByManager: Boolean = false
+    ): Result<String> {
+        return mcpClient.callTool(
+            toolName = toolName,
+            arguments = arguments,
+            confirmedByManager = confirmedByManager
+        )
     }
 }

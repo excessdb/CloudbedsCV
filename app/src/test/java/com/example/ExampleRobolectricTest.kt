@@ -583,10 +583,16 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("booking_quote_summary").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("$518.00").performScrollTo().assertIsDisplayed()
 
-        // Complete booking purely in natural language without opening any form
+        // Provide guest details via chat; should stage a confirmation card rather than auto-booking
         composeTestRule.onNodeWithTag("chat_input_field")
             .performTextInput("Alex Rivera, alex@example.com — sounds good, book it")
         composeTestRule.onNodeWithTag("send_message_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // Verify zero write calls occurred before explicit Confirm tap
+        assertEquals(0, fakeRepo.reservations.count { it.reservationId == "RES-999" })
+        composeTestRule.onNodeWithTag("pending_action_confirmation_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("pending_action_confirm_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("reservation_card_RES-999").performScrollTo().assertIsDisplayed()
@@ -667,7 +673,7 @@ class ExampleRobolectricTest {
         val reloaded = store.load()
         assertTrue(reloaded.automationsEnabled)
         assertEquals(RoomSubstitutionPolicy.QUOTE_HIGHER_PRICED, reloaded.roomSubstitutionPolicy)
-        assertTrue(reloaded.autoBookExactMatches)
+        assertFalse(reloaded.autoBookExactMatches)
         assertEquals(AssistantTone.PROFESSIONAL, reloaded.assistantTone)
         assertEquals("", reloaded.propertyKnowledgeSource)
     }

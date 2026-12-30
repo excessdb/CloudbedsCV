@@ -190,7 +190,7 @@ fun AdminSettingsSheet(
                     )
                     AccessibleToggleRow(
                         title = "Instant Booking for Exact Matches",
-                        subtitle = "Substitutions always require manager confirmation",
+                        subtitle = "Not active: every booking now asks you to confirm",
                         checked = settings.autoBookExactMatches,
                         enabled = bookingControlsEnabled,
                         onCheckedChange = {

@@ -111,8 +111,8 @@ class AccessibleSelectionControlsTest {
             SwitchSpec(
                 tag = "admin_auto_book_toggle",
                 title = "Instant Booking for Exact Matches",
-                subtitle = "Substitutions always require manager confirmation",
-                initialOn = true
+                subtitle = "Not active: every booking now asks you to confirm",
+                initialOn = false
             )
         )
 
@@ -139,7 +139,7 @@ class AccessibleSelectionControlsTest {
         }
 
         assertFalse(latestSettings.automationsEnabled)
-        assertFalse(latestSettings.autoBookExactMatches)
+        assertTrue(latestSettings.autoBookExactMatches)
     }
 
     @Test

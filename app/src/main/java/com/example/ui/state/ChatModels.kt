@@ -17,6 +17,96 @@ enum class MessageSender {
     ASSISTANT
 }
 
+enum class PendingActionStatus {
+    PENDING,
+    CONFIRMED,
+    CANCELED
+}
+
+sealed interface PendingPmsAction {
+    val actionId: String
+    val title: String
+    val summary: String
+    val details: List<Pair<String, String>>
+
+    data class CheckIn(
+        override val actionId: String,
+        val reservationId: String,
+        override val title: String = "Confirm Check-In",
+        override val summary: String = "Check in reservation #$reservationId in Cloudbeds.",
+        override val details: List<Pair<String, String>> = listOf(
+            "Action" to "Check In (putReservation)",
+            "Reservation ID" to "#$reservationId"
+        )
+    ) : PendingPmsAction
+
+    data class CheckOut(
+        override val actionId: String,
+        val reservationId: String,
+        override val title: String = "Confirm Check-Out",
+        override val summary: String = "Check out reservation #$reservationId in Cloudbeds.",
+        override val details: List<Pair<String, String>> = listOf(
+            "Action" to "Check Out (putReservation)",
+            "Reservation ID" to "#$reservationId"
+        )
+    ) : PendingPmsAction
+
+    data class EditReservation(
+        override val actionId: String,
+        val reservationId: String,
+        val status: String?,
+        val guestFirstName: String?,
+        val guestLastName: String?,
+        val guestEmail: String?,
+        val guestPhone: String?,
+        val startDate: String?,
+        val endDate: String?,
+        val notes: String?,
+        override val title: String,
+        override val summary: String,
+        override val details: List<Pair<String, String>>
+    ) : PendingPmsAction
+
+    data class UpdateRatePlan(
+        override val actionId: String,
+        val rateId: String,
+        val startDate: String,
+        val endDate: String,
+        val rateAmount: Double?,
+        override val title: String,
+        override val summary: String,
+        override val details: List<Pair<String, String>>
+    ) : PendingPmsAction
+
+    data class ProcessPayment(
+        override val actionId: String,
+        val reservationId: String,
+        val amount: Double,
+        val paymentType: String,
+        val description: String?,
+        val isDeposit: Boolean,
+        override val title: String,
+        override val summary: String,
+        override val details: List<Pair<String, String>>
+    ) : PendingPmsAction
+
+    data class SubmitNewReservation(
+        override val actionId: String,
+        val draft: BookingDraft,
+        override val title: String,
+        override val summary: String,
+        override val details: List<Pair<String, String>>
+    ) : PendingPmsAction
+
+    data class McpToolCall(
+        override val actionId: String,
+        val toolName: String,
+        override val title: String,
+        override val summary: String,
+        override val details: List<Pair<String, String>>
+    ) : PendingPmsAction
+}
+
 sealed interface ChatAttachment {
     data class ReservationsList(
         val reservations: List<ReservationSummary>,
@@ -63,6 +153,11 @@ sealed interface ChatAttachment {
     data class McpOutputCard(
         val toolName: String,
         val output: String
+    ) : ChatAttachment
+
+    data class PendingActionConfirmationCard(
+        val action: PendingPmsAction,
+        val status: PendingActionStatus = PendingActionStatus.PENDING
     ) : ChatAttachment
 
     data class ErrorNotice(
@@ -139,6 +234,7 @@ data class PmsChatUiState(
     val cachedRatePlans: List<RatePlan> = emptyList(),
     val recentReservations: List<ReservationSummary> = emptyList(),
     val adminSettings: AdminAutomationSettings = AdminAutomationSettings(),
+    val pendingAction: PendingPmsAction? = null,
     val activeSheet: ActiveSheet? = null,
     val pendingConfirmation: PendingReservationAction? = null,
     val folioState: FolioSheetState? = null

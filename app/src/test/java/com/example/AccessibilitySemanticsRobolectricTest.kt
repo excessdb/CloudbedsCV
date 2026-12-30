@@ -403,7 +403,9 @@ class AccessibilitySemanticsRobolectricTest {
                             onSelectBookingRatePlan = {},
                             onOpenBookingEditor = {},
                             onConfirmCreateBooking = {},
-                            onSelectRatePlan = {}
+                            onSelectRatePlan = {},
+                            onConfirmPendingAction = {},
+                            onCancelPendingAction = {}
                         )
                     }
                 }

@@ -102,6 +102,7 @@ import com.example.ui.components.GuidedBookingAttachmentCard
 import com.example.ui.components.GuidedBookingEditorSheet
 import com.example.ui.components.OperationsSummaryDashboard
 import com.example.ui.components.PaymentReceiptAttachmentCard
+import com.example.ui.components.PendingActionConfirmationAttachmentCard
 import com.example.ui.components.ProcessPaymentSheet
 import com.example.ui.components.RatePlansListAttachmentCard
 import com.example.ui.components.ReservationCard
@@ -346,7 +347,9 @@ private fun PmsChatScreenContent(
                                 viewModel.openSheet(ActiveSheet.GuidedBookingEditor)
                             },
                             onConfirmCreateBooking = { viewModel.submitBookingDraft() },
-                            onSelectRatePlan = { plan -> viewModel.selectRatePlan(plan) }
+                            onSelectRatePlan = { plan -> viewModel.selectRatePlan(plan) },
+                            onConfirmPendingAction = { actionId -> viewModel.confirmPendingAction(actionId) },
+                            onCancelPendingAction = { actionId -> viewModel.cancelPendingAction(actionId) }
                         )
                     }
 
@@ -1137,7 +1140,9 @@ internal fun ChatMessageRow(
     onSelectBookingRatePlan: (com.example.data.model.RatePlan) -> Unit,
     onOpenBookingEditor: () -> Unit,
     onConfirmCreateBooking: () -> Unit,
-    onSelectRatePlan: (com.example.data.model.RatePlan) -> Unit
+    onSelectRatePlan: (com.example.data.model.RatePlan) -> Unit,
+    onConfirmPendingAction: (String) -> Unit,
+    onCancelPendingAction: (String) -> Unit
 ) {
     val isUser = message.sender == MessageSender.USER
     Column(
@@ -1306,6 +1311,16 @@ internal fun ChatMessageRow(
                     SimpleInfoAttachmentCard(
                         title = "Cloudbeds MCP · ${attachment.toolName}",
                         body = attachment.output
+                    )
+                }
+
+                is ChatAttachment.PendingActionConfirmationCard -> {
+                    PendingActionConfirmationAttachmentCard(
+                        action = attachment.action,
+                        status = attachment.status,
+                        isProcessing = isProcessing,
+                        onConfirm = { onConfirmPendingAction(attachment.action.actionId) },
+                        onCancel = { onCancelPendingAction(attachment.action.actionId) }
                     )
                 }
 
