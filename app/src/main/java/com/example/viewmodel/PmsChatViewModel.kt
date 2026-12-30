@@ -18,6 +18,7 @@ import com.example.data.model.KeywordCommandRule
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationSearchPage
+import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomSubstitutionPolicy
 import com.example.data.model.RoomTypeInfo
@@ -27,6 +28,7 @@ import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
 import com.example.ui.state.FolioSheetState
 import com.example.ui.state.MessageSender
+import com.example.ui.state.PendingReservationAction
 import com.example.ui.state.PmsChatUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -1409,6 +1411,97 @@ class PmsChatViewModel(
             text = "Selected rate plan \"${ratePlan.name}\" (ID: ${ratePlan.rateId}). It is now active for new bookings and rate adjustments.",
             toolBadge = "Rate Plan Active"
         )
+    }
+
+    fun requestCheckInConfirmation(reservation: ReservationSummary) {
+        if (_uiState.value.isProcessing) return
+        _uiState.update {
+            it.copy(pendingConfirmation = PendingReservationAction.CheckIn(reservation))
+        }
+    }
+
+    fun requestCheckOutConfirmation(reservation: ReservationSummary) {
+        if (_uiState.value.isProcessing) return
+        _uiState.update {
+            it.copy(pendingConfirmation = PendingReservationAction.CheckOut(reservation))
+        }
+    }
+
+    fun requestCancelReservationConfirmation(
+        reservation: ReservationSummary,
+        guestFirstName: String?,
+        guestLastName: String?,
+        guestEmail: String?,
+        guestPhone: String?,
+        startDate: String?,
+        endDate: String?,
+        notes: String?
+    ) {
+        if (_uiState.value.isProcessing) return
+        _uiState.update {
+            it.copy(
+                activeSheet = null,
+                pendingConfirmation = PendingReservationAction.CancelReservation(
+                    reservation = reservation,
+                    guestFirstName = guestFirstName,
+                    guestLastName = guestLastName,
+                    guestEmail = guestEmail,
+                    guestPhone = guestPhone,
+                    startDate = startDate,
+                    endDate = endDate,
+                    notes = notes
+                )
+            )
+        }
+    }
+
+    fun dismissPendingConfirmation() {
+        _uiState.update { it.copy(pendingConfirmation = null) }
+    }
+
+    fun openPaymentFromConfirmation(reservation: ReservationSummary) {
+        _uiState.update {
+            it.copy(
+                pendingConfirmation = null,
+                activeSheet = ActiveSheet.ProcessPayment(reservation)
+            )
+        }
+    }
+
+    fun confirmPendingAction() {
+        val currentState = _uiState.value
+        if (currentState.isProcessing) return
+        val pending = currentState.pendingConfirmation ?: return
+        _uiState.update { it.copy(pendingConfirmation = null, isProcessing = true) }
+        viewModelScope.launch {
+            try {
+                when (pending) {
+                    is PendingReservationAction.CheckIn -> {
+                        performCheckIn(pending.reservation.reservationId)
+                    }
+
+                    is PendingReservationAction.CheckOut -> {
+                        performCheckOut(pending.reservation.reservationId)
+                    }
+
+                    is PendingReservationAction.CancelReservation -> {
+                        performEditReservation(
+                            reservationId = pending.reservation.reservationId,
+                            status = ReservationStatus.CANCELED.apiValue,
+                            guestFirstName = pending.guestFirstName,
+                            guestLastName = pending.guestLastName,
+                            guestEmail = pending.guestEmail,
+                            guestPhone = pending.guestPhone,
+                            startDate = pending.startDate,
+                            endDate = pending.endDate,
+                            notes = pending.notes
+                        )
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isProcessing = false) }
+            }
+        }
     }
 
     fun checkInReservation(reservationId: String) =
