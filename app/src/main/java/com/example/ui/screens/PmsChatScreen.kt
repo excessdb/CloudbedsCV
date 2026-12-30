@@ -64,7 +64,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -90,6 +93,7 @@ import com.example.ui.components.AdminSettingsSheet
 import com.example.ui.components.ConnectionStatusSheet
 import com.example.ui.components.DashboardContent
 import com.example.ui.components.EditReservationSheet
+import com.example.ui.components.FolioDetailSheet
 import com.example.ui.components.GuidedBookingAttachmentCard
 import com.example.ui.components.GuidedBookingEditorSheet
 import com.example.ui.components.OperationsSummaryDashboard
@@ -106,7 +110,6 @@ import com.example.ui.state.ChatMessage
 import com.example.ui.state.MessageSender
 import com.example.ui.state.PendingReservationAction
 import com.example.ui.theme.AmberStatus
-import com.example.ui.theme.AmberStatusContainer
 import com.example.ui.theme.SageEmerald
 import com.example.ui.theme.TerracottaContainer
 import com.example.ui.theme.TerracottaRed
@@ -140,10 +143,33 @@ private fun PmsChatScreenContent(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
 
-    LaunchedEffect(uiState.messages.size) {
-        if (uiState.messages.size > 1) {
-            listState.animateScrollToItem(2 + uiState.messages.lastIndex)
+    val lastMessage = uiState.messages.lastOrNull()
+    val lastMessageTextLength = lastMessage?.text?.length ?: 0
+    val isLastMessageStreaming = lastMessage?.isStreaming == true
+    var previousMessageCount by remember { mutableIntStateOf(uiState.messages.size) }
+    var previousIsProcessing by remember { mutableStateOf(uiState.isProcessing) }
+
+    LaunchedEffect(uiState.messages.size, lastMessageTextLength, uiState.isProcessing) {
+        val messageCountChanged = uiState.messages.size != previousMessageCount
+        val processingStarted = uiState.isProcessing && !previousIsProcessing
+        previousMessageCount = uiState.messages.size
+        previousIsProcessing = uiState.isProcessing
+
+        val shouldAutoScroll = uiState.isProcessing || uiState.messages.size > 1
+        if (!shouldAutoScroll) return@LaunchedEffect
+
+        val totalItemsCount = listState.layoutInfo.totalItemsCount
+        if (totalItemsCount <= 0) return@LaunchedEffect
+
+        val targetIndex = totalItemsCount - 1
+        val isStreamingOrIdleUpdate = !messageCountChanged && !processingStarted
+        if (isStreamingOrIdleUpdate) {
+            if (!isLastMessageStreaming) return@LaunchedEffect
+            val lastVisibleIndex = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            if (lastVisibleIndex < targetIndex - 1) return@LaunchedEffect
         }
+
+        listState.animateScrollToItem(targetIndex)
     }
 
     Scaffold(
@@ -215,7 +241,8 @@ private fun PmsChatScreenContent(
                     state = listState,
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .testTag("chat_message_list"),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -256,7 +283,19 @@ private fun PmsChatScreenContent(
                             onPayReservation = { res ->
                                 viewModel.openSheet(ActiveSheet.ProcessPayment(res))
                             },
+                            onViewFolio = { res ->
+                                viewModel.openFolioSheet(res)
+                            },
+                            onRetryRefreshBalance = { receipt ->
+                                viewModel.retryRefreshBalanceForReceipt(
+                                    reservationId = receipt.reservationId,
+                                    transactionId = receipt.transactionId
+                                )
+                            },
                             onRefineSearch = { viewModel.openSheet(ActiveSheet.SearchReservations) },
+                            onLoadMoreReservations = { messageId ->
+                                viewModel.loadMoreReservations(messageId)
+                            },
                             onSelectRoomType = { room -> viewModel.selectBookingRoomType(room) },
                             onSelectBookingRatePlan = { plan -> viewModel.selectBookingRatePlan(plan) },
                             onOpenBookingEditor = {
@@ -272,7 +311,9 @@ private fun PmsChatScreenContent(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(vertical = 4.dp)
+                                modifier = Modifier
+                                    .padding(vertical = 4.dp)
+                                    .testTag("processing_indicator")
                             ) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
@@ -511,6 +552,19 @@ private fun PmsChatScreenContent(
                 onDismiss = { viewModel.closeSheet() },
                 onSubmitPayment = { resId, amount, method, note, isDeposit ->
                     viewModel.processPayment(resId, amount, method, note, isDeposit)
+                }
+            )
+        }
+
+        is ActiveSheet.ViewFolio -> {
+            val folioState = uiState.folioState
+                ?: com.example.ui.state.FolioSheetState(reservation = sheet.reservation)
+            FolioDetailSheet(
+                folioState = folioState,
+                onDismiss = { viewModel.closeSheet() },
+                onRetry = { viewModel.retryLoadFolio() },
+                onPay = { res ->
+                    viewModel.openSheet(ActiveSheet.ProcessPayment(res))
                 }
             )
         }
@@ -1005,7 +1059,10 @@ private fun ChatMessageRow(
     onCheckOut: (com.example.data.model.ReservationSummary) -> Unit,
     onEditReservation: (com.example.data.model.ReservationSummary) -> Unit,
     onPayReservation: (com.example.data.model.ReservationSummary) -> Unit,
+    onViewFolio: (com.example.data.model.ReservationSummary) -> Unit,
+    onRetryRefreshBalance: (com.example.data.model.PaymentReceipt) -> Unit,
     onRefineSearch: () -> Unit,
+    onLoadMoreReservations: (String) -> Unit,
     onSelectRoomType: (com.example.data.model.RoomTypeInfo) -> Unit,
     onSelectBookingRatePlan: (com.example.data.model.RatePlan) -> Unit,
     onOpenBookingEditor: () -> Unit,
@@ -1085,7 +1142,16 @@ private fun ChatMessageRow(
                         onCheckOut = onCheckOut,
                         onEdit = onEditReservation,
                         onPay = onPayReservation,
-                        onRefineSearch = onRefineSearch
+                        onViewFolio = onViewFolio,
+                        onRefineSearch = onRefineSearch,
+                        totalCount = attachment.totalCount,
+                        scannedCount = attachment.scannedCount,
+                        pageNumber = attachment.pageNumber,
+                        hasMorePages = attachment.hasMorePages,
+                        isLoadingMore = attachment.isLoadingMore,
+                        isLocalFilterFallback = attachment.isLocalFilterFallback,
+                        loadMoreError = attachment.loadMoreError,
+                        onLoadMore = { onLoadMoreReservations(message.id) }
                     )
                 }
 
@@ -1095,7 +1161,8 @@ private fun ChatMessageRow(
                         onCheckIn = { onCheckIn(attachment.reservation) },
                         onCheckOut = { onCheckOut(attachment.reservation) },
                         onEdit = { onEditReservation(attachment.reservation) },
-                        onPay = { onPayReservation(attachment.reservation) }
+                        onPay = { onPayReservation(attachment.reservation) },
+                        onViewFolio = { onViewFolio(attachment.reservation) }
                     )
                 }
 
@@ -1121,7 +1188,10 @@ private fun ChatMessageRow(
                 }
 
                 is ChatAttachment.PaymentReceiptCard -> {
-                    PaymentReceiptAttachmentCard(receipt = attachment.receipt)
+                    PaymentReceiptAttachmentCard(
+                        receipt = attachment.receipt,
+                        onRetryRefreshBalance = onRetryRefreshBalance
+                    )
                 }
 
                 is ChatAttachment.DashboardSummaryCard -> {

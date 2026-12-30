@@ -26,7 +26,6 @@ val SageEmeraldContainer = Color(0xFFD8F3E8)
 val TerracottaRed = Color(0xFFC24136)
 val TerracottaContainer = Color(0xFFFCE2DF)
 val AmberStatus = Color(0xFFB56910)
-val AmberStatusContainer = Color(0xFFFDF0D5)
 
 // Dark mode hospitality palette
 val NightNavy = Color(0xFF0F141B)
