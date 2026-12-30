@@ -26,6 +26,7 @@ import com.example.data.model.PaymentReceipt
 import com.example.data.model.PropertySummary
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
+import com.example.data.model.ReservationSearchPage
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
@@ -562,6 +563,90 @@ class ExampleRobolectricTest {
         // Auto-scroll should skip while scrolled away, keeping the top hero banner visible
         composeTestRule.onNodeWithText("Cloudbeds Operations Desk").assertIsDisplayed()
     }
+
+    @Test
+    fun `reservations card shows loaded and total counts, loads page 2 in place, and warns on partial fallback scan`() {
+        val page1 = ReservationSearchPage(
+            reservations = listOf(
+                ReservationSummary(
+                    reservationId = "RES-201",
+                    guestName = "Clara Oswald",
+                    status = ReservationStatus.CONFIRMED,
+                    checkInDate = "2026-12-01",
+                    checkOutDate = "2026-12-03"
+                )
+            ),
+            pageNumber = 1,
+            pageSize = 1,
+            pageCount = 1,
+            totalCount = 2,
+            isLocalFilterFallback = false
+        )
+        val page2 = ReservationSearchPage(
+            reservations = listOf(
+                ReservationSummary(
+                    reservationId = "RES-202",
+                    guestName = "River Song",
+                    status = ReservationStatus.CONFIRMED,
+                    checkInDate = "2026-12-02",
+                    checkOutDate = "2026-12-04"
+                )
+            ),
+            pageNumber = 2,
+            pageSize = 1,
+            pageCount = 1,
+            totalCount = 2,
+            isLocalFilterFallback = false
+        )
+        val fallbackEmptyPage = ReservationSearchPage(
+            reservations = emptyList(),
+            pageNumber = 1,
+            pageSize = 50,
+            pageCount = 50,
+            totalCount = 150,
+            isLocalFilterFallback = true
+        )
+
+        val fakeRepo = FakeCloudbedsRepository(
+            customSearchPageHandler = { filter, pageNumber, _ ->
+                if (filter.guestName == "MissingGuest") {
+                    Result.success(fallbackEmptyPage)
+                } else {
+                    Result.success(if (pageNumber == 1) page1 else page2)
+                }
+            }
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Broad paginated search
+        viewModel.searchReservations(ReservationSearchFilter(status = "confirmed"))
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("RESERVATION RESULTS (1 OF 2)").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("reservation_card_RES-201").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("load_more_reservations_button").performScrollTo().assertIsEnabled()
+
+        // Tap Load More to append page 2 in place
+        composeTestRule.onNodeWithTag("load_more_reservations_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("reservation_card_RES-202").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("RESERVATION RESULTS (2)").performScrollTo().assertIsDisplayed()
+
+        // 2. Fallback zero-match partial scan shows warning + Load More
+        viewModel.searchReservations(ReservationSearchFilter(guestName = "MissingGuest"))
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("reservations_partial_scan_warning").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("load_more_reservations_button").performScrollTo().assertIsEnabled()
+    }
 }
 
 private class FakeAiOrchestrator(
@@ -597,7 +682,8 @@ private class FakeCloudbedsRepository(
     extraReservations: List<ReservationSummary> = emptyList(),
     replaceReservations: List<ReservationSummary>? = null,
     private val customArrivalsCount: Int? = null,
-    private val departuresFilter: ((List<ReservationSummary>) -> List<ReservationSummary>)? = null
+    private val departuresFilter: ((List<ReservationSummary>) -> List<ReservationSummary>)? = null,
+    private val customSearchPageHandler: (suspend (ReservationSearchFilter, Int, Int) -> Result<ReservationSearchPage>)? = null
 ) : CloudbedsRepository() {
     var dashboardFetchCount: Int = 0
 
@@ -697,6 +783,26 @@ private class FakeCloudbedsRepository(
                 (filter.reservationId.isBlank() || res.reservationId.contains(filter.reservationId, ignoreCase = true))
         }
         return Result.success(filtered)
+    }
+
+    override suspend fun searchReservationsPage(
+        filter: ReservationSearchFilter,
+        pageNumber: Int,
+        pageSize: Int
+    ): Result<ReservationSearchPage> {
+        customSearchPageHandler?.let { handler ->
+            return handler(filter, pageNumber, pageSize)
+        }
+        return searchReservations(filter).map { list ->
+            ReservationSearchPage(
+                reservations = list,
+                pageNumber = pageNumber,
+                pageSize = pageSize,
+                pageCount = list.size,
+                totalCount = list.size,
+                isLocalFilterFallback = false
+            )
+        }
     }
 
     override suspend fun getReservationDetails(reservationId: String): Result<ReservationSummary> {

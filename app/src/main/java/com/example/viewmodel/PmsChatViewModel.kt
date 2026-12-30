@@ -7,6 +7,7 @@ import com.example.ai.BedDeskActionPlan
 import com.example.ai.BedDeskAiOrchestrator
 import com.example.ai.PmsIntent
 import com.example.data.BookingRoomMatcher
+import com.example.data.PaymentReceiptFormatter
 import com.example.data.PmsDateUtils
 import com.example.data.model.AdminAutomationSettings
 import com.example.data.model.AdminSettingsStore
@@ -14,12 +15,14 @@ import com.example.data.model.BookingDraft
 import com.example.data.model.KeywordCommandRule
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
+import com.example.data.model.ReservationSearchPage
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 import com.example.data.repository.CloudbedsRepository
 import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
+import com.example.ui.state.FolioSheetState
 import com.example.ui.state.MessageSender
 import com.example.ui.state.PmsChatUiState
 import kotlinx.coroutines.CancellationException
@@ -72,11 +75,87 @@ class PmsChatViewModel(
     }
 
     fun openSheet(sheet: ActiveSheet) {
+        if (sheet is ActiveSheet.ViewFolio) {
+            openFolioSheet(sheet.reservation)
+            return
+        }
         _uiState.update { it.copy(activeSheet = sheet) }
     }
 
     fun closeSheet() {
-        _uiState.update { it.copy(activeSheet = null) }
+        _uiState.update { it.copy(activeSheet = null, folioState = null) }
+    }
+
+    fun openFolioSheet(reservation: ReservationSummary) {
+        val latestReservation = findCachedReservation(reservation.reservationId) ?: reservation
+        _uiState.update {
+            it.copy(
+                activeSheet = ActiveSheet.ViewFolio(latestReservation),
+                folioState = FolioSheetState(
+                    reservation = latestReservation,
+                    transactions = emptyList(),
+                    isLoading = true,
+                    errorMessage = null
+                )
+            )
+        }
+        loadFolioTransactions(latestReservation)
+    }
+
+    fun retryLoadFolio() {
+        val target = _uiState.value.folioState?.reservation
+            ?: (_uiState.value.activeSheet as? ActiveSheet.ViewFolio)?.reservation
+            ?: return
+        val latestReservation = findCachedReservation(target.reservationId) ?: target
+        _uiState.update {
+            it.copy(
+                folioState = FolioSheetState(
+                    reservation = latestReservation,
+                    transactions = emptyList(),
+                    isLoading = true,
+                    errorMessage = null
+                )
+            )
+        }
+        loadFolioTransactions(latestReservation)
+    }
+
+    private fun loadFolioTransactions(reservation: ReservationSummary) {
+        viewModelScope.launch {
+            val result = try {
+                repository.getTransactions(reservation.reservationId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            _uiState.update { state ->
+                val currentFolio = state.folioState
+                if (currentFolio == null || currentFolio.reservation.reservationId != reservation.reservationId) {
+                    state
+                } else {
+                    result.fold(
+                        onSuccess = { txns ->
+                            state.copy(
+                                folioState = currentFolio.copy(
+                                    transactions = txns,
+                                    isLoading = false,
+                                    errorMessage = null
+                                )
+                            )
+                        },
+                        onFailure = { err ->
+                            state.copy(
+                                folioState = currentFolio.copy(
+                                    isLoading = false,
+                                    errorMessage = PaymentReceiptFormatter.sanitizeFolioErrorMessage(err)
+                                )
+                            )
+                        }
+                    )
+                }
+            }
+        }
     }
 
     fun clearSelectedRatePlan() {
@@ -919,22 +998,183 @@ class PmsChatViewModel(
         filter: ReservationSearchFilter,
         introText: String
     ) {
-        repository.searchReservations(filter).fold(
-            onSuccess = { reservations ->
-                cacheReservations(reservations)
-                val summary = if (reservations.isEmpty()) {
-                    "No reservations matched ${filter.describe()}."
-                } else {
-                    "Found ${reservations.size} reservation${if (reservations.size == 1) "" else "s"} matching ${filter.describe()}."
-                }
+        repository.searchReservationsPage(
+            filter = filter,
+            pageNumber = 1,
+            pageSize = ReservationSearchPage.DEFAULT_PAGE_SIZE
+        ).fold(
+            onSuccess = { page ->
+                val uniqueReservations = deduplicateReservations(page.reservations)
+                cacheReservations(uniqueReservations)
+                val summary = formatSearchSummary(
+                    reservations = uniqueReservations,
+                    filter = filter,
+                    page = page
+                )
                 appendAssistantMessage(
                     text = summary.ifBlank { introText },
                     toolBadge = "Cloudbeds · getReservations",
-                    attachment = ChatAttachment.ReservationsList(reservations, filter)
+                    attachment = ChatAttachment.ReservationsList(
+                        reservations = uniqueReservations,
+                        filter = filter,
+                        pageNumber = page.pageNumber,
+                        pageSize = page.pageSize,
+                        scannedCount = page.pageCount,
+                        totalCount = page.totalCount,
+                        hasMorePages = page.hasMorePages,
+                        isLoadingMore = false,
+                        isLocalFilterFallback = page.isLocalFilterFallback
+                    )
                 )
             },
             onFailure = { err -> appendApiError("getReservations", err) }
         )
+    }
+
+    fun loadMoreReservations(messageId: String) {
+        var targetAttachment: ChatAttachment.ReservationsList? = null
+        _uiState.update { state ->
+            val msg = state.messages.firstOrNull { it.id == messageId }
+            val listAttachment = msg?.attachment as? ChatAttachment.ReservationsList
+            if (listAttachment == null || listAttachment.isLoadingMore || !listAttachment.hasMorePages) {
+                state
+            } else {
+                targetAttachment = listAttachment
+                state.copy(
+                    messages = state.messages.map { item ->
+                        if (item.id == messageId) {
+                            item.copy(
+                                attachment = listAttachment.copy(
+                                    isLoadingMore = true,
+                                    loadMoreError = null
+                                )
+                            )
+                        } else {
+                            item
+                        }
+                    }
+                )
+            }
+        }
+        val current = targetAttachment ?: return
+        val nextPage = current.pageNumber + 1
+
+        viewModelScope.launch {
+            repository.searchReservationsPage(
+                filter = current.filter,
+                pageNumber = nextPage,
+                pageSize = current.pageSize
+            ).fold(
+                onSuccess = { page ->
+                    _uiState.update { state ->
+                        val latest = state.messages.firstOrNull { it.id == messageId }
+                            ?.attachment as? ChatAttachment.ReservationsList ?: return@update state
+                        // A later page may repeat a reservation whose balance was refreshed
+                        // while the page was loading. Keep the current card and cache for duplicates.
+                        val merged = mergeUniqueReservations(latest.reservations, page.reservations)
+                        val newlyLoaded = merged.drop(latest.reservations.size)
+                        val refreshedCache = (newlyLoaded + state.recentReservations)
+                            .distinctBy { it.reservationId }
+                            .take(25)
+                        state.copy(
+                            recentReservations = refreshedCache,
+                            messages = state.messages.map { item ->
+                                if (item.id != messageId) {
+                                    item
+                                } else {
+                                    val effectiveTotal = page.totalCount ?: latest.totalCount
+                                    val isFallback = latest.isLocalFilterFallback || page.isLocalFilterFallback
+                                    val newScanned = latest.scannedCount + page.pageCount
+                                    val hasMore = page.hasMorePages &&
+                                        (isFallback || effectiveTotal == null || merged.size < effectiveTotal)
+                                    item.copy(
+                                        attachment = latest.copy(
+                                            reservations = merged,
+                                            pageNumber = page.pageNumber,
+                                            scannedCount = newScanned,
+                                            totalCount = effectiveTotal,
+                                            hasMorePages = hasMore,
+                                            isLoadingMore = false,
+                                            isLocalFilterFallback = isFallback,
+                                            loadMoreError = null
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    val errMsg = "Unable to load more reservations. Please try again."
+                    _uiState.update { state ->
+                        state.copy(
+                            messages = state.messages.map { item ->
+                                if (item.id != messageId) {
+                                    item
+                                } else {
+                                    val latest = item.attachment as? ChatAttachment.ReservationsList ?: current
+                                    item.copy(
+                                        attachment = latest.copy(
+                                            isLoadingMore = false,
+                                            loadMoreError = errMsg
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    private fun deduplicateReservations(items: List<ReservationSummary>): List<ReservationSummary> {
+        val seen = HashSet<String>(items.size)
+        return items.filter { res ->
+            res.reservationId.isBlank() || seen.add(res.reservationId)
+        }
+    }
+
+    private fun mergeUniqueReservations(
+        existing: List<ReservationSummary>,
+        incoming: List<ReservationSummary>
+    ): List<ReservationSummary> {
+        val seen = HashSet<String>(existing.size + incoming.size)
+        existing.forEach { res ->
+            if (res.reservationId.isNotBlank()) seen.add(res.reservationId)
+        }
+        val appended = incoming.filter { res ->
+            res.reservationId.isBlank() || seen.add(res.reservationId)
+        }
+        return existing + appended
+    }
+
+    private fun formatSearchSummary(
+        reservations: List<ReservationSummary>,
+        filter: ReservationSearchFilter,
+        page: ReservationSearchPage
+    ): String {
+        val filterDesc = filter.describe()
+        return when {
+            reservations.isEmpty() && page.hasMorePages -> {
+                val scannedLabel = page.totalCount?.let { "${page.pageCount} of $it" } ?: "${page.pageCount}"
+                "No matches found in the first $scannedLabel reservations for $filterDesc. More pages exist — tap Load More to scan the next page or filter by date range."
+            }
+            reservations.isEmpty() -> {
+                "No reservations matched $filterDesc."
+            }
+            page.isLocalFilterFallback && page.hasMorePages -> {
+                val scannedLabel = page.totalCount?.let { "${page.pageCount} of $it" } ?: "${page.pageCount}"
+                "Found ${reservations.size} reservation${if (reservations.size == 1) "" else "s"} in the first $scannedLabel scanned for $filterDesc. More pages remain."
+            }
+            page.totalCount != null && !page.isLocalFilterFallback && page.totalCount > reservations.size -> {
+                "Showing ${reservations.size} of ${page.totalCount} reservations matching $filterDesc."
+            }
+            else -> {
+                "Found ${reservations.size} reservation${if (reservations.size == 1) "" else "s"} matching $filterDesc."
+            }
+        }
     }
 
     fun startGuidedBooking() {
@@ -1347,14 +1587,187 @@ class PmsChatViewModel(
             isDeposit = isDeposit
         ).fold(
             onSuccess = { receipt ->
-                appendAssistantMessage(
-                    text = "Processed ${String.format(Locale.US, "%.2f", receipt.amount)} ${receipt.currency} (${receipt.paymentType}) for reservation #${receipt.reservationId}.",
-                    toolBadge = "Cloudbeds · postPayment",
-                    attachment = ChatAttachment.PaymentReceiptCard(receipt)
+                val propertyName = resolveCachedPropertyName()
+                val existingReservation = findCachedReservation(receipt.reservationId)
+                val refreshResult = try {
+                    repository.getReservationDetails(receipt.reservationId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+
+                refreshResult.fold(
+                    onSuccess = { refreshed ->
+                        syncUpdatedReservation(refreshed)
+                        val enrichedReceipt = receipt.copy(
+                            currency = refreshed.currency.ifBlank { receipt.currency },
+                            guestName = refreshed.guestName.takeIf { it.isNotBlank() }
+                                ?: existingReservation?.guestName?.takeIf { it.isNotBlank() },
+                            propertyName = propertyName,
+                            remainingBalance = refreshed.balanceDue,
+                            isBalanceRefreshFailed = false
+                        )
+                        val formattedAmount = PaymentReceiptFormatter.formatMoney(
+                            enrichedReceipt.amount,
+                            enrichedReceipt.currency
+                        )
+                        val formattedBalance = PaymentReceiptFormatter.formatMoney(
+                            refreshed.balanceDue,
+                            enrichedReceipt.currency
+                        )
+                        appendAssistantMessage(
+                            text = "Processed $formattedAmount (${enrichedReceipt.paymentType}) for reservation #${enrichedReceipt.reservationId}. Updated balance due: $formattedBalance.",
+                            toolBadge = "Cloudbeds · postPayment",
+                            attachment = ChatAttachment.PaymentReceiptCard(enrichedReceipt)
+                        )
+                    },
+                    onFailure = {
+                        val unverifiedReceipt = receipt.copy(
+                            guestName = existingReservation?.guestName?.takeIf { it.isNotBlank() },
+                            propertyName = propertyName,
+                            remainingBalance = null,
+                            isBalanceRefreshFailed = true
+                        )
+                        val formattedAmount = PaymentReceiptFormatter.formatMoney(
+                            unverifiedReceipt.amount,
+                            unverifiedReceipt.currency
+                        )
+                        appendAssistantMessage(
+                            text = "Processed $formattedAmount (${unverifiedReceipt.paymentType}) for reservation #${unverifiedReceipt.reservationId}, but could not refresh the updated balance. Tap Retry Refresh on the receipt before collecting again.",
+                            toolBadge = "Cloudbeds · postPayment",
+                            attachment = ChatAttachment.PaymentReceiptCard(unverifiedReceipt)
+                        )
+                    }
                 )
             },
             onFailure = { err -> appendApiError("postPayment", err) }
         )
+    }
+
+    fun retryRefreshBalanceForReceipt(reservationId: String, transactionId: String) {
+        viewModelScope.launch {
+            val refreshResult = try {
+                repository.getReservationDetails(reservationId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+
+            refreshResult.onSuccess { refreshed ->
+                syncUpdatedReservation(refreshed)
+                val propertyName = resolveCachedPropertyName()
+                _uiState.update { state ->
+                    val updatedMessages = state.messages.map { msg ->
+                        val att = msg.attachment
+                        if (att is ChatAttachment.PaymentReceiptCard &&
+                            att.receipt.reservationId == reservationId &&
+                            att.receipt.transactionId == transactionId
+                        ) {
+                            msg.copy(
+                                attachment = att.copy(
+                                    receipt = att.receipt.copy(
+                                        currency = refreshed.currency.ifBlank { att.receipt.currency },
+                                        guestName = refreshed.guestName.takeIf { it.isNotBlank() }
+                                            ?: att.receipt.guestName,
+                                        propertyName = att.receipt.propertyName ?: propertyName,
+                                        remainingBalance = refreshed.balanceDue,
+                                        isBalanceRefreshFailed = false
+                                    )
+                                )
+                            )
+                        } else {
+                            msg
+                        }
+                    }
+                    state.copy(messages = updatedMessages)
+                }
+            }
+        }
+    }
+
+    private fun resolveCachedPropertyName(): String? {
+        return repository.getCachedProperty()?.propertyName?.takeIf { it.isNotBlank() }
+            ?: _uiState.value.connectionStatus.property?.propertyName?.takeIf { it.isNotBlank() }
+    }
+
+    private fun findCachedReservation(reservationId: String): ReservationSummary? {
+        val state = _uiState.value
+        state.recentReservations.firstOrNull { it.reservationId == reservationId }?.let { return it }
+        for (msg in state.messages.asReversed()) {
+            when (val att = msg.attachment) {
+                is ChatAttachment.ReservationDetail -> {
+                    if (att.reservation.reservationId == reservationId) return att.reservation
+                }
+                is ChatAttachment.ReservationsList -> {
+                    att.reservations.firstOrNull { it.reservationId == reservationId }?.let { return it }
+                }
+                else -> Unit
+            }
+        }
+        return null
+    }
+
+    private fun syncUpdatedReservation(updated: ReservationSummary) {
+        _uiState.update { state ->
+            val mergedRecent = (listOf(updated) + state.recentReservations)
+                .distinctBy { it.reservationId }
+                .take(25)
+
+            val updatedMessages = state.messages.map { msg ->
+                when (val att = msg.attachment) {
+                    is ChatAttachment.ReservationDetail -> {
+                        if (att.reservation.reservationId == updated.reservationId) {
+                            msg.copy(attachment = ChatAttachment.ReservationDetail(updated))
+                        } else {
+                            msg
+                        }
+                    }
+                    is ChatAttachment.ReservationsList -> {
+                        if (att.reservations.any { it.reservationId == updated.reservationId }) {
+                            msg.copy(
+                                attachment = att.copy(
+                                    reservations = att.reservations.map { res ->
+                                        if (res.reservationId == updated.reservationId) updated else res
+                                    }
+                                )
+                            )
+                        } else {
+                            msg
+                        }
+                    }
+                    else -> msg
+                }
+            }
+
+            val updatedDashboard = state.dashboardSummary?.let { dash ->
+                if (dash.upcomingCheckIns.any { it.reservationId == updated.reservationId }) {
+                    dash.copy(
+                        upcomingCheckIns = dash.upcomingCheckIns.map { res ->
+                            if (res.reservationId == updated.reservationId) updated else res
+                        }
+                    )
+                } else {
+                    dash
+                }
+            }
+
+            val updatedFolio = state.folioState?.let { folio ->
+                if (folio.reservation.reservationId == updated.reservationId) {
+                    folio.copy(reservation = updated)
+                } else {
+                    folio
+                }
+            }
+
+            state.copy(
+                recentReservations = mergedRecent,
+                messages = updatedMessages,
+                dashboardSummary = updatedDashboard,
+                folioState = updatedFolio
+            )
+        }
     }
 
     private fun cacheReservations(items: List<ReservationSummary>) {
