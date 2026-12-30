@@ -88,6 +88,8 @@ data class PmsChatUiState(
         apiKeyConfigured = false,
         maskedApiKey = "Checking…"
     ),
+    val isTestingConnection: Boolean = false,
+    val connectionError: String? = null,
     val dashboardSummary: DailyDashboardSummary? = null,
     val isDashboardLoading: Boolean = false,
     val dashboardError: String? = null,

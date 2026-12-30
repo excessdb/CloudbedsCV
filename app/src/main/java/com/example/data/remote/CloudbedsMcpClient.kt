@@ -1,6 +1,5 @@
 package com.example.data.remote
 
-import com.example.BuildConfig
 import com.example.data.model.McpToolInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -17,7 +16,8 @@ class CloudbedsMcpClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
-        .build()
+        .build(),
+    private val apiKeyProvider: () -> String = { CloudbedsApiClient.resolveDefaultCloudbedsApiKey() }
 ) {
     private val mcpEndpoint = "https://developers.cloudbeds.com/mcp"
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -97,8 +97,8 @@ class CloudbedsMcpClient(
             .header("Accept", "application/json, text/event-stream")
             .header("Content-Type", "application/json")
 
-        val apiKey = CloudbedsApiClient.resolveDefaultCloudbedsApiKey()
-        if (apiKey.isNotBlank()) {
+        val apiKey = CloudbedsApiClient.sanitizeApiKey(apiKeyProvider())
+        if (apiKey.isNotBlank() && apiKey != "MY_CLOUDBEDS_API_KEY") {
             requestBuilder.header("X-API-KEY", apiKey)
             requestBuilder.header("Authorization", "Bearer $apiKey")
         }

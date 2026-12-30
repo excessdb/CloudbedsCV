@@ -12,14 +12,23 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -32,8 +41,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,8 +53,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
@@ -647,184 +663,388 @@ fun ProcessPaymentSheet(
 @Composable
 fun ConnectionStatusSheet(
     status: CloudbedsConnectionStatus,
+    isTestingConnection: Boolean = false,
+    connectionError: String? = null,
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
-    onApplyPropertyId: (String) -> Unit = {}
+    onTestAndConnect: (apiKey: String, propertyId: String) -> Unit = { _, _ -> },
+    onDisconnect: () -> Unit = {},
+    onClearError: () -> Unit = {}
 ) {
     BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var propertyIdInput by remember(status.overridePropertyId) { mutableStateOf(status.overridePropertyId) }
+    var apiKeyInput by remember { mutableStateOf("") }
+    var isApiKeyVisible by remember { mutableStateOf(false) }
+    var propertyIdInput by remember(status.overridePropertyId, status.property?.propertyId) {
+        mutableStateOf(
+            status.overridePropertyId.ifBlank { status.property?.propertyId.orEmpty() }
+        )
+    }
+
+    // Clear plaintext key input after a successful connection save
+    LaunchedEffect(status.apiKeyConfigured, status.property?.propertyId, status.maskedApiKey) {
+        if (status.apiKeyConfigured && connectionError == null && !isTestingConnection) {
+            apiKeyInput = ""
+            isApiKeyVisible = false
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 24.dp, vertical = 4.dp)
+                .testTag("connection_status_sheet"),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            SheetHeader(title = "Cloudbeds PMS & MCP Status", onDismiss = onDismiss)
+            SheetHeader(title = "Property Connection", onDismiss = onDismiss)
 
+            // 1. Property Status Card (Sage Emerald when connected, warm neutral when unconfigured)
             Surface(
                 shape = MaterialTheme.shapes.small,
                 color = if (status.apiKeyConfigured) {
                     MaterialTheme.colorScheme.tertiaryContainer
                 } else {
-                    MaterialTheme.colorScheme.errorContainer
+                    MaterialTheme.colorScheme.secondaryContainer
                 },
                 border = BorderStroke(
                     1.dp,
                     if (status.apiKeyConfigured) {
-                        MaterialTheme.colorScheme.tertiary
+                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)
                     } else {
-                        MaterialTheme.colorScheme.error
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
                     }
                 ),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("connection_status_card")
             ) {
-                val fgColor = if (status.apiKeyConfigured) {
-                    MaterialTheme.colorScheme.onTertiaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onErrorContainer
-                }
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text(
-                        text = if (status.apiKeyConfigured) "Cloudbeds API Key Active" else "Cloudbeds API Key Needed",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = if (status.apiKeyConfigured) {
-                            MaterialTheme.colorScheme.tertiary
-                        } else {
-                            MaterialTheme.colorScheme.error
-                        }
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = if (status.apiKeyConfigured) {
-                            "Key loaded via BuildConfig (${status.maskedApiKey})"
-                        } else {
-                            "Set CLOUDBEDS_API_KEY in the AI Studio Secrets panel and rebuild to authenticate live Cloudbeds requests."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = fgColor
-                    )
-                }
-            }
-
-            if (status.apiKeyConfigured) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "Property ID (Optional)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = propertyIdInput,
-                            onValueChange = { propertyIdInput = it },
-                            placeholder = { Text("e.g. 31200 (auto-detect if blank)") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("connection_property_id_input")
-                        )
-                        Button(
-                            onClick = { onApplyPropertyId(propertyIdInput) },
-                            modifier = Modifier.testTag("apply_property_id_button")
-                        ) {
-                            Text("Apply")
-                        }
-                    }
-                    Text(
-                        text = "If your key is scoped to one property, enter the numeric Property ID from your Cloudbeds URL (hotels.cloudbeds.com/connect/<ID>).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            status.property?.let { prop ->
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(text = prop.propertyName, style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            text = "Property ID: ${prop.propertyId} • ${prop.currencyCode} • ${prop.timezone.ifBlank { "Default TZ" }}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Cloudbeds MCP Server", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        text = "https://developers.cloudbeds.com/mcp",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = status.mcpStatusMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (status.mcpReachable) SageEmerald else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                OutlinedButton(
-                    onClick = onRefresh,
-                    modifier = Modifier.testTag("refresh_mcp_button")
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = null
+                        imageVector = if (status.apiKeyConfigured) {
+                            Icons.Filled.CheckCircle
+                        } else {
+                            Icons.Filled.VpnKey
+                        },
+                        contentDescription = null,
+                        tint = if (status.apiKeyConfigured) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.secondary
+                        },
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(20.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Sync")
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (status.apiKeyConfigured) {
+                                "Connected to Live Property"
+                            } else {
+                                "Connect Your Cloudbeds Property"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (status.apiKeyConfigured) {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            }
+                        )
+                        val detailLine = if (status.apiKeyConfigured) {
+                            val prop = status.property
+                            if (prop != null) {
+                                buildList {
+                                    add(prop.propertyName)
+                                    if (prop.propertyId.isNotBlank()) add("Property ID ${prop.propertyId}")
+                                    if (prop.currencyCode.isNotBlank()) add(prop.currencyCode)
+                                    if (prop.timezone.isNotBlank()) add(prop.timezone)
+                                }.joinToString(" · ")
+                            } else {
+                                "API key configured (${status.maskedApiKey})"
+                            }
+                        } else {
+                            "Enter your Cloudbeds API key below to verify access and load live occupancy and arrivals."
+                        }
+                        Text(
+                            text = detailLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (status.apiKeyConfigured) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            }
+                        )
+                        if (status.apiKeyConfigured) {
+                            Text(
+                                text = if (status.isEncryptedOnDevice) {
+                                    "ENCRYPTED ON DEVICE"
+                                } else {
+                                    "ACTIVE CONNECTION · ${status.maskedApiKey}"
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    letterSpacing = 0.8.sp
+                                ),
+                                color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.85f),
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                    }
                 }
             }
 
-            if (status.mcpTools.isNotEmpty()) {
-                Text(
-                    text = "Discovered MCP Tools (${status.mcpTools.size})",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    status.mcpTools.take(12).forEach { tool ->
-                        Surface(
-                            shape = MaterialTheme.shapes.extraSmall,
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth()
+            // Inline Error Banner with Retry action (preserves entered inputs)
+            if (!connectionError.isNullOrBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("connection_error_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
                         ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Text(tool.name, style = MaterialTheme.typography.labelSmall)
-                                if (tool.description.isNotBlank()) {
-                                    Text(
-                                        text = tool.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                            Icon(
+                                imageVector = Icons.Filled.ErrorOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .size(18.dp)
+                            )
+                            Text(
+                                text = connectionError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = { onTestAndConnect(apiKeyInput, propertyIdInput) },
+                                enabled = !isTestingConnection,
+                                modifier = Modifier.testTag("connection_retry_button")
+                            ) {
+                                Text(
+                                    text = "Retry",
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
                     }
+                }
+            }
+
+            // 2. Cloudbeds Credentials Section
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Cloudbeds Credentials",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                OutlinedTextField(
+                    value = apiKeyInput,
+                    onValueChange = {
+                        apiKeyInput = it
+                        if (connectionError != null) onClearError()
+                    },
+                    label = { Text("Cloudbeds API Key") },
+                    placeholder = {
+                        Text(
+                            text = if (status.apiKeyConfigured) {
+                                "Saved (${status.maskedApiKey}) — enter new key to replace"
+                            } else {
+                                "Paste your Cloudbeds API key"
+                            }
+                        )
+                    },
+                    singleLine = true,
+                    enabled = !isTestingConnection,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                    visualTransformation = if (isApiKeyVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { isApiKeyVisible = !isApiKeyVisible },
+                            modifier = Modifier.testTag("toggle_api_key_visibility_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isApiKeyVisible) {
+                                    Icons.Default.Visibility
+                                } else {
+                                    Icons.Default.VisibilityOff
+                                },
+                                contentDescription = if (isApiKeyVisible) {
+                                    "Hide API key"
+                                } else {
+                                    "Show API key"
+                                }
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("connection_api_key_input")
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedTextField(
+                        value = propertyIdInput,
+                        onValueChange = {
+                            propertyIdInput = it
+                            if (connectionError != null) onClearError()
+                        },
+                        label = { Text("Property ID (Optional)") },
+                        placeholder = { Text("e.g. 31200") },
+                        singleLine = true,
+                        enabled = !isTestingConnection,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("connection_property_id_input")
+                    )
+                    Text(
+                        text = "Leave blank to auto-detect, or enter your numeric Cloudbeds Property ID. Saved across restarts.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                }
+            }
+
+            // 3. Primary & Quiet Action Buttons
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Button(
+                    onClick = { onTestAndConnect(apiKeyInput, propertyIdInput) },
+                    enabled = !isTestingConnection && (apiKeyInput.isNotBlank() || status.apiKeyConfigured),
+                    shape = MaterialTheme.shapes.extraSmall,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("test_and_connect_button")
+                ) {
+                    if (isTestingConnection) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("Verifying Connection…")
+                    } else {
+                        Text(
+                            text = if (status.apiKeyConfigured) {
+                                "Test & Save Connection"
+                            } else {
+                                "Test & Connect"
+                            },
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                if (status.apiKeyConfigured) {
+                    TextButton(
+                        onClick = {
+                            apiKeyInput = ""
+                            propertyIdInput = ""
+                            onDisconnect()
+                        },
+                        enabled = !isTestingConnection,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .testTag("disconnect_property_button")
+                    ) {
+                        Text(
+                            text = "Disconnect Property",
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            // 4. Subtle Warm Hairline Divider & Compact MCP Hub Status Row
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("mcp_hub_status_row"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val mcpLabel = if (status.mcpReachable) {
+                    "MCP Hub Status · Connected (${status.mcpTools.size} tools)"
+                } else {
+                    "MCP Hub Status · ${status.mcpStatusMessage}"
+                }
+                Text(
+                    text = mcpLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    IconButton(
+                        onClick = onRefresh,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .testTag("refresh_mcp_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Refresh connection and MCP status",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.Hub,
+                        contentDescription = null,
+                        tint = if (status.mcpReachable) {
+                            SageEmerald
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
 

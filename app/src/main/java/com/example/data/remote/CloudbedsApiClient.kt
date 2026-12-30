@@ -133,18 +133,44 @@ class CloudbedsApiClient(
     }
 
     fun isApiKeyConfigured(): Boolean {
-        val key = apiKeyProvider().trim()
+        val key = sanitizeApiKey(apiKeyProvider())
         return key.isNotEmpty() && key != "MY_CLOUDBEDS_API_KEY"
+    }
+
+    internal fun currentConfiguredApiKey(): String {
+        val key = sanitizeApiKey(apiKeyProvider())
+        return if (key.isNotEmpty() && key != "MY_CLOUDBEDS_API_KEY") key else ""
     }
 
     fun maskedApiKey(): String {
         val key = sanitizeApiKey(apiKeyProvider())
-        if (!isApiKeyConfigured()) return "Not configured in Secrets panel"
+        if (!isApiKeyConfigured()) return "Not connected"
         return if (key.length > 10) {
             "${key.take(5)}…${key.takeLast(4)}"
         } else {
             "Configured"
         }
+    }
+
+    fun resetAuthPreferences() {
+        preferredBaseUrl = null
+        preferredBearerAuth = null
+    }
+
+    suspend fun verifyCredentials(
+        candidateApiKey: String,
+        propertyId: String? = null
+    ): Result<PropertySummary> {
+        val sanitizedKey = sanitizeApiKey(candidateApiKey)
+        if (sanitizedKey.isBlank() || sanitizedKey == "MY_CLOUDBEDS_API_KEY") {
+            return Result.failure(IllegalArgumentException("Please enter a valid Cloudbeds API key."))
+        }
+        val probeClient = CloudbedsApiClient(
+            httpClient = httpClient,
+            baseUrl = baseUrl,
+            apiKeyProvider = { sanitizedKey }
+        )
+        return probeClient.getHotelDetails(propertyId?.trim()?.takeIf { it.isNotBlank() })
     }
 
     suspend fun getDailyDashboardSummary(
@@ -1002,7 +1028,7 @@ class CloudbedsApiClient(
                 }
                 val isAccessRejection = isPropertyOrAccountAccessMessage(msg)
                 val guidance = if (isAccessRejection) {
-                    "\n\nFix in Cloudbeds: open Account → Apps & Marketplace → API Credentials, confirm the key belongs to an active Admin user with access to your property (and required scopes), or generate a new API key and update CLOUDBEDS_API_KEY in AI Studio Secrets."
+                    "\n\nFix in Cloudbeds: open Account → Apps & Marketplace → API Credentials, confirm the key belongs to an active Admin user with access to your property (and required scopes), or generate a new API key and update it in Property Connection."
                 } else {
                     ""
                 }
@@ -1075,7 +1101,7 @@ class CloudbedsApiClient(
     private fun requireConfiguredApiKey(): String {
         val key = sanitizeApiKey(apiKeyProvider())
         if (key.isBlank() || key == "MY_CLOUDBEDS_API_KEY") {
-            error("CLOUDBEDS_API_KEY is not configured. Add it in the AI Studio Secrets panel and rebuild.")
+            error("No Cloudbeds property connected. Open Property Connection to enter your Cloudbeds API key.")
         }
         return key
     }

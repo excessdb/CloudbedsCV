@@ -90,7 +90,7 @@ fun OperationsSummaryDashboard(
                     val subtitle = when {
                         summary != null ->
                             "${summary.dateLabel} • ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} Occupied • ${summary.arrivalsCount} Arrivals"
-                        !apiKeyConfigured -> "Connect Cloudbeds API key in Secrets panel"
+                        !apiKeyConfigured -> "Connect your Cloudbeds property to view live metrics"
                         isLoading -> "Loading Cloudbeds property metrics…"
                         errorMessage != null -> errorMessage
                         else -> "Tap refresh to sync today's occupancy"
@@ -146,12 +146,26 @@ fun OperationsSummaryDashboard(
                                     .fillMaxWidth()
                                     .clickable(onClick = onOpenConnectionSheet)
                             ) {
-                                Text(
-                                    text = "Add CLOUDBEDS_API_KEY in the AI Studio Secrets panel and rebuild to display live occupancy rates and today's upcoming check-ins.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(12.dp)
-                                )
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Connect your Cloudbeds property to display live occupancy rates, arrivals, and today's upcoming check-ins.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Button(
+                                        onClick = onOpenConnectionSheet,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary
+                                        ),
+                                        modifier = Modifier.testTag("dashboard_connect_property_button")
+                                    ) {
+                                        Text("Connect Property")
+                                    }
+                                }
                             }
                         }
 

@@ -47,7 +47,9 @@ class PmsChatViewModel(
             connectionStatus = com.example.data.model.CloudbedsConnectionStatus(
                 apiKeyConfigured = repository.isApiKeyConfigured(),
                 maskedApiKey = repository.maskedApiKey(),
-                overridePropertyId = repository.getOverridePropertyId()
+                property = repository.getCachedProperty(),
+                overridePropertyId = repository.getOverridePropertyId(),
+                isEncryptedOnDevice = repository.isUsingDeviceEncryptedKey()
             ),
             adminSettings = adminSettingsStore?.load() ?: AdminAutomationSettings()
         )
@@ -70,11 +72,16 @@ class PmsChatViewModel(
     }
 
     fun openSheet(sheet: ActiveSheet) {
-        _uiState.update { it.copy(activeSheet = sheet) }
+        _uiState.update {
+            it.copy(
+                activeSheet = sheet,
+                connectionError = if (sheet == ActiveSheet.ConnectionStatus) null else it.connectionError
+            )
+        }
     }
 
     fun closeSheet() {
-        _uiState.update { it.copy(activeSheet = null) }
+        _uiState.update { it.copy(activeSheet = null, connectionError = null) }
     }
 
     fun clearSelectedRatePlan() {
@@ -97,23 +104,100 @@ class PmsChatViewModel(
         _uiState.update { it.copy(isDashboardExpanded = !it.isDashboardExpanded) }
     }
 
-    fun updatePropertyIdOverride(propertyId: String) {
-        val cleaned = propertyId.trim()
-        repository.setOverridePropertyId(cleaned)
+    fun clearConnectionError() {
+        _uiState.update { it.copy(connectionError = null) }
+    }
+
+    fun connectProperty(apiKey: String, propertyId: String) {
+        if (_uiState.value.isTestingConnection) return
+        val trimmedKey = apiKey.trim()
+        val trimmedPropertyId = propertyId.trim()
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTestingConnection = true, connectionError = null) }
+            try {
+                repository.testAndConnect(
+                    apiKey = trimmedKey.takeIf { it.isNotBlank() },
+                    propertyId = trimmedPropertyId.takeIf { it.isNotBlank() }
+                ).fold(
+                    onSuccess = { verifiedProperty ->
+                        _uiState.update {
+                            it.copy(
+                                isTestingConnection = false,
+                                connectionError = null,
+                                connectionStatus = it.connectionStatus.copy(
+                                    apiKeyConfigured = repository.isApiKeyConfigured(),
+                                    maskedApiKey = repository.maskedApiKey(),
+                                    property = verifiedProperty,
+                                    overridePropertyId = repository.getOverridePropertyId(),
+                                    isEncryptedOnDevice = repository.isUsingDeviceEncryptedKey()
+                                ),
+                                dashboardSummary = null,
+                                dashboardError = null
+                            )
+                        }
+                        refreshConnectionStatus()
+                        refreshDashboard(postToChat = false)
+                    },
+                    onFailure = { err ->
+                        val rawMsg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: "Unable to verify Cloudbeds credentials. Check your API key and Property ID."
+                        val safeMsg = redactSensitiveKey(rawMsg, trimmedKey)
+                        _uiState.update {
+                            it.copy(
+                                isTestingConnection = false,
+                                connectionError = safeMsg
+                            )
+                        }
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val safeMsg = redactSensitiveKey(
+                    e.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Unable to verify Cloudbeds credentials.",
+                    trimmedKey
+                )
+                _uiState.update {
+                    it.copy(
+                        isTestingConnection = false,
+                        connectionError = safeMsg
+                    )
+                }
+            }
+        }
+    }
+
+    fun disconnectProperty() {
+        repository.disconnect()
         _uiState.update {
             it.copy(
-                connectionStatus = it.connectionStatus.copy(
-                    overridePropertyId = cleaned,
-                    property = if (cleaned != it.connectionStatus.property?.propertyId) null else it.connectionStatus.property
-                ),
+                isTestingConnection = false,
+                connectionError = null,
                 dashboardSummary = null,
-                dashboardError = null
+                dashboardError = null,
+                connectionStatus = it.connectionStatus.copy(
+                    apiKeyConfigured = repository.isApiKeyConfigured(),
+                    maskedApiKey = repository.maskedApiKey(),
+                    property = null,
+                    overridePropertyId = "",
+                    isEncryptedOnDevice = false
+                )
             )
         }
-        refreshConnectionStatus()
-        if (repository.isApiKeyConfigured()) {
-            refreshDashboard(postToChat = false)
+    }
+
+    private fun redactSensitiveKey(message: String, rawKey: String): String {
+        val cleaned = rawKey.trim()
+        return if (cleaned.length >= 6) {
+            message.replace(cleaned, "[REDACTED]")
+        } else {
+            message
         }
+    }
+
+    fun updatePropertyIdOverride(propertyId: String) {
+        connectProperty(apiKey = "", propertyId = propertyId)
     }
 
     fun updateAdminSettings(updated: AdminAutomationSettings) {
