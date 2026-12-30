@@ -94,6 +94,7 @@ import com.example.ui.components.SimpleInfoAttachmentCard
 import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
+import com.example.ui.state.ErrorRecoveryAction
 import com.example.ui.state.MessageSender
 import com.example.ui.theme.AmberStatus
 import com.example.ui.theme.AmberStatusContainer
@@ -250,7 +251,11 @@ private fun PmsChatScreenContent(
                                 viewModel.openSheet(ActiveSheet.GuidedBookingEditor)
                             },
                             onConfirmCreateBooking = { viewModel.submitBookingDraft() },
-                            onSelectRatePlan = { plan -> viewModel.selectRatePlan(plan) }
+                            onSelectRatePlan = { plan -> viewModel.selectRatePlan(plan) },
+                            onRetryError = { action -> viewModel.retryErrorAction(action) },
+                            onOpenConnectionSheet = {
+                                viewModel.openSheet(ActiveSheet.ConnectionStatus)
+                            }
                         )
                     }
 
@@ -432,7 +437,10 @@ private fun PmsChatScreenContent(
         ActiveSheet.SearchReservations -> {
             SearchReservationsSheet(
                 onDismiss = { viewModel.closeSheet() },
-                onSearch = { filter -> viewModel.searchReservations(filter) }
+                onSearch = { filter -> viewModel.searchReservations(filter) },
+                isSubmitting = uiState.isSheetSubmitting,
+                errorMessage = uiState.sheetError,
+                onCheckConnection = { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
             )
         }
 
@@ -452,7 +460,10 @@ private fun PmsChatScreenContent(
                         endDate = end,
                         notes = notes
                     )
-                }
+                },
+                isSubmitting = uiState.isSheetSubmitting,
+                errorMessage = uiState.sheetError,
+                onCheckConnection = { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
             )
         }
 
@@ -473,7 +484,10 @@ private fun PmsChatScreenContent(
                 onSubmitBooking = { updated ->
                     viewModel.updateBookingDraft(updated)
                     viewModel.submitBookingDraft()
-                }
+                },
+                isSubmitting = uiState.isSheetSubmitting,
+                errorMessage = uiState.sheetError,
+                onCheckConnection = { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
             )
         }
 
@@ -483,7 +497,10 @@ private fun PmsChatScreenContent(
                 onDismiss = { viewModel.closeSheet() },
                 onSubmitPayment = { resId, amount, method, note, isDeposit ->
                     viewModel.processPayment(resId, amount, method, note, isDeposit)
-                }
+                },
+                isSubmitting = uiState.isSheetSubmitting,
+                errorMessage = uiState.sheetError,
+                onCheckConnection = { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
             )
         }
 
@@ -492,7 +509,9 @@ private fun PmsChatScreenContent(
                 status = uiState.connectionStatus,
                 onDismiss = { viewModel.closeSheet() },
                 onRefresh = { viewModel.refreshConnectionStatus() },
-                onApplyPropertyId = { propId -> viewModel.updatePropertyIdOverride(propId) }
+                onApplyPropertyId = { propId -> viewModel.updatePropertyIdOverride(propId) },
+                isRefreshing = uiState.isConnectionRefreshing,
+                refreshError = uiState.connectionRefreshError
             )
         }
 
@@ -787,7 +806,9 @@ private fun ChatMessageRow(
     onSelectBookingRatePlan: (com.example.data.model.RatePlan) -> Unit,
     onOpenBookingEditor: () -> Unit,
     onConfirmCreateBooking: () -> Unit,
-    onSelectRatePlan: (com.example.data.model.RatePlan) -> Unit
+    onSelectRatePlan: (com.example.data.model.RatePlan) -> Unit,
+    onRetryError: (ErrorRecoveryAction) -> Unit,
+    onOpenConnectionSheet: () -> Unit
 ) {
     val isUser = message.sender == MessageSender.USER
     Column(
@@ -939,7 +960,14 @@ private fun ChatMessageRow(
                     SimpleInfoAttachmentCard(
                         title = attachment.title,
                         body = attachment.message,
-                        isError = true
+                        isError = true,
+                        isBusy = isProcessing,
+                        retryLabel = attachment.retryLabel,
+                        onRetry = attachment.retryAction?.let { action ->
+                            { onRetryError(action) }
+                        },
+                        onEditDraft = if (attachment.canEditDraft) onOpenBookingEditor else null,
+                        onCheckConnection = if (attachment.showCheckConnection) onOpenConnectionSheet else null
                     )
                 }
             }

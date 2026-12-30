@@ -918,11 +918,17 @@ fun PaymentReceiptAttachmentCard(receipt: PaymentReceipt) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SimpleInfoAttachmentCard(
     title: String,
     body: String,
-    isError: Boolean = false
+    isError: Boolean = false,
+    isBusy: Boolean = false,
+    retryLabel: String = "Retry",
+    onRetry: (() -> Unit)? = null,
+    onEditDraft: (() -> Unit)? = null,
+    onCheckConnection: (() -> Unit)? = null
 ) {
     val bg: Color = if (isError) {
         MaterialTheme.colorScheme.errorContainer
@@ -944,6 +950,8 @@ fun SimpleInfoAttachmentCard(
     } else {
         MaterialTheme.colorScheme.onSurface
     }
+    val hasActions = onRetry != null || onEditDraft != null || onCheckConnection != null
+
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = bg,
@@ -952,32 +960,96 @@ fun SimpleInfoAttachmentCard(
             .fillMaxWidth()
             .testTag(if (isError) "error_info_card" else "info_card")
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.Top
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (isError) {
-                Icon(
-                    imageVector = Icons.Default.ErrorOutline,
-                    contentDescription = "Error notice",
-                    tint = titleColor,
-                    modifier = Modifier.size(20.dp)
-                )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                if (isError) {
+                    Icon(
+                        imageVector = Icons.Default.ErrorOutline,
+                        contentDescription = "Error notice",
+                        tint = titleColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                SelectionContainer {
+                    Column {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = titleColor
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = body,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = bodyColor
+                        )
+                    }
+                }
             }
-            SelectionContainer {
-                Column {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = titleColor
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = body,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = bodyColor
-                    )
+
+            if (hasActions) {
+                val actionBorderColor = if (isError) {
+                    MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.outline
+                }
+                val actionContentColor = if (isError) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.primary
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (onRetry != null) {
+                        OutlinedButton(
+                            onClick = onRetry,
+                            enabled = !isBusy,
+                            border = BorderStroke(1.dp, actionBorderColor),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                contentColor = actionContentColor
+                            ),
+                            modifier = Modifier.testTag("error_card_retry_button")
+                        ) {
+                            Text(retryLabel)
+                        }
+                    }
+                    if (onEditDraft != null) {
+                        OutlinedButton(
+                            onClick = onEditDraft,
+                            enabled = !isBusy,
+                            border = BorderStroke(1.dp, actionBorderColor),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                contentColor = actionContentColor
+                            ),
+                            modifier = Modifier.testTag("error_card_edit_draft_button")
+                        ) {
+                            Text("Edit Draft")
+                        }
+                    }
+                    if (onCheckConnection != null) {
+                        OutlinedButton(
+                            onClick = onCheckConnection,
+                            border = BorderStroke(1.dp, actionBorderColor),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                contentColor = actionContentColor
+                            ),
+                            modifier = Modifier.testTag("error_card_connection_button")
+                        ) {
+                            Text("Check Connection")
+                        }
+                    }
                 }
             }
         }

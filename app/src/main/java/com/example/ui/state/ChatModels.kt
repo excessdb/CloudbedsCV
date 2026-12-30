@@ -15,6 +15,61 @@ enum class MessageSender {
     ASSISTANT
 }
 
+sealed interface ErrorRecoveryAction {
+    data class RetryUserMessage(val prompt: String) : ErrorRecoveryAction
+    data class RetryReservationSearch(val filter: ReservationSearchFilter) : ErrorRecoveryAction
+    data class RetryGetReservation(
+        val reservationId: String,
+        val openEditorOnSuccess: Boolean = false
+    ) : ErrorRecoveryAction
+    data class RetryCheckIn(val reservationId: String) : ErrorRecoveryAction
+    data class RetryCheckOut(val reservationId: String) : ErrorRecoveryAction
+    data class RetryEditReservation(
+        val reservationId: String,
+        val status: String?,
+        val guestFirstName: String?,
+        val guestLastName: String?,
+        val guestEmail: String?,
+        val guestPhone: String?,
+        val startDate: String?,
+        val endDate: String?,
+        val notes: String?
+    ) : ErrorRecoveryAction
+    data class RetryCreateBooking(val draft: BookingDraft) : ErrorRecoveryAction
+    data class RetryLoadRatePlans(
+        val startDate: String?,
+        val endDate: String?
+    ) : ErrorRecoveryAction
+    data class RetryUpdateRatePlan(
+        val rateId: String,
+        val startDate: String,
+        val endDate: String,
+        val rateAmount: Double?,
+        val minLos: Int?,
+        val maxLos: Int?,
+        val stopSell: Boolean?
+    ) : ErrorRecoveryAction
+    data class RetryProcessPayment(
+        val reservationId: String,
+        val amount: Double,
+        val paymentType: String,
+        val description: String?,
+        val isDeposit: Boolean
+    ) : ErrorRecoveryAction
+    data object RetryPropertyInfo : ErrorRecoveryAction
+    data object RetryDashboard : ErrorRecoveryAction
+    data class RetryMcpTool(val toolName: String, val argsJson: String) : ErrorRecoveryAction
+    data class RetryStreamReply(
+        val messageId: String,
+        val originalUserText: String,
+        val fallbackText: String
+    ) : ErrorRecoveryAction
+    data class RetryBookingCatalog(
+        val startDate: String?,
+        val endDate: String?
+    ) : ErrorRecoveryAction
+}
+
 sealed interface ChatAttachment {
     data class ReservationsList(
         val reservations: List<ReservationSummary>,
@@ -57,7 +112,11 @@ sealed interface ChatAttachment {
 
     data class ErrorNotice(
         val title: String,
-        val message: String
+        val message: String,
+        val retryAction: ErrorRecoveryAction? = null,
+        val retryLabel: String = "Retry",
+        val canEditDraft: Boolean = false,
+        val showCheckConnection: Boolean = true
     ) : ChatAttachment
 }
 
@@ -88,6 +147,8 @@ data class PmsChatUiState(
         apiKeyConfigured = false,
         maskedApiKey = "Checking…"
     ),
+    val isConnectionRefreshing: Boolean = false,
+    val connectionRefreshError: String? = null,
     val dashboardSummary: DailyDashboardSummary? = null,
     val isDashboardLoading: Boolean = false,
     val dashboardError: String? = null,
@@ -98,5 +159,7 @@ data class PmsChatUiState(
     val cachedRatePlans: List<RatePlan> = emptyList(),
     val recentReservations: List<ReservationSummary> = emptyList(),
     val adminSettings: AdminAutomationSettings = AdminAutomationSettings(),
-    val activeSheet: ActiveSheet? = null
+    val activeSheet: ActiveSheet? = null,
+    val isSheetSubmitting: Boolean = false,
+    val sheetError: String? = null
 )

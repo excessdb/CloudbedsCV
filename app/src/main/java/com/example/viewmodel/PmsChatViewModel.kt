@@ -20,6 +20,7 @@ import com.example.data.repository.CloudbedsRepository
 import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
+import com.example.ui.state.ErrorRecoveryAction
 import com.example.ui.state.MessageSender
 import com.example.ui.state.PmsChatUiState
 import kotlinx.coroutines.CancellationException
@@ -70,11 +71,23 @@ class PmsChatViewModel(
     }
 
     fun openSheet(sheet: ActiveSheet) {
-        _uiState.update { it.copy(activeSheet = sheet) }
+        _uiState.update {
+            it.copy(
+                activeSheet = sheet,
+                isSheetSubmitting = false,
+                sheetError = null
+            )
+        }
     }
 
     fun closeSheet() {
-        _uiState.update { it.copy(activeSheet = null) }
+        _uiState.update {
+            it.copy(
+                activeSheet = null,
+                isSheetSubmitting = false,
+                sheetError = null
+            )
+        }
     }
 
     fun clearSelectedRatePlan() {
@@ -156,10 +169,23 @@ class PmsChatViewModel(
     }
 
     fun refreshConnectionStatus() {
+        if (_uiState.value.isConnectionRefreshing) return
         viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isConnectionRefreshing = true,
+                    connectionRefreshError = null
+                )
+            }
             try {
                 val status = repository.refreshConnectionStatus()
-                _uiState.update { it.copy(connectionStatus = status) }
+                _uiState.update {
+                    it.copy(
+                        connectionStatus = status,
+                        isConnectionRefreshing = false,
+                        connectionRefreshError = null
+                    )
+                }
                 if (status.apiKeyConfigured && _uiState.value.dashboardSummary == null && !_uiState.value.isDashboardLoading) {
                     refreshDashboard(postToChat = false)
                 }
@@ -167,6 +193,14 @@ class PmsChatViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Connection refresh failed", e)
+                val errorMessage = e.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Unable to sync Cloudbeds connection status."
+                _uiState.update {
+                    it.copy(
+                        isConnectionRefreshing = false,
+                        connectionRefreshError = errorMessage
+                    )
+                }
             }
         }
     }
@@ -216,7 +250,11 @@ class PmsChatViewModel(
                             )
                         }
                         if (postToChat) {
-                            appendApiError("getDashboard", err)
+                            appendApiError(
+                                operation = "getDashboard",
+                                err = err,
+                                retryAction = ErrorRecoveryAction.RetryDashboard
+                            )
                         }
                     }
                 )
@@ -228,7 +266,7 @@ class PmsChatViewModel(
 
     fun sendUserMessage(overrideText: String? = null) {
         val text = (overrideText ?: _uiState.value.inputText).trim()
-        if (text.isBlank() || _uiState.value.isProcessing) return
+        if (text.isBlank() || _uiState.value.isProcessing || _uiState.value.isSheetSubmitting) return
 
         _uiState.update { state ->
             state.copy(
@@ -278,7 +316,9 @@ class PmsChatViewModel(
                                 toolBadge = "Sentiment Escalation",
                                 attachment = ChatAttachment.ErrorNotice(
                                     title = "Escalation Alert (${plan.sentiment.replaceFirstChar { it.uppercase() }})",
-                                    message = "Review guest impact and consider a direct front-desk follow-up or service recovery gesture."
+                                    message = "Review guest impact and consider a direct front-desk follow-up or service recovery gesture.",
+                                    retryAction = ErrorRecoveryAction.RetryUserMessage(text),
+                                    retryLabel = "Retry"
                                 )
                             )
                         }
@@ -290,7 +330,8 @@ class PmsChatViewModel(
                             toolBadge = "AI Error",
                             attachment = ChatAttachment.ErrorNotice(
                                 title = "AI Orchestration Error",
-                                message = error.localizedMessage ?: "Unknown AI error."
+                                message = error.localizedMessage ?: "Unknown AI error.",
+                                retryAction = ErrorRecoveryAction.RetryUserMessage(text)
                             )
                         )
                     }
@@ -303,7 +344,8 @@ class PmsChatViewModel(
                     text = "An unexpected error occurred while handling your request.",
                     attachment = ChatAttachment.ErrorNotice(
                         title = "Operation Failed",
-                        message = e.localizedMessage ?: "Unknown error."
+                        message = e.localizedMessage ?: "Unknown error.",
+                        retryAction = ErrorRecoveryAction.RetryUserMessage(text)
                     )
                 )
             } finally {
@@ -360,15 +402,20 @@ class PmsChatViewModel(
             }
             AdminAutomationSettings.ACTION_BOOK -> {
                 val today = currentPropertyDate()
-                val roomTypes = repository.getRoomTypes().getOrDefault(_uiState.value.cachedRoomTypes)
-                val ratePlans = repository.getRatePlans(today, nextPropertyDate(today))
-                    .getOrDefault(_uiState.value.cachedRatePlans)
+                val tomorrow = nextPropertyDate(today)
+                val catalog = fetchBookingCatalog(
+                    roomStartDate = null,
+                    roomEndDate = null,
+                    rateStartDate = today,
+                    rateEndDate = tomorrow,
+                    forceRefresh = true
+                )
                 val draft = _uiState.value.activeBookingDraft ?: BookingDraft()
                 _uiState.update {
                     it.copy(
                         activeBookingDraft = draft,
-                        cachedRoomTypes = roomTypes,
-                        cachedRatePlans = ratePlans
+                        cachedRoomTypes = catalog.roomTypes,
+                        cachedRatePlans = catalog.ratePlans
                     )
                 }
                 appendAssistantMessage(
@@ -376,9 +423,14 @@ class PmsChatViewModel(
                     toolBadge = "Command · /book",
                     attachment = ChatAttachment.GuidedBookingCard(
                         draft = draft,
-                        availableRoomTypes = roomTypes,
-                        availableRatePlans = ratePlans
+                        availableRoomTypes = catalog.roomTypes,
+                        availableRatePlans = catalog.ratePlans
                     )
+                )
+                emitBookingCatalogWarningIfNeeded(
+                    catalog = catalog,
+                    startDate = today,
+                    endDate = tomorrow
                 )
             }
             else -> {
@@ -422,7 +474,11 @@ class PmsChatViewModel(
                             )
                         },
                         onFailure = { err ->
-                            appendApiError("getReservation", err)
+                            appendApiError(
+                                operation = "getReservation",
+                                err = err,
+                                retryAction = ErrorRecoveryAction.RetryGetReservation(resId)
+                            )
                         }
                     )
                 }
@@ -471,7 +527,16 @@ class PmsChatViewModel(
                                     attachment = ChatAttachment.ReservationDetail(reservation)
                                 )
                             },
-                            onFailure = { err -> appendApiError("getReservation", err) }
+                            onFailure = { err ->
+                                appendApiError(
+                                    operation = "getReservation",
+                                    err = err,
+                                    retryAction = ErrorRecoveryAction.RetryGetReservation(
+                                        reservationId = plan.reservationId,
+                                        openEditorOnSuccess = true
+                                    )
+                                )
+                            }
                         )
                     } else {
                         performEditReservation(
@@ -557,7 +622,13 @@ class PmsChatViewModel(
                             toolBadge = "Cloudbeds · getHotelDetails"
                         )
                     },
-                    onFailure = { err -> appendApiError("getHotelDetails", err) }
+                    onFailure = { err ->
+                        appendApiError(
+                            operation = "getHotelDetails",
+                            err = err,
+                            retryAction = ErrorRecoveryAction.RetryPropertyInfo
+                        )
+                    }
                 )
             }
 
@@ -587,7 +658,11 @@ class PmsChatViewModel(
                                 isDashboardExpanded = true
                             )
                         }
-                        appendApiError("getDashboard", err)
+                        appendApiError(
+                            operation = "getDashboard",
+                            err = err,
+                            retryAction = ErrorRecoveryAction.RetryDashboard
+                        )
                     }
                 )
             }
@@ -616,7 +691,16 @@ class PmsChatViewModel(
                                 attachment = ChatAttachment.McpOutputCard(plan.mcpToolName, resultText)
                             )
                         },
-                        onFailure = { err -> appendApiError("MCP ${plan.mcpToolName}", err) }
+                        onFailure = { err ->
+                            appendApiError(
+                                operation = "MCP ${plan.mcpToolName}",
+                                err = err,
+                                retryAction = ErrorRecoveryAction.RetryMcpTool(
+                                    toolName = plan.mcpToolName,
+                                    argsJson = plan.mcpToolArgsJson
+                                )
+                            )
+                        }
                     )
                 }
             }
@@ -636,46 +720,86 @@ class PmsChatViewModel(
                         )
                     )
                 }
-                try {
-                    val adminSettings = _uiState.value.adminSettings
-                    val narrationPrompt = buildString {
-                        appendLine("Manager asked: $originalUserText")
-                        appendLine("Tone: ${adminSettings.assistantTone.label} (${adminSettings.assistantTone.guidance})")
-                        if (adminSettings.automationsEnabled && adminSettings.autoTranslateEnabled) {
-                            appendLine("Respond in ${adminSettings.preferredLanguage}.")
-                        }
-                        if (adminSettings.propertyKnowledgeSource.isNotBlank()) {
-                            appendLine("Property knowledge/policies: ${adminSettings.propertyKnowledgeSource.take(500)}")
-                        }
-                        append("Provide a concise, helpful response tailored to Cloudbeds PMS operations.")
-                    }
-                    aiOrchestrator.streamConciseReply(narrationPrompt).collect { partial ->
-                        _uiState.update { state ->
-                            state.copy(
-                                messages = state.messages.map {
-                                    if (it.id == msgId) it.copy(text = partial, isStreaming = true) else it
-                                }
-                            )
-                        }
-                    }
-                    _uiState.update { state ->
-                        state.copy(
-                            messages = state.messages.map {
-                                if (it.id == msgId) it.copy(isStreaming = false) else it
-                            }
-                        )
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    _uiState.update { state ->
-                        state.copy(
-                            messages = state.messages.map {
-                                if (it.id == msgId) it.copy(isStreaming = false) else it
-                            }
-                        )
-                    }
+                streamReplyToMessage(
+                    msgId = msgId,
+                    originalUserText = originalUserText,
+                    fallbackText = plan.assistantMessage
+                )
+            }
+        }
+    }
+
+    private suspend fun streamReplyToMessage(
+        msgId: String,
+        originalUserText: String,
+        fallbackText: String
+    ) {
+        try {
+            val adminSettings = _uiState.value.adminSettings
+            val narrationPrompt = buildString {
+                appendLine("Manager asked: $originalUserText")
+                appendLine("Tone: ${adminSettings.assistantTone.label} (${adminSettings.assistantTone.guidance})")
+                if (adminSettings.automationsEnabled && adminSettings.autoTranslateEnabled) {
+                    appendLine("Respond in ${adminSettings.preferredLanguage}.")
                 }
+                if (adminSettings.propertyKnowledgeSource.isNotBlank()) {
+                    appendLine("Property knowledge/policies: ${adminSettings.propertyKnowledgeSource.take(500)}")
+                }
+                append("Provide a concise, helpful response tailored to Cloudbeds PMS operations.")
+            }
+            aiOrchestrator.streamConciseReply(narrationPrompt).collect { partial ->
+                _uiState.update { state ->
+                    state.copy(
+                        messages = state.messages.map {
+                            if (it.id == msgId) {
+                                it.copy(
+                                    text = partial,
+                                    isStreaming = true,
+                                    attachment = null
+                                )
+                            } else {
+                                it
+                            }
+                        }
+                    )
+                }
+            }
+            _uiState.update { state ->
+                state.copy(
+                    messages = state.messages.map {
+                        if (it.id == msgId) it.copy(isStreaming = false, attachment = null) else it
+                    }
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "AI reply stream failed", e)
+            val errMsg = e.localizedMessage?.takeIf { it.isNotBlank() }
+                ?: "The AI response stream was interrupted."
+            _uiState.update { state ->
+                state.copy(
+                    messages = state.messages.map {
+                        if (it.id == msgId) {
+                            it.copy(
+                                text = it.text.ifBlank { fallbackText.ifBlank { "Response interrupted." } },
+                                isStreaming = false,
+                                attachment = ChatAttachment.ErrorNotice(
+                                    title = "Response Stream Interrupted",
+                                    message = errMsg,
+                                    retryAction = ErrorRecoveryAction.RetryStreamReply(
+                                        messageId = msgId,
+                                        originalUserText = originalUserText,
+                                        fallbackText = fallbackText
+                                    ),
+                                    retryLabel = "Retry"
+                                )
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                )
             }
         }
     }
@@ -715,27 +839,15 @@ class PmsChatViewModel(
             nextPropertyDate(effectiveRateStart)
         }
 
-        val roomTypes = if (datesChanged || currentState.cachedRoomTypes.isEmpty()) {
-            repository.getRoomTypes(
-                startDate = resolvedCheckIn.takeIf { it.isNotBlank() },
-                endDate = resolvedCheckOut.takeIf { it.isNotBlank() }
-            ).getOrDefault(currentState.cachedRoomTypes).also { fetched ->
-                _uiState.update { it.copy(cachedRoomTypes = fetched) }
-            }
-        } else {
-            currentState.cachedRoomTypes
-        }
-
-        val ratePlans = if (datesChanged || currentState.cachedRatePlans.isEmpty()) {
-            repository.getRatePlans(
-                startDate = effectiveRateStart,
-                endDate = effectiveRateEnd
-            ).getOrDefault(currentState.cachedRatePlans).also { fetched ->
-                _uiState.update { it.copy(cachedRatePlans = fetched) }
-            }
-        } else {
-            currentState.cachedRatePlans
-        }
+        val catalog = fetchBookingCatalog(
+            roomStartDate = resolvedCheckIn.takeIf { it.isNotBlank() },
+            roomEndDate = resolvedCheckOut.takeIf { it.isNotBlank() },
+            rateStartDate = effectiveRateStart,
+            rateEndDate = effectiveRateEnd,
+            forceRefresh = datesChanged
+        )
+        val roomTypes = catalog.roomTypes
+        val ratePlans = catalog.ratePlans
 
         val shouldMatchRoom = existingDraft.roomTypeId.isBlank() ||
             datesChanged ||
@@ -832,6 +944,11 @@ class PmsChatViewModel(
                     availableRatePlans = ratePlans
                 )
             )
+            emitBookingCatalogWarningIfNeeded(
+                catalog = catalog,
+                startDate = effectiveRateStart,
+                endDate = effectiveRateEnd
+            )
         }
     }
 
@@ -889,28 +1006,47 @@ class PmsChatViewModel(
 
     // Direct UI actions
     fun searchReservations(filter: ReservationSearchFilter) {
-        if (_uiState.value.isProcessing) return
-        closeSheet()
-        appendUserMessage("Search reservations (${filter.describe()})")
+        if (_uiState.value.isProcessing || _uiState.value.isSheetSubmitting) return
+        val fromSheet = _uiState.value.activeSheet is ActiveSheet.SearchReservations
+        if (!fromSheet) {
+            appendUserMessage("Search reservations (${filter.describe()})")
+        }
         viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true) }
+            _uiState.update {
+                it.copy(
+                    isProcessing = true,
+                    isSheetSubmitting = fromSheet,
+                    sheetError = if (fromSheet) null else it.sheetError
+                )
+            }
             try {
                 performReservationSearch(
                     filter = filter,
-                    introText = "Searching Cloudbeds reservations for ${filter.describe()}…"
+                    introText = "Searching Cloudbeds reservations for ${filter.describe()}…",
+                    fromSheet = fromSheet
                 )
             } finally {
-                _uiState.update { it.copy(isProcessing = false) }
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        isSheetSubmitting = false
+                    )
+                }
             }
         }
     }
 
     private suspend fun performReservationSearch(
         filter: ReservationSearchFilter,
-        introText: String
+        introText: String,
+        fromSheet: Boolean = false
     ) {
         repository.searchReservations(filter).fold(
             onSuccess = { reservations ->
+                if (fromSheet) {
+                    closeSheet()
+                    appendUserMessage("Search reservations (${filter.describe()})")
+                }
                 cacheReservations(reservations)
                 val summary = if (reservations.isEmpty()) {
                     "No reservations matched ${filter.describe()}."
@@ -923,12 +1059,27 @@ class PmsChatViewModel(
                     attachment = ChatAttachment.ReservationsList(reservations, filter)
                 )
             },
-            onFailure = { err -> appendApiError("getReservations", err) }
+            onFailure = { err ->
+                if (fromSheet && _uiState.value.activeSheet is ActiveSheet.SearchReservations) {
+                    _uiState.update {
+                        it.copy(
+                            sheetError = err.localizedMessage?.takeIf { msg -> msg.isNotBlank() }
+                                ?: "Failed to search reservations."
+                        )
+                    }
+                } else {
+                    appendApiError(
+                        operation = "getReservations",
+                        err = err,
+                        retryAction = ErrorRecoveryAction.RetryReservationSearch(filter)
+                    )
+                }
+            }
         )
     }
 
     fun startGuidedBooking() {
-        if (_uiState.value.isProcessing) return
+        if (_uiState.value.isProcessing || _uiState.value.isSheetSubmitting) return
         closeSheet()
         val selectedPlan = _uiState.value.selectedRatePlan
         val draft = _uiState.value.activeBookingDraft ?: BookingDraft(
@@ -945,28 +1096,26 @@ class PmsChatViewModel(
                 } else {
                     nextPropertyDate(effectiveStart)
                 }
-                val roomTypes = repository.getRoomTypes(
-                    startDate = draft.checkInDate.takeIf { it.isNotBlank() },
-                    endDate = draft.checkOutDate.takeIf { it.isNotBlank() }
-                ).getOrDefault(_uiState.value.cachedRoomTypes)
-                val ratePlans = repository.getRatePlans(
-                    startDate = effectiveStart,
-                    endDate = effectiveEnd
-                ).getOrDefault(_uiState.value.cachedRatePlans)
-                _uiState.update {
-                    it.copy(
-                        cachedRoomTypes = roomTypes,
-                        cachedRatePlans = ratePlans
-                    )
-                }
+                val catalog = fetchBookingCatalog(
+                    roomStartDate = draft.checkInDate.takeIf { it.isNotBlank() },
+                    roomEndDate = draft.checkOutDate.takeIf { it.isNotBlank() },
+                    rateStartDate = effectiveStart,
+                    rateEndDate = effectiveEnd,
+                    forceRefresh = true
+                )
                 appendAssistantMessage(
                     text = "Tell me what you'd like to book in plain language — for example: \"Book a room for 2 people in one bed for tomorrow for 2 nights\" — and I'll check live availability, match the room, and quote the rate.",
                     toolBadge = "Conversational Booking",
                     attachment = ChatAttachment.GuidedBookingCard(
                         draft = draft,
-                        availableRoomTypes = roomTypes,
-                        availableRatePlans = ratePlans
+                        availableRoomTypes = catalog.roomTypes,
+                        availableRatePlans = catalog.ratePlans
                     )
+                )
+                emitBookingCatalogWarningIfNeeded(
+                    catalog = catalog,
+                    startDate = effectiveStart,
+                    endDate = effectiveEnd
                 )
             } finally {
                 _uiState.update { it.copy(isProcessing = false) }
@@ -1036,21 +1185,38 @@ class PmsChatViewModel(
 
     fun submitBookingDraft() {
         val draft = _uiState.value.activeBookingDraft ?: return
-        if (!draft.isReadyToCreate || _uiState.value.isProcessing) return
-        closeSheet()
+        if (!draft.isReadyToCreate || _uiState.value.isProcessing || _uiState.value.isSheetSubmitting) return
+        val fromSheet = _uiState.value.activeSheet is ActiveSheet.GuidedBookingEditor
         viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true) }
+            _uiState.update {
+                it.copy(
+                    isProcessing = true,
+                    isSheetSubmitting = fromSheet,
+                    sheetError = if (fromSheet) null else it.sheetError
+                )
+            }
             try {
-                submitBookingDraftInternal(draft)
+                submitBookingDraftInternal(draft, fromSheet = fromSheet)
             } finally {
-                _uiState.update { it.copy(isProcessing = false) }
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        isSheetSubmitting = false
+                    )
+                }
             }
         }
     }
 
-    private suspend fun submitBookingDraftInternal(draft: BookingDraft) {
+    private suspend fun submitBookingDraftInternal(
+        draft: BookingDraft,
+        fromSheet: Boolean = false
+    ) {
         repository.createReservation(draft).fold(
             onSuccess = { created ->
+                if (fromSheet) {
+                    closeSheet()
+                }
                 cacheReservations(listOf(created))
                 _uiState.update { it.copy(activeBookingDraft = null) }
                 appendAssistantMessage(
@@ -1059,7 +1225,23 @@ class PmsChatViewModel(
                     attachment = ChatAttachment.ReservationDetail(created)
                 )
             },
-            onFailure = { err -> appendApiError("postReservation", err) }
+            onFailure = { err ->
+                if (fromSheet && _uiState.value.activeSheet is ActiveSheet.GuidedBookingEditor) {
+                    _uiState.update {
+                        it.copy(
+                            sheetError = err.localizedMessage?.takeIf { msg -> msg.isNotBlank() }
+                                ?: "Failed to create reservation."
+                        )
+                    }
+                } else {
+                    appendApiError(
+                        operation = "postReservation",
+                        err = err,
+                        retryAction = ErrorRecoveryAction.RetryCreateBooking(draft),
+                        canEditDraft = true
+                    )
+                }
+            }
         )
     }
 
@@ -1114,7 +1296,16 @@ class PmsChatViewModel(
                     )
                 )
             },
-            onFailure = { err -> appendApiError("getRatePlans", err) }
+            onFailure = { err ->
+                appendApiError(
+                    operation = "getRatePlans",
+                    err = err,
+                    retryAction = ErrorRecoveryAction.RetryLoadRatePlans(
+                        startDate = effectiveStart,
+                        endDate = effectiveEnd
+                    )
+                )
+            }
         )
     }
 
@@ -1172,7 +1363,13 @@ class PmsChatViewModel(
                     attachment = ChatAttachment.ReservationDetail(updated)
                 )
             },
-            onFailure = { err -> appendApiError("putReservation (Check-In)", err) }
+            onFailure = { err ->
+                appendApiError(
+                    operation = "putReservation (Check-In)",
+                    err = err,
+                    retryAction = ErrorRecoveryAction.RetryCheckIn(reservationId)
+                )
+            }
         )
     }
 
@@ -1199,7 +1396,13 @@ class PmsChatViewModel(
                     attachment = ChatAttachment.ReservationDetail(updated)
                 )
             },
-            onFailure = { err -> appendApiError("putReservation (Check-Out)", err) }
+            onFailure = { err ->
+                appendApiError(
+                    operation = "putReservation (Check-Out)",
+                    err = err,
+                    retryAction = ErrorRecoveryAction.RetryCheckOut(reservationId)
+                )
+            }
         )
     }
 
@@ -1214,10 +1417,16 @@ class PmsChatViewModel(
         endDate: String?,
         notes: String?
     ) {
-        if (_uiState.value.isProcessing) return
-        closeSheet()
+        if (_uiState.value.isProcessing || _uiState.value.isSheetSubmitting) return
+        val fromSheet = _uiState.value.activeSheet is ActiveSheet.EditReservation
         viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true) }
+            _uiState.update {
+                it.copy(
+                    isProcessing = true,
+                    isSheetSubmitting = fromSheet,
+                    sheetError = if (fromSheet) null else it.sheetError
+                )
+            }
             try {
                 performEditReservation(
                     reservationId = reservationId,
@@ -1228,10 +1437,16 @@ class PmsChatViewModel(
                     guestPhone = guestPhone,
                     startDate = startDate,
                     endDate = endDate,
-                    notes = notes
+                    notes = notes,
+                    fromSheet = fromSheet
                 )
             } finally {
-                _uiState.update { it.copy(isProcessing = false) }
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        isSheetSubmitting = false
+                    )
+                }
             }
         }
     }
@@ -1245,7 +1460,8 @@ class PmsChatViewModel(
         guestPhone: String?,
         startDate: String?,
         endDate: String?,
-        notes: String?
+        notes: String?,
+        fromSheet: Boolean = false
     ) {
         repository.updateReservation(
             reservationId = reservationId,
@@ -1259,6 +1475,9 @@ class PmsChatViewModel(
             notes = notes
         ).fold(
             onSuccess = { updated ->
+                if (fromSheet) {
+                    closeSheet()
+                }
                 cacheReservations(listOf(updated))
                 appendAssistantMessage(
                     text = "Updated reservation #${updated.reservationId} in Cloudbeds.",
@@ -1266,7 +1485,32 @@ class PmsChatViewModel(
                     attachment = ChatAttachment.ReservationDetail(updated)
                 )
             },
-            onFailure = { err -> appendApiError("putReservation", err) }
+            onFailure = { err ->
+                if (fromSheet && _uiState.value.activeSheet is ActiveSheet.EditReservation) {
+                    _uiState.update {
+                        it.copy(
+                            sheetError = err.localizedMessage?.takeIf { msg -> msg.isNotBlank() }
+                                ?: "Failed to save reservation changes."
+                        )
+                    }
+                } else {
+                    appendApiError(
+                        operation = "putReservation",
+                        err = err,
+                        retryAction = ErrorRecoveryAction.RetryEditReservation(
+                            reservationId = reservationId,
+                            status = status,
+                            guestFirstName = guestFirstName,
+                            guestLastName = guestLastName,
+                            guestEmail = guestEmail,
+                            guestPhone = guestPhone,
+                            startDate = startDate,
+                            endDate = endDate,
+                            notes = notes
+                        )
+                    )
+                }
+            }
         )
     }
 
@@ -1295,7 +1539,21 @@ class PmsChatViewModel(
                     attachment = ChatAttachment.RateUpdateConfirmation(rateId, msg)
                 )
             },
-            onFailure = { err -> appendApiError("postRate", err) }
+            onFailure = { err ->
+                appendApiError(
+                    operation = "postRate",
+                    err = err,
+                    retryAction = ErrorRecoveryAction.RetryUpdateRatePlan(
+                        rateId = rateId,
+                        startDate = startDate,
+                        endDate = endDate,
+                        rateAmount = rateAmount,
+                        minLos = minLos,
+                        maxLos = maxLos,
+                        stopSell = stopSell
+                    )
+                )
+            }
         )
     }
 
@@ -1306,20 +1564,32 @@ class PmsChatViewModel(
         description: String?,
         isDeposit: Boolean
     ) {
-        if (_uiState.value.isProcessing) return
-        closeSheet()
+        if (_uiState.value.isProcessing || _uiState.value.isSheetSubmitting) return
+        val fromSheet = _uiState.value.activeSheet is ActiveSheet.ProcessPayment
         viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true) }
+            _uiState.update {
+                it.copy(
+                    isProcessing = true,
+                    isSheetSubmitting = fromSheet,
+                    sheetError = if (fromSheet) null else it.sheetError
+                )
+            }
             try {
                 performProcessPayment(
                     reservationId = reservationId,
                     amount = amount,
                     paymentType = paymentType,
                     description = description,
-                    isDeposit = isDeposit
+                    isDeposit = isDeposit,
+                    fromSheet = fromSheet
                 )
             } finally {
-                _uiState.update { it.copy(isProcessing = false) }
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        isSheetSubmitting = false
+                    )
+                }
             }
         }
     }
@@ -1329,7 +1599,8 @@ class PmsChatViewModel(
         amount: Double,
         paymentType: String,
         description: String?,
-        isDeposit: Boolean
+        isDeposit: Boolean,
+        fromSheet: Boolean = false
     ) {
         repository.processPayment(
             reservationId = reservationId,
@@ -1339,13 +1610,329 @@ class PmsChatViewModel(
             isDeposit = isDeposit
         ).fold(
             onSuccess = { receipt ->
+                if (fromSheet) {
+                    closeSheet()
+                }
                 appendAssistantMessage(
                     text = "Processed ${String.format(Locale.US, "%.2f", receipt.amount)} ${receipt.currency} (${receipt.paymentType}) for reservation #${receipt.reservationId}.",
                     toolBadge = "Cloudbeds · postPayment",
                     attachment = ChatAttachment.PaymentReceiptCard(receipt)
                 )
             },
-            onFailure = { err -> appendApiError("postPayment", err) }
+            onFailure = { err ->
+                if (fromSheet && _uiState.value.activeSheet is ActiveSheet.ProcessPayment) {
+                    _uiState.update {
+                        it.copy(
+                            sheetError = err.localizedMessage?.takeIf { msg -> msg.isNotBlank() }
+                                ?: "Failed to post payment."
+                        )
+                    }
+                } else {
+                    appendApiError(
+                        operation = "postPayment",
+                        err = err,
+                        retryAction = ErrorRecoveryAction.RetryProcessPayment(
+                            reservationId = reservationId,
+                            amount = amount,
+                            paymentType = paymentType,
+                            description = description,
+                            isDeposit = isDeposit
+                        )
+                    )
+                }
+            }
+        )
+    }
+
+    fun retryErrorAction(action: ErrorRecoveryAction) {
+        if (_uiState.value.isProcessing || _uiState.value.isSheetSubmitting) return
+        when (action) {
+            is ErrorRecoveryAction.RetryUserMessage -> {
+                sendUserMessage(action.prompt)
+            }
+
+            is ErrorRecoveryAction.RetryDashboard -> {
+                refreshDashboard(postToChat = true)
+            }
+
+            else -> {
+                viewModelScope.launch {
+                    _uiState.update { it.copy(isProcessing = true) }
+                    try {
+                        when (action) {
+                            is ErrorRecoveryAction.RetryReservationSearch -> {
+                                performReservationSearch(
+                                    filter = action.filter,
+                                    introText = "Retrying Cloudbeds reservation search for ${action.filter.describe()}…"
+                                )
+                            }
+
+                            is ErrorRecoveryAction.RetryGetReservation -> {
+                                repository.getReservationDetails(action.reservationId).fold(
+                                    onSuccess = { reservation ->
+                                        cacheReservations(listOf(reservation))
+                                        if (action.openEditorOnSuccess) {
+                                            openSheet(ActiveSheet.EditReservation(reservation))
+                                        }
+                                        appendAssistantMessage(
+                                            text = "Loaded reservation #${reservation.reservationId} for ${reservation.guestName}.",
+                                            toolBadge = "Cloudbeds · getReservation",
+                                            attachment = ChatAttachment.ReservationDetail(reservation)
+                                        )
+                                    },
+                                    onFailure = { err ->
+                                        appendApiError("getReservation", err, retryAction = action)
+                                    }
+                                )
+                            }
+
+                            is ErrorRecoveryAction.RetryCheckIn -> performCheckIn(action.reservationId)
+
+                            is ErrorRecoveryAction.RetryCheckOut -> performCheckOut(action.reservationId)
+
+                            is ErrorRecoveryAction.RetryEditReservation -> {
+                                performEditReservation(
+                                    reservationId = action.reservationId,
+                                    status = action.status,
+                                    guestFirstName = action.guestFirstName,
+                                    guestLastName = action.guestLastName,
+                                    guestEmail = action.guestEmail,
+                                    guestPhone = action.guestPhone,
+                                    startDate = action.startDate,
+                                    endDate = action.endDate,
+                                    notes = action.notes
+                                )
+                            }
+
+                            is ErrorRecoveryAction.RetryCreateBooking -> {
+                                submitBookingDraftInternal(action.draft)
+                            }
+
+                            is ErrorRecoveryAction.RetryLoadRatePlans -> {
+                                performLoadRatePlans(
+                                    introText = "Retrying rate plans lookup…",
+                                    startDate = action.startDate,
+                                    endDate = action.endDate
+                                )
+                            }
+
+                            is ErrorRecoveryAction.RetryUpdateRatePlan -> {
+                                performUpdateRatePlan(
+                                    rateId = action.rateId,
+                                    startDate = action.startDate,
+                                    endDate = action.endDate,
+                                    rateAmount = action.rateAmount,
+                                    minLos = action.minLos,
+                                    maxLos = action.maxLos,
+                                    stopSell = action.stopSell
+                                )
+                            }
+
+                            is ErrorRecoveryAction.RetryProcessPayment -> {
+                                performProcessPayment(
+                                    reservationId = action.reservationId,
+                                    amount = action.amount,
+                                    paymentType = action.paymentType,
+                                    description = action.description,
+                                    isDeposit = action.isDeposit
+                                )
+                            }
+
+                            ErrorRecoveryAction.RetryPropertyInfo -> {
+                                repository.getPropertyDetails().fold(
+                                    onSuccess = { prop ->
+                                        _uiState.update {
+                                            it.copy(connectionStatus = it.connectionStatus.copy(property = prop))
+                                        }
+                                        appendAssistantMessage(
+                                            text = "${prop.propertyName} (Property ID: ${prop.propertyId}) • Currency: ${prop.currencyCode} (${prop.currencySymbol}) • Timezone: ${prop.timezone.ifBlank { "Default" }}",
+                                            toolBadge = "Cloudbeds · getHotelDetails"
+                                        )
+                                    },
+                                    onFailure = { err ->
+                                        appendApiError("getHotelDetails", err, retryAction = action)
+                                    }
+                                )
+                            }
+
+                            is ErrorRecoveryAction.RetryMcpTool -> {
+                                val args = runCatching {
+                                    if (action.argsJson.isBlank()) JSONObject() else JSONObject(action.argsJson)
+                                }.getOrDefault(JSONObject())
+                                repository.invokeMcpTool(action.toolName, args).fold(
+                                    onSuccess = { resultText ->
+                                        appendAssistantMessage(
+                                            text = "Executed Cloudbeds MCP tool `${action.toolName}`.",
+                                            toolBadge = "MCP · ${action.toolName}",
+                                            attachment = ChatAttachment.McpOutputCard(action.toolName, resultText)
+                                        )
+                                    },
+                                    onFailure = { err ->
+                                        appendApiError("MCP ${action.toolName}", err, retryAction = action)
+                                    }
+                                )
+                            }
+
+                            is ErrorRecoveryAction.RetryStreamReply -> {
+                                _uiState.update { state ->
+                                    state.copy(
+                                        messages = state.messages.map {
+                                            if (it.id == action.messageId) {
+                                                it.copy(isStreaming = true, attachment = null)
+                                            } else {
+                                                it
+                                            }
+                                        }
+                                    )
+                                }
+                                streamReplyToMessage(
+                                    msgId = action.messageId,
+                                    originalUserText = action.originalUserText,
+                                    fallbackText = action.fallbackText
+                                )
+                            }
+
+                            is ErrorRecoveryAction.RetryBookingCatalog -> {
+                                val start = action.startDate?.takeIf { it.isNotBlank() } ?: currentPropertyDate()
+                                val end = action.endDate?.takeIf { it.isNotBlank() && it > start }
+                                    ?: nextPropertyDate(start)
+                                val catalog = fetchBookingCatalog(
+                                    roomStartDate = action.startDate?.takeIf { it.isNotBlank() },
+                                    roomEndDate = action.endDate?.takeIf { it.isNotBlank() },
+                                    rateStartDate = start,
+                                    rateEndDate = end,
+                                    forceRefresh = true
+                                )
+                                _uiState.update { state ->
+                                    val updatedMessages = state.messages.map { msg ->
+                                        if (msg.attachment is ChatAttachment.GuidedBookingCard) {
+                                            msg.copy(
+                                                attachment = msg.attachment.copy(
+                                                    availableRoomTypes = catalog.roomTypes,
+                                                    availableRatePlans = catalog.ratePlans
+                                                )
+                                            )
+                                        } else {
+                                            msg
+                                        }
+                                    }
+                                    state.copy(messages = updatedMessages)
+                                }
+                                if (catalog.hasFailures) {
+                                    emitBookingCatalogWarningIfNeeded(
+                                        catalog = catalog,
+                                        startDate = start,
+                                        endDate = end
+                                    )
+                                } else {
+                                    appendAssistantMessage(
+                                        text = "Loaded ${catalog.roomTypes.size} room type(s) and ${catalog.ratePlans.size} rate plan(s) from Cloudbeds.",
+                                        toolBadge = "Cloudbeds · Catalog Synced"
+                                    )
+                                }
+                            }
+
+                            is ErrorRecoveryAction.RetryUserMessage,
+                            ErrorRecoveryAction.RetryDashboard -> Unit
+                        }
+                    } finally {
+                        _uiState.update { it.copy(isProcessing = false) }
+                    }
+                }
+            }
+        }
+    }
+
+    private data class BookingCatalogResult(
+        val roomTypes: List<RoomTypeInfo>,
+        val ratePlans: List<RatePlan>,
+        val roomTypesError: String? = null,
+        val ratePlansError: String? = null
+    ) {
+        val hasFailures: Boolean get() = roomTypesError != null || ratePlansError != null
+    }
+
+    private suspend fun fetchBookingCatalog(
+        roomStartDate: String?,
+        roomEndDate: String?,
+        rateStartDate: String,
+        rateEndDate: String,
+        forceRefresh: Boolean
+    ): BookingCatalogResult {
+        val currentState = _uiState.value
+        var roomTypesError: String? = null
+        val roomTypes = if (forceRefresh || currentState.cachedRoomTypes.isEmpty()) {
+            repository.getRoomTypes(
+                startDate = roomStartDate,
+                endDate = roomEndDate
+            ).fold(
+                onSuccess = { fetched ->
+                    _uiState.update { it.copy(cachedRoomTypes = fetched) }
+                    fetched
+                },
+                onFailure = { err ->
+                    Log.e(TAG, "Room types lookup failed", err)
+                    roomTypesError = err.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Unable to load room types."
+                    currentState.cachedRoomTypes
+                }
+            )
+        } else {
+            currentState.cachedRoomTypes
+        }
+
+        var ratePlansError: String? = null
+        val ratePlans = if (forceRefresh || currentState.cachedRatePlans.isEmpty()) {
+            repository.getRatePlans(
+                startDate = rateStartDate,
+                endDate = rateEndDate
+            ).fold(
+                onSuccess = { fetched ->
+                    _uiState.update { it.copy(cachedRatePlans = fetched) }
+                    fetched
+                },
+                onFailure = { err ->
+                    Log.e(TAG, "Rate plans lookup failed", err)
+                    ratePlansError = err.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Unable to load rate plans."
+                    currentState.cachedRatePlans
+                }
+            )
+        } else {
+            currentState.cachedRatePlans
+        }
+
+        return BookingCatalogResult(
+            roomTypes = roomTypes,
+            ratePlans = ratePlans,
+            roomTypesError = roomTypesError,
+            ratePlansError = ratePlansError
+        )
+    }
+
+    private fun emitBookingCatalogWarningIfNeeded(
+        catalog: BookingCatalogResult,
+        startDate: String?,
+        endDate: String?
+    ) {
+        if (!catalog.hasFailures) return
+        val details = listOfNotNull(
+            catalog.roomTypesError?.let { "Room types: $it" },
+            catalog.ratePlansError?.let { "Rate plans: $it" }
+        ).joinToString(" • ")
+        appendAssistantMessage(
+            text = "Some live room or rate options could not be loaded from Cloudbeds.",
+            toolBadge = "Cloudbeds Warning",
+            attachment = ChatAttachment.ErrorNotice(
+                title = "Room & Rate Lookup Warning",
+                message = "$details. Tap Retry to refresh availability or Edit Draft to enter details manually.",
+                retryAction = ErrorRecoveryAction.RetryBookingCatalog(
+                    startDate = startDate,
+                    endDate = endDate
+                ),
+                retryLabel = "Retry",
+                canEditDraft = true
+            )
         )
     }
 
@@ -1391,14 +1978,23 @@ class PmsChatViewModel(
         }
     }
 
-    private fun appendApiError(operation: String, err: Throwable) {
+    private fun appendApiError(
+        operation: String,
+        err: Throwable,
+        retryAction: ErrorRecoveryAction? = null,
+        retryLabel: String = "Retry",
+        canEditDraft: Boolean = false
+    ) {
         val msg = err.localizedMessage ?: "Cloudbeds API request failed."
         appendAssistantMessage(
             text = "Cloudbeds $operation returned an error.",
             toolBadge = "Cloudbeds Error",
             attachment = ChatAttachment.ErrorNotice(
                 title = "$operation Failed",
-                message = msg
+                message = msg,
+                retryAction = retryAction,
+                retryLabel = retryLabel,
+                canEditDraft = canEditDraft
             )
         )
     }

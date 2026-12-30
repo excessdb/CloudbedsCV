@@ -41,7 +41,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,11 +64,11 @@ fun AdminSettingsSheet(
     onRemoveKeywordRule: (String) -> Unit,
     onResetDefaults: () -> Unit
 ) {
-    var knowledgeDraft by remember(settings.propertyKnowledgeSource) {
+    var knowledgeDraft by rememberSaveable(settings.propertyKnowledgeSource) {
         mutableStateOf(settings.propertyKnowledgeSource)
     }
-    var newTrigger by remember { mutableStateOf("") }
-    var newReply by remember { mutableStateOf("") }
+    var newTrigger by rememberSaveable { mutableStateOf("") }
+    var newReply by rememberSaveable { mutableStateOf("") }
 
     ModalBottomSheet(
         onDismissRequest = {

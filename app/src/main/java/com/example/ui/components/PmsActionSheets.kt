@@ -12,14 +12,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -36,12 +40,13 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -61,15 +66,30 @@ import com.example.ui.theme.TerracottaRed
 @Composable
 fun SearchReservationsSheet(
     onDismiss: () -> Unit,
-    onSearch: (ReservationSearchFilter) -> Unit
+    onSearch: (ReservationSearchFilter) -> Unit,
+    isSubmitting: Boolean = false,
+    errorMessage: String? = null,
+    onCheckConnection: () -> Unit = {}
 ) {
     BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var guestName by remember { mutableStateOf("") }
-    var reservationId by remember { mutableStateOf("") }
-    var checkInFrom by remember { mutableStateOf("") }
-    var checkInTo by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("") }
+    var guestName by rememberSaveable { mutableStateOf("") }
+    var reservationId by rememberSaveable { mutableStateOf("") }
+    var checkInFrom by rememberSaveable { mutableStateOf("") }
+    var checkInTo by rememberSaveable { mutableStateOf("") }
+    var status by rememberSaveable { mutableStateOf("") }
+
+    val submitSearch = {
+        onSearch(
+            ReservationSearchFilter(
+                guestName = guestName.trim(),
+                reservationId = reservationId.trim(),
+                checkInFrom = checkInFrom.trim(),
+                checkInTo = checkInTo.trim(),
+                status = status
+            )
+        )
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -83,6 +103,16 @@ fun SearchReservationsSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             SheetHeader(title = "Search Cloudbeds Reservations", onDismiss = onDismiss)
+
+            if (!errorMessage.isNullOrBlank()) {
+                SheetInlineErrorBanner(
+                    title = "Could not search reservations",
+                    message = "$errorMessage Your search filters are still here.",
+                    isBusy = isSubmitting,
+                    onRetry = submitSearch,
+                    onCheckConnection = onCheckConnection
+                )
+            }
 
             OutlinedTextField(
                 value = guestName,
@@ -149,22 +179,23 @@ fun SearchReservationsSheet(
 
             Spacer(modifier = Modifier.height(4.dp))
             Button(
-                onClick = {
-                    onSearch(
-                        ReservationSearchFilter(
-                            guestName = guestName.trim(),
-                            reservationId = reservationId.trim(),
-                            checkInFrom = checkInFrom.trim(),
-                            checkInTo = checkInTo.trim(),
-                            status = status
-                        )
-                    )
-                },
+                onClick = submitSearch,
+                enabled = !isSubmitting,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("execute_search_button")
             ) {
-                Text("Search Reservations")
+                if (isSubmitting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Searching…")
+                } else {
+                    Text("Search Reservations")
+                }
             }
             Spacer(modifier = Modifier.height(16.dp))
         }
@@ -185,18 +216,34 @@ fun EditReservationSheet(
         startDate: String?,
         endDate: String?,
         notes: String?
-    ) -> Unit
+    ) -> Unit,
+    isSubmitting: Boolean = false,
+    errorMessage: String? = null,
+    onCheckConnection: () -> Unit = {}
 ) {
     BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var firstName by remember { mutableStateOf(reservation.guestFirstName) }
-    var lastName by remember { mutableStateOf(reservation.guestLastName) }
-    var email by remember { mutableStateOf(reservation.guestEmail) }
-    var phone by remember { mutableStateOf(reservation.guestPhone) }
-    var startDate by remember { mutableStateOf(reservation.checkInDate) }
-    var endDate by remember { mutableStateOf(reservation.checkOutDate) }
-    var status by remember { mutableStateOf(reservation.status.apiValue) }
-    var notes by remember { mutableStateOf(reservation.notes) }
+    var firstName by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.guestFirstName) }
+    var lastName by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.guestLastName) }
+    var email by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.guestEmail) }
+    var phone by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.guestPhone) }
+    var startDate by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.checkInDate) }
+    var endDate by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.checkOutDate) }
+    var status by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.status.apiValue) }
+    var notes by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.notes) }
+
+    val submitEdit = {
+        onSave(
+            status.takeIf { it.isNotBlank() && it != ReservationStatus.UNKNOWN.apiValue },
+            firstName.takeIf { it.isNotBlank() },
+            lastName.takeIf { it.isNotBlank() },
+            email.takeIf { it.isNotBlank() },
+            phone.takeIf { it.isNotBlank() },
+            startDate.takeIf { it.isNotBlank() },
+            endDate.takeIf { it.isNotBlank() },
+            notes.takeIf { it.isNotBlank() }
+        )
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -211,20 +258,34 @@ fun EditReservationSheet(
         ) {
             SheetHeader(title = "Edit Reservation #${reservation.reservationId}", onDismiss = onDismiss)
 
+            if (!errorMessage.isNullOrBlank()) {
+                SheetInlineErrorBanner(
+                    title = "Could not save changes",
+                    message = "$errorMessage Your edits are still here.",
+                    isBusy = isSubmitting,
+                    onRetry = submitEdit,
+                    onCheckConnection = onCheckConnection
+                )
+            }
+
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = firstName,
                     onValueChange = { firstName = it },
                     label = { Text("First Name") },
                     singleLine = true,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("edit_first_name_input")
                 )
                 OutlinedTextField(
                     value = lastName,
                     onValueChange = { lastName = it },
                     label = { Text("Last Name") },
                     singleLine = true,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("edit_last_name_input")
                 )
             }
             OutlinedTextField(
@@ -232,14 +293,18 @@ fun EditReservationSheet(
                 onValueChange = { email = it },
                 label = { Text("Guest Email") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("edit_guest_email_input")
             )
             OutlinedTextField(
                 value = phone,
                 onValueChange = { phone = it },
                 label = { Text("Guest Phone") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("edit_guest_phone_input")
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
@@ -247,14 +312,18 @@ fun EditReservationSheet(
                     onValueChange = { startDate = it },
                     label = { Text("Check-in (YYYY-MM-DD)") },
                     singleLine = true,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("edit_start_date_input")
                 )
                 OutlinedTextField(
                     value = endDate,
                     onValueChange = { endDate = it },
                     label = { Text("Check-out (YYYY-MM-DD)") },
                     singleLine = true,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("edit_end_date_input")
                 )
             }
 
@@ -273,7 +342,8 @@ fun EditReservationSheet(
                     FilterChip(
                         selected = status == st.apiValue,
                         onClick = { status = st.apiValue },
-                        label = { Text(st.displayLabel) }
+                        label = { Text(st.displayLabel) },
+                        modifier = Modifier.testTag("edit_status_chip_${st.apiValue}")
                     )
                 }
             }
@@ -283,27 +353,29 @@ fun EditReservationSheet(
                 onValueChange = { notes = it },
                 label = { Text("Reservation Notes") },
                 minLines = 2,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("edit_notes_input")
             )
 
             Button(
-                onClick = {
-                    onSave(
-                        status.takeIf { it.isNotBlank() && it != ReservationStatus.UNKNOWN.apiValue },
-                        firstName.takeIf { it.isNotBlank() },
-                        lastName.takeIf { it.isNotBlank() },
-                        email.takeIf { it.isNotBlank() },
-                        phone.takeIf { it.isNotBlank() },
-                        startDate.takeIf { it.isNotBlank() },
-                        endDate.takeIf { it.isNotBlank() },
-                        notes.takeIf { it.isNotBlank() }
-                    )
-                },
+                onClick = submitEdit,
+                enabled = !isSubmitting,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("save_reservation_edit_button")
             ) {
-                Text("Save Changes to Cloudbeds")
+                if (isSubmitting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Saving to Cloudbeds…")
+                } else {
+                    Text("Save Changes to Cloudbeds")
+                }
             }
             Spacer(modifier = Modifier.height(16.dp))
         }
@@ -318,23 +390,26 @@ fun GuidedBookingEditorSheet(
     ratePlans: List<RatePlan>,
     onDismiss: () -> Unit,
     onSaveDraft: (BookingDraft) -> Unit,
-    onSubmitBooking: (BookingDraft) -> Unit
+    onSubmitBooking: (BookingDraft) -> Unit,
+    isSubmitting: Boolean = false,
+    errorMessage: String? = null,
+    onCheckConnection: () -> Unit = {}
 ) {
     BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var firstName by remember { mutableStateOf(initialDraft.guestFirstName) }
-    var lastName by remember { mutableStateOf(initialDraft.guestLastName) }
-    var email by remember { mutableStateOf(initialDraft.guestEmail) }
-    var phone by remember { mutableStateOf(initialDraft.guestPhone) }
-    var checkIn by remember { mutableStateOf(initialDraft.checkInDate) }
-    var checkOut by remember { mutableStateOf(initialDraft.checkOutDate) }
-    var adultsText by remember { mutableStateOf(initialDraft.adults.toString()) }
-    var childrenText by remember { mutableStateOf(initialDraft.children.toString()) }
-    var selectedRoomId by remember { mutableStateOf(initialDraft.roomTypeId) }
-    var selectedRoomName by remember { mutableStateOf(initialDraft.roomTypeName) }
-    var selectedRateId by remember { mutableStateOf(initialDraft.ratePlanId) }
-    var selectedRateName by remember { mutableStateOf(initialDraft.ratePlanName) }
-    var notes by remember { mutableStateOf(initialDraft.notes) }
+    var firstName by rememberSaveable { mutableStateOf(initialDraft.guestFirstName) }
+    var lastName by rememberSaveable { mutableStateOf(initialDraft.guestLastName) }
+    var email by rememberSaveable { mutableStateOf(initialDraft.guestEmail) }
+    var phone by rememberSaveable { mutableStateOf(initialDraft.guestPhone) }
+    var checkIn by rememberSaveable { mutableStateOf(initialDraft.checkInDate) }
+    var checkOut by rememberSaveable { mutableStateOf(initialDraft.checkOutDate) }
+    var adultsText by rememberSaveable { mutableStateOf(initialDraft.adults.toString()) }
+    var childrenText by rememberSaveable { mutableStateOf(initialDraft.children.toString()) }
+    var selectedRoomId by rememberSaveable { mutableStateOf(initialDraft.roomTypeId) }
+    var selectedRoomName by rememberSaveable { mutableStateOf(initialDraft.roomTypeName) }
+    var selectedRateId by rememberSaveable { mutableStateOf(initialDraft.ratePlanId) }
+    var selectedRateName by rememberSaveable { mutableStateOf(initialDraft.ratePlanName) }
+    var notes by rememberSaveable { mutableStateOf(initialDraft.notes) }
 
     fun buildCurrentDraft(): BookingDraft = initialDraft.copy(
         guestFirstName = firstName.trim(),
@@ -365,20 +440,35 @@ fun GuidedBookingEditorSheet(
         ) {
             SheetHeader(title = "New Reservation Details", onDismiss = onDismiss)
 
+            if (!errorMessage.isNullOrBlank()) {
+                val retryDraft = buildCurrentDraft()
+                SheetInlineErrorBanner(
+                    title = "Could not create booking",
+                    message = "$errorMessage Your booking details are still here.",
+                    isBusy = isSubmitting || !retryDraft.isReadyToCreate,
+                    onRetry = { onSubmitBooking(buildCurrentDraft()) },
+                    onCheckConnection = onCheckConnection
+                )
+            }
+
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = firstName,
                     onValueChange = { firstName = it },
                     label = { Text("First Name *") },
                     singleLine = true,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("booking_first_name_input")
                 )
                 OutlinedTextField(
                     value = lastName,
                     onValueChange = { lastName = it },
                     label = { Text("Last Name *") },
                     singleLine = true,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("booking_last_name_input")
                 )
             }
             OutlinedTextField(
@@ -386,7 +476,9 @@ fun GuidedBookingEditorSheet(
                 onValueChange = { email = it },
                 label = { Text("Guest Email *") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("booking_guest_email_input")
             )
             OutlinedTextField(
                 value = phone,
@@ -504,18 +596,29 @@ fun GuidedBookingEditorSheet(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
                     onClick = { onSaveDraft(currentDraft) },
+                    enabled = !isSubmitting,
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Update Draft")
                 }
                 Button(
                     onClick = { onSubmitBooking(currentDraft) },
-                    enabled = currentDraft.isReadyToCreate,
+                    enabled = currentDraft.isReadyToCreate && !isSubmitting,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("sheet_create_booking_button")
                 ) {
-                    Text("Create Booking")
+                    if (isSubmitting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Creating…")
+                    } else {
+                        Text("Create Booking")
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
@@ -534,21 +637,41 @@ fun ProcessPaymentSheet(
         paymentType: String,
         description: String?,
         isDeposit: Boolean
-    ) -> Unit
+    ) -> Unit,
+    isSubmitting: Boolean = false,
+    errorMessage: String? = null,
+    onCheckConnection: () -> Unit = {}
 ) {
     BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var reservationId by remember { mutableStateOf(reservation?.reservationId.orEmpty()) }
-    var amountText by remember {
+    var reservationId by rememberSaveable(reservation?.reservationId) {
+        mutableStateOf(reservation?.reservationId.orEmpty())
+    }
+    var amountText by rememberSaveable(reservation?.reservationId) {
         mutableStateOf(
             reservation?.balanceDue?.takeIf { it > 0.0 }?.let {
                 String.format(java.util.Locale.US, "%.2f", it)
             }.orEmpty()
         )
     }
-    var paymentType by remember { mutableStateOf("visa") }
-    var note by remember { mutableStateOf("") }
-    var isDeposit by remember { mutableStateOf(false) }
+    var paymentType by rememberSaveable(reservation?.reservationId) { mutableStateOf("visa") }
+    var note by rememberSaveable(reservation?.reservationId) { mutableStateOf("") }
+    var isDeposit by rememberSaveable(reservation?.reservationId) { mutableStateOf(false) }
+
+    val parsedAmount = amountText.toDoubleOrNull()
+    val canSubmit = reservationId.isNotBlank() && parsedAmount != null && parsedAmount > 0.0
+    val submitPayment = {
+        val amt = amountText.toDoubleOrNull()
+        if (reservationId.isNotBlank() && amt != null && amt > 0.0) {
+            onSubmitPayment(
+                reservationId.trim(),
+                amt,
+                paymentType,
+                note.trim().takeIf { it.isNotBlank() },
+                isDeposit
+            )
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -562,6 +685,16 @@ fun ProcessPaymentSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             SheetHeader(title = "Process Cloudbeds Payment", onDismiss = onDismiss)
+
+            if (!errorMessage.isNullOrBlank()) {
+                SheetInlineErrorBanner(
+                    title = "Could not post payment",
+                    message = "$errorMessage Your payment details are still here.",
+                    isBusy = isSubmitting || !canSubmit,
+                    onRetry = submitPayment,
+                    onCheckConnection = onCheckConnection
+                )
+            }
 
             OutlinedTextField(
                 value = reservationId,
@@ -606,7 +739,8 @@ fun ProcessPaymentSheet(
                 Text("Mark as Booking Deposit", style = MaterialTheme.typography.bodyMedium)
                 Switch(
                     checked = isDeposit,
-                    onCheckedChange = { isDeposit = it }
+                    onCheckedChange = { isDeposit = it },
+                    modifier = Modifier.testTag("payment_deposit_switch")
                 )
             }
 
@@ -615,28 +749,29 @@ fun ProcessPaymentSheet(
                 onValueChange = { note = it },
                 label = { Text("Reconciliation Note / Reference") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("payment_note_input")
             )
 
-            val parsedAmount = amountText.toDoubleOrNull()
             Button(
-                onClick = {
-                    if (reservationId.isNotBlank() && parsedAmount != null && parsedAmount > 0.0) {
-                        onSubmitPayment(
-                            reservationId.trim(),
-                            parsedAmount,
-                            paymentType,
-                            note.trim().takeIf { it.isNotBlank() },
-                            isDeposit
-                        )
-                    }
-                },
-                enabled = reservationId.isNotBlank() && parsedAmount != null && parsedAmount > 0.0,
+                onClick = submitPayment,
+                enabled = canSubmit && !isSubmitting,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("submit_payment_button")
             ) {
-                Text("Post Payment to Cloudbeds")
+                if (isSubmitting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Posting Payment…")
+                } else {
+                    Text("Post Payment to Cloudbeds")
+                }
             }
             Spacer(modifier = Modifier.height(16.dp))
         }
@@ -649,11 +784,15 @@ fun ConnectionStatusSheet(
     status: CloudbedsConnectionStatus,
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
-    onApplyPropertyId: (String) -> Unit = {}
+    onApplyPropertyId: (String) -> Unit = {},
+    isRefreshing: Boolean = false,
+    refreshError: String? = null
 ) {
     BackHandler { onDismiss() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var propertyIdInput by remember(status.overridePropertyId) { mutableStateOf(status.overridePropertyId) }
+    var propertyIdInput by rememberSaveable(status.overridePropertyId) {
+        mutableStateOf(status.overridePropertyId)
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -667,6 +806,19 @@ fun ConnectionStatusSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             SheetHeader(title = "Cloudbeds PMS & MCP Status", onDismiss = onDismiss)
+
+            if (!refreshError.isNullOrBlank()) {
+                SheetInlineErrorBanner(
+                    title = "Connection sync failed",
+                    message = refreshError,
+                    retryLabel = "Retry Sync",
+                    isBusy = isRefreshing,
+                    onRetry = onRefresh,
+                    onCheckConnection = null,
+                    bannerTestTag = "connection_sync_error_banner",
+                    retryTestTag = "connection_retry_sync_button"
+                )
+            }
 
             Surface(
                 shape = MaterialTheme.shapes.small,
@@ -789,14 +941,24 @@ fun ConnectionStatusSheet(
                 }
                 OutlinedButton(
                     onClick = onRefresh,
+                    enabled = !isRefreshing,
                     modifier = Modifier.testTag("refresh_mcp_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = null
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Sync")
+                    if (isRefreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Syncing…")
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = null
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Sync")
+                    }
                 }
             }
 
@@ -829,6 +991,90 @@ fun ConnectionStatusSheet(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SheetInlineErrorBanner(
+    title: String,
+    message: String,
+    isBusy: Boolean,
+    onRetry: () -> Unit,
+    onCheckConnection: (() -> Unit)?,
+    retryLabel: String = "Retry",
+    bannerTestTag: String = "sheet_inline_error_banner",
+    retryTestTag: String = "sheet_error_retry_button",
+    connectionTestTag: String = "sheet_error_connection_button"
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.errorContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(bannerTestTag)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ErrorOutline,
+                    contentDescription = "Error",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onRetry,
+                    enabled = !isBusy,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    ),
+                    modifier = Modifier.testTag(retryTestTag)
+                ) {
+                    Text(retryLabel)
+                }
+                if (onCheckConnection != null) {
+                    OutlinedButton(
+                        onClick = onCheckConnection,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer
+                        ),
+                        modifier = Modifier.testTag(connectionTestTag)
+                    ) {
+                        Text("Check Connection")
+                    }
+                }
+            }
         }
     }
 }
