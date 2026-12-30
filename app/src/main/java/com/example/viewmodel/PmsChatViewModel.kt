@@ -179,7 +179,9 @@ class PmsChatViewModel(
             try {
                 repository.getDailyDashboard(today).fold(
                     onSuccess = { summary ->
-                        cacheReservations(summary.upcomingCheckIns)
+                        cacheReservations(
+                            summary.upcomingCheckIns + summary.departures + summary.inHouseGuests
+                        )
                         val resolvedProp = repository.getCachedProperty()
                         _uiState.update {
                             it.copy(
@@ -565,7 +567,9 @@ class PmsChatViewModel(
                 val today = currentPropertyDate()
                 repository.getDailyDashboard(today).fold(
                     onSuccess = { summary ->
-                        cacheReservations(summary.upcomingCheckIns)
+                        cacheReservations(
+                            summary.upcomingCheckIns + summary.departures + summary.inHouseGuests
+                        )
                         _uiState.update {
                             it.copy(
                                 dashboardSummary = summary,
@@ -1339,6 +1343,7 @@ class PmsChatViewModel(
             isDeposit = isDeposit
         ).fold(
             onSuccess = { receipt ->
+                refreshDashboard(postToChat = false)
                 appendAssistantMessage(
                     text = "Processed ${String.format(Locale.US, "%.2f", receipt.amount)} ${receipt.currency} (${receipt.paymentType}) for reservation #${receipt.reservationId}.",
                     toolBadge = "Cloudbeds · postPayment",

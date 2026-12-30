@@ -229,8 +229,28 @@ class CloudbedsApiClient(
                 )
             }
 
+            // 5. Always fetch today's departures if previous queries didn't fail terminally
+            val inHouseErr = inHouseResult.exceptionOrNull()
+            val inHouseHardFailure = inHouseErr is CloudbedsHttpException &&
+                (inHouseErr.isTerminal || inHouseErr.httpCode == 401 || inHouseErr.httpCode == 429)
+            val todayDeparturesResult = if (dashHardFailure || arrivalsHardFailure || inHouseHardFailure) {
+                Result.failure(inHouseErr ?: arrivalsErr ?: dashErr!!)
+            } else {
+                getReservations(
+                    filter = ReservationSearchFilter(
+                        checkOutFrom = todayDate,
+                        checkOutTo = todayDate
+                    ),
+                    propertyId = effectivePropertyId
+                )
+            }
+
             // Surface root failure only if getDashboard failed AND fallback reservation endpoints also failed
-            if (dashboardResult.isFailure && todayArrivalsResult.isFailure && inHouseResult.isFailure) {
+            if (dashboardResult.isFailure &&
+                todayArrivalsResult.isFailure &&
+                inHouseResult.isFailure &&
+                todayDeparturesResult.isFailure
+            ) {
                 val primaryMsg = dashboardResult.exceptionOrNull()?.message.orEmpty()
                 val arrivalsMsg = todayArrivalsResult.exceptionOrNull()?.message.orEmpty()
                 val propMsg = propAttempt?.exceptionOrNull()?.message.orEmpty()
@@ -247,6 +267,31 @@ class CloudbedsApiClient(
 
             val todayArrivals = todayArrivalsResult.getOrDefault(emptyList())
             val inHouseReservations = inHouseResult.getOrDefault(emptyList())
+            val todayDepartures = todayDeparturesResult.getOrDefault(emptyList())
+
+            val inHouseGuests = inHouseReservations
+                .filter {
+                    it.status != ReservationStatus.CANCELED &&
+                        it.status != ReservationStatus.NO_SHOW &&
+                        it.status != ReservationStatus.CHECKED_OUT
+                }
+                .sortedBy { it.guestName }
+
+            val departures = todayDepartures
+                .filter {
+                    it.status != ReservationStatus.CANCELED &&
+                        it.status != ReservationStatus.NO_SHOW
+                }
+                .sortedWith(
+                    compareBy<ReservationSummary> {
+                        when (it.status) {
+                            ReservationStatus.CHECKED_IN -> 0
+                            ReservationStatus.CONFIRMED, ReservationStatus.PENDING -> 1
+                            ReservationStatus.CHECKED_OUT -> 2
+                            else -> 3
+                        }
+                    }.thenBy { it.guestName }
+                )
 
             val occupiedFromDash = dashboardJson.optIntCompat(
                 "roomsOccupied",
@@ -254,7 +299,7 @@ class CloudbedsApiClient(
                 "occupied",
                 "inHouseCount",
                 "inHouse"
-            ) ?: inHouseReservations.size
+            ) ?: inHouseGuests.size
 
             val totalRooms = dashboardJson.optIntCompat("totalRooms", "roomsTotal")
                 ?.takeIf { it > 0 }
@@ -300,33 +345,21 @@ class CloudbedsApiClient(
                 "arrivalsToday",
                 "arrivalCount",
                 "arrivals"
-            ) ?: todayArrivals.count {
-                it.status == ReservationStatus.CONFIRMED ||
-                    it.status == ReservationStatus.PENDING ||
-                    it.status == ReservationStatus.CHECKED_IN
-            }
+            ) ?: upcomingCheckIns.size
 
             val departuresCount = dashboardJson.optIntCompat(
                 "departures",
                 "departuresToday",
                 "departureCount",
                 "departuresConfirmed"
-            ) ?: getReservations(
-                filter = ReservationSearchFilter(
-                    checkOutFrom = todayDate,
-                    checkOutTo = todayDate
-                ),
-                propertyId = effectivePropertyId
-            ).getOrDefault(emptyList()).count {
-                it.status != ReservationStatus.CANCELED && it.status != ReservationStatus.NO_SHOW
-            }
+            ) ?: departures.size
 
             val inHouseCount = dashboardJson.optIntCompat(
                 "inHouse",
                 "inHouseCount",
                 "inHouseGuests",
                 "stayoversToday"
-            ) ?: inHouseReservations.size
+            ) ?: inHouseGuests.size
 
             DailyDashboardSummary(
                 dateLabel = todayDate,
@@ -337,7 +370,9 @@ class CloudbedsApiClient(
                 inHouseCount = inHouseCount,
                 arrivalsCount = arrivalsCount,
                 departuresCount = departuresCount,
-                upcomingCheckIns = upcomingCheckIns
+                upcomingCheckIns = upcomingCheckIns,
+                departures = departures,
+                inHouseGuests = inHouseGuests
             )
         }
     }

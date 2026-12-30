@@ -142,6 +142,73 @@ class CloudbedsApiClientTest {
         assertEquals(1, summary.departuresCount)
         assertEquals(1, summary.upcomingCheckIns.size)
         assertEquals("R-10", summary.upcomingCheckIns.first().reservationId)
+        assertEquals(1, summary.departures.size)
+        assertEquals("R-03", summary.departures.first().reservationId)
+        assertEquals(2, summary.inHouseGuests.size)
+        assertEquals(listOf("R-01", "R-02"), summary.inHouseGuests.map { it.reservationId })
+    }
+
+    @Test
+    fun `getDailyDashboardSummary always fetches departures, excludes canceled and no-show, and returns sorted queues`() = runBlocking {
+        val requestedUrls = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                requestedUrls += url
+                when {
+                    url.contains("getDashboard") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":{"occupiedRooms":2,"totalRooms":10,"availableRooms":8,"percentageOccupied":20.0,"arrivalsToday":2,"departuresToday":2,"inHouseCount":2}}"""
+                    )
+                    url.contains("getRooms") -> jsonResponse(req, 200, """{"success":true,"data":[]}""")
+                    url.contains("checkInFrom=") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[
+                            {"reservationID":"A-2","guestName":"Zara West","status":"checked_in","startDate":"2026-12-29","endDate":"2026-12-31"},
+                            {"reservationID":"A-1","guestName":"Liam Ortiz","status":"confirmed","startDate":"2026-12-29","endDate":"2026-12-30"},
+                            {"reservationID":"A-3","guestName":"Canceled Guest","status":"canceled","startDate":"2026-12-29","endDate":"2026-12-30"}
+                        ]}"""
+                    )
+                    url.contains("status=checked_in") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[
+                            {"reservationID":"IH-2","guestName":"Marcus Vance","status":"checked_in","startDate":"2026-12-27","endDate":"2026-12-30","roomName":"214"},
+                            {"reservationID":"IH-1","guestName":"Elena Rostova","status":"checked_in","startDate":"2026-12-26","endDate":"2026-12-29","roomName":"402","balance":240.0}
+                        ]}"""
+                    )
+                    url.contains("checkOutFrom=") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[
+                            {"reservationID":"D-4","guestName":"No Show Guest","status":"no_show","startDate":"2026-12-28","endDate":"2026-12-29"},
+                            {"reservationID":"D-3","guestName":"Canceled Departure","status":"canceled","startDate":"2026-12-28","endDate":"2026-12-29"},
+                            {"reservationID":"D-2","guestName":"Daniel Cho","status":"checked_out","startDate":"2026-12-27","endDate":"2026-12-29"},
+                            {"reservationID":"D-1","guestName":"Priya Nair","status":"checked_in","startDate":"2026-12-27","endDate":"2026-12-29","balance":85.0}
+                        ]}"""
+                    )
+                    else -> jsonResponse(req, 200, """{"success":true,"data":[]}""")
+                }
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_valid_test_token" }
+        )
+
+        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-12-29", propertyId = "55")
+        assertTrue("Expected success, got ${result.exceptionOrNull()}", result.isSuccess)
+        val summary = result.getOrThrow()
+
+        assertTrue("Expected departures query even when getDashboard provided departuresToday", requestedUrls.any { it.contains("checkOutFrom=2026-12-29") })
+        assertEquals(listOf("A-1", "A-2"), summary.upcomingCheckIns.map { it.reservationId })
+        assertEquals(listOf("D-1", "D-2"), summary.departures.map { it.reservationId })
+        assertEquals(listOf("IH-1", "IH-2"), summary.inHouseGuests.map { it.reservationId })
     }
 
     @Test

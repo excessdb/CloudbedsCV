@@ -220,5 +220,7 @@ data class DailyDashboardSummary(
     val inHouseCount: Int,
     val arrivalsCount: Int,
     val departuresCount: Int,
-    val upcomingCheckIns: List<ReservationSummary>
+    val upcomingCheckIns: List<ReservationSummary>,
+    val departures: List<ReservationSummary> = emptyList(),
+    val inHouseGuests: List<ReservationSummary> = emptyList()
 )
