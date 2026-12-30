@@ -2,6 +2,8 @@ package com.example
 
 import com.example.data.remote.CloudbedsApiClient
 import com.example.data.remote.CloudbedsMcpClient
+import com.example.data.remote.ProxyAuthProvider
+import com.example.data.remote.ProxyAuthTokens
 import com.example.data.repository.CloudbedsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -353,14 +355,26 @@ class CloudbedsRepositoryTest {
         assertEquals("6002", repository.getCachedProperty()?.propertyId)
     }
 
+    private fun createAuthProvider(): ProxyAuthProvider = object : ProxyAuthProvider {
+        override fun isSignedIn(): Boolean = true
+
+        override fun currentUserEmail(): String = "staff@harborinn.example"
+
+        override suspend fun getAuthTokens(forceRefresh: Boolean): ProxyAuthTokens =
+            ProxyAuthTokens(
+                idToken = if (forceRefresh) "firebase_id_token_refreshed" else "firebase_id_token_initial",
+                appCheckToken = if (forceRefresh) "app_check_token_refreshed" else "app_check_token_initial"
+            )
+    }
+
     private fun createApiClient(handler: (Request) -> Response): CloudbedsApiClient {
         val httpClient = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain -> handler(chain.request()) })
             .build()
         return CloudbedsApiClient(
             httpClient = httpClient,
-            baseUrl = "https://api.cloudbeds.com/api/v1.3",
-            apiKeyProvider = { "cbat_test_key_123456" }
+            baseUrl = "https://proxy.beddesk.example/api/v1.3",
+            authProvider = createAuthProvider()
         )
     }
 
@@ -374,7 +388,11 @@ class CloudbedsRepositoryTest {
                 )
             })
             .build()
-        return CloudbedsMcpClient(httpClient = httpClient)
+        return CloudbedsMcpClient(
+            httpClient = httpClient,
+            mcpEndpoint = "https://proxy.beddesk.example/mcp",
+            authProvider = createAuthProvider()
+        )
     }
 
     private fun jsonResponse(request: Request, code: Int, body: String): Response =

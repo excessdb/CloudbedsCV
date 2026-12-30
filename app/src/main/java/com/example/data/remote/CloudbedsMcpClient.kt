@@ -21,19 +21,31 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 class CloudbedsMcpClient(
-    private val httpClient: OkHttpClient = CloudbedsApiClient.sharedHttpClient.newBuilder()
+    httpClient: OkHttpClient = CloudbedsApiClient.sharedHttpClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
-        .build()
+        .build(),
+    private val mcpEndpoint: String = CloudbedsApiClient.resolveProxyMcpUrl(),
+    private val authProvider: ProxyAuthProvider = FirebaseProxyAuthProvider()
 ) {
-    internal fun httpClientForTesting(): OkHttpClient = httpClient
+    // Neither the staff token nor App Check may follow a redirect off the proxy.
+    private val httpClient = httpClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
-    private val mcpEndpoint = "https://developers.cloudbeds.com/mcp"
+    internal fun httpClientForTesting(): OkHttpClient = httpClient
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val requestCounter = AtomicInteger(1)
 
     @Volatile
     private var sessionId: String? = null
+
+    fun clearSession() {
+        sessionId = null
+    }
+
+    fun endpointUrl(): String = mcpEndpoint
 
     suspend fun initializeAndListTools(): Result<List<McpToolInfo>> = withContext(Dispatchers.IO) {
         runCatching {
@@ -130,6 +142,14 @@ class CloudbedsMcpClient(
         }
 
     private suspend fun sendJsonRpc(method: String, params: JSONObject): JSONObject {
+        val targetUrl = mcpEndpoint.trim()
+        if (!CloudbedsApiClient.isSecureProxyUrl(targetUrl)) {
+            throw ProxyAuthException(
+                message = "PMS_PROXY_BASE_URL is not configured for MCP requests.",
+                reason = ProxyAuthException.Reason.PROXY_NOT_CONFIGURED
+            )
+        }
+
         val payload = JSONObject().apply {
             put("jsonrpc", "2.0")
             put("id", requestCounter.getAndIncrement())
@@ -137,13 +157,35 @@ class CloudbedsMcpClient(
             put("params", params)
         }
 
+        val initialTokens = authProvider.getAuthTokens(forceRefresh = false)
+        val firstResponse = executeMcpCall(targetUrl, payload.toString(), initialTokens)
+        if (firstResponse.code == 401 && (method != "tools/call" || isReadOnlyToolAllowed(params.optString("name")))) {
+            val refreshedTokens = authProvider.getAuthTokens(forceRefresh = true)
+            val retryResponse = executeMcpCall(targetUrl, payload.toString(), refreshedTokens)
+            return handleMcpResponse(retryResponse)
+        }
+        return handleMcpResponse(firstResponse)
+    }
+
+    private data class RawMcpResponse(
+        val code: Int,
+        val isSuccessful: Boolean,
+        val bodyText: String
+    )
+
+    private suspend fun executeMcpCall(
+        targetUrl: String,
+        payloadJson: String,
+        tokens: ProxyAuthTokens
+    ): RawMcpResponse {
         val requestBuilder = Request.Builder()
-            .url(mcpEndpoint)
-            .post(payload.toString().toRequestBody(jsonMediaType))
+            .url(targetUrl)
+            .post(payloadJson.toRequestBody(jsonMediaType))
             .header("Accept", "application/json, text/event-stream")
             .header("Content-Type", "application/json")
+            .header("Authorization", "Bearer ${tokens.idToken}")
+            .header(CloudbedsApiClient.HEADER_APP_CHECK, tokens.appCheckToken)
 
-        // This is the public developer documentation server. Never send it the property's API key.
         sessionId?.let { requestBuilder.header("Mcp-Session-Id", it) }
 
         val call = httpClient.newCall(requestBuilder.build())
@@ -154,7 +196,13 @@ class CloudbedsMcpClient(
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     if (continuation.isActive) {
-                        continuation.resumeWithException(e)
+                        continuation.resumeWithException(
+                            ProxyAuthException(
+                                message = "MCP proxy is unreachable (${e.localizedMessage ?: "network error"}).",
+                                reason = ProxyAuthException.Reason.PROXY_UNREACHABLE,
+                                cause = e
+                            )
+                        )
                     }
                 }
 
@@ -164,16 +212,16 @@ class CloudbedsMcpClient(
                         return
                     }
                     try {
-                        val parsed = response.use { res ->
+                        val raw = response.use { res ->
                             res.header("Mcp-Session-Id")?.let { sessionId = it }
-                            val bodyText = res.body?.string().orEmpty()
-                            if (!res.isSuccessful) {
-                                error("MCP HTTP ${res.code}: ${bodyText.take(240)}")
-                            }
-                            parseMcpBody(bodyText)
+                            RawMcpResponse(
+                                code = res.code,
+                                isSuccessful = res.isSuccessful,
+                                bodyText = res.body?.string().orEmpty()
+                            )
                         }
                         if (continuation.isActive) {
-                            continuation.resume(parsed)
+                            continuation.resume(raw)
                         }
                     } catch (t: Throwable) {
                         if (continuation.isActive) {
@@ -183,6 +231,16 @@ class CloudbedsMcpClient(
                 }
             })
         }
+    }
+
+    private fun handleMcpResponse(response: RawMcpResponse): JSONObject {
+        if (!response.isSuccessful) {
+            if (response.code == 403) {
+                error("MCP access denied (HTTP 403): verify that your signed-in staff account is authorized.")
+            }
+            error("MCP HTTP ${response.code}: proxy request failed.")
+        }
+        return parseMcpBody(response.bodyText)
     }
 
     private fun parseMcpBody(raw: String): JSONObject {

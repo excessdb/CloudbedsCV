@@ -33,7 +33,7 @@ open class CloudbedsRepository(
     private val mcpClient: CloudbedsMcpClient = CloudbedsMcpClient(),
     private val connectionStore: CloudbedsConnectionStore? = null
 ) {
-    private val initialConnection = connectionStore?.load()
+    private val initialConnection = connectionStore?.load()?.takeIf { apiClient.isApiKeyConfigured() }
 
     private class InFlightLookup(
         val key: String,
@@ -56,14 +56,29 @@ open class CloudbedsRepository(
 
     open fun isApiKeyConfigured(): Boolean = apiClient.isApiKeyConfigured()
 
-    open fun isUsingDeviceEncryptedKey(): Boolean = connectionStore?.hasSavedApiKey() == true
+    open fun isProxyConfigured(): Boolean = apiClient.isProxyConfigured()
+
+    open fun isStaffSignedIn(): Boolean = apiClient.isStaffSignedIn()
+
+    open fun currentStaffEmail(): String? = apiClient.currentStaffEmail()
+
+    open fun proxyEndpointLabel(): String = apiClient.proxyEndpointLabel()
 
     open fun maskedApiKey(): String = apiClient.maskedApiKey()
+
+    open suspend fun signInStaff(email: String, password: String): Result<String> =
+        apiClient.signInStaff(email, password)
+
+    open fun signOutStaff() {
+        apiClient.signOutStaff()
+        disconnect()
+    }
 
     open fun getCachedProperty(): PropertySummary? = cachedProperty
 
     open fun getOverridePropertyId(): String = manualPropertyId.orEmpty()
 
+    @Synchronized
     open fun setOverridePropertyId(propertyId: String) {
         val cleaned = propertyId.trim().takeIf { it.isNotBlank() }
         val previous = manualPropertyId
@@ -77,42 +92,36 @@ open class CloudbedsRepository(
         connectionStore?.savePropertySelection(cleaned.orEmpty(), cachedProperty)
     }
 
-    open suspend fun testAndConnect(
-        apiKey: String?,
-        propertyId: String?
-    ): Result<PropertySummary> {
-        val providedKey = apiKey?.let { CloudbedsApiClient.sanitizeApiKey(it) }.orEmpty()
-        val effectiveKey = providedKey.ifBlank { apiClient.currentConfiguredApiKey() }
-        if (effectiveKey.isBlank()) {
-            return Result.failure(IllegalArgumentException("Please enter your Cloudbeds API key."))
+    /** Verify through the authenticated proxy before replacing the active selection. */
+    open suspend fun testAndConnect(propertyId: String?): Result<PropertySummary> {
+        if (!apiClient.isApiKeyConfigured()) {
+            return Result.failure(IllegalStateException("Sign in with an authorized staff account."))
         }
-        val cleanedPropertyId = propertyId?.trim()?.takeIf { it.isNotBlank() }
-        val verification = apiClient.verifyCredentials(
-            candidateApiKey = effectiveKey,
-            propertyId = cleanedPropertyId
-        )
-        return verification.onSuccess { verifiedProperty ->
-            val resolvedPropertyId = cleanedPropertyId ?: verifiedProperty.propertyId.trim()
-            if (providedKey.isNotBlank() || connectionStore?.hasSavedApiKey() == true) {
-                connectionStore?.save(
-                    apiKey = effectiveKey,
-                    propertyId = resolvedPropertyId,
-                    verifiedProperty = verifiedProperty
-                )
-            } else {
-                connectionStore?.savePropertySelection(
-                    propertyId = resolvedPropertyId,
-                    verifiedProperty = verifiedProperty
-                )
+        val epoch = propertyEpoch.get()
+        val requested = propertyId?.trim()?.takeIf { it.isNotBlank() }
+        return apiClient.getHotelDetails(requested).mapCatching { verified ->
+            val id = verified.propertyId.trim()
+            require(id.isNotBlank() && (requested == null || requested == id)) {
+                "The proxy did not verify the requested property."
             }
-            manualPropertyId = resolvedPropertyId.takeIf { it.isNotBlank() }
-            cachedProperty = verifiedProperty
-            propertyEpoch.incrementAndGet()
-            apiClient.resetAuthPreferences()
+            synchronized(this) {
+                check(propertyEpoch.get() == epoch && apiClient.isApiKeyConfigured()) {
+                    "The staff session or property changed. Please try again."
+                }
+                propertyEpoch.incrementAndGet()
+                manualPropertyId = id
+                cachedProperty = verified
+                connectionStore?.savePropertySelection(id, verified)
+                apiClient.resetAuthPreferences()
+                mcpClient.clearSession()
+            }
+            verified
         }
     }
 
+    @Synchronized
     open fun disconnect() {
+        mcpClient.clearSession()
         connectionStore?.clear()
         manualPropertyId = null
         cachedProperty = null
@@ -136,7 +145,7 @@ open class CloudbedsRepository(
                     it.propertyId.isNotBlank() && (targetId == null || it.propertyId == targetId)
                 }?.let { return Result.success(it) }
             }
-            val lookupKey = targetId.orEmpty()
+            val lookupKey = "$startEpoch:${targetId.orEmpty()}"
             val existing = inFlightLookups[lookupKey]?.takeIf { it.deferred.isActive }
 
             if (existing != null) {
@@ -162,12 +171,14 @@ open class CloudbedsRepository(
                                     inFlightLookups.remove(lookupKey)
                                 }
                                 result?.getOrNull()?.let { summary ->
-                                    val currentTargetId = manualPropertyId?.takeIf { it.isNotBlank() }
-                                    if (currentTargetId == targetId && propertyEpoch.get() == startEpoch) {
-                                        cachedProperty = summary
-                                        val activeId = currentTargetId ?: summary.propertyId.takeIf { it.isNotBlank() }
-                                        if (activeId != null) {
-                                            connectionStore?.savePropertySelection(activeId, summary)
+                                    synchronized(this@CloudbedsRepository) {
+                                        val currentTargetId = manualPropertyId?.takeIf { it.isNotBlank() }
+                                        if (currentTargetId == targetId && propertyEpoch.get() == startEpoch) {
+                                            cachedProperty = summary
+                                            val activeId = currentTargetId ?: summary.propertyId.takeIf { it.isNotBlank() }
+                                            if (activeId != null) {
+                                                connectionStore?.savePropertySelection(activeId, summary)
+                                            }
                                         }
                                     }
                                 }
@@ -255,19 +266,24 @@ open class CloudbedsRepository(
             null
         }
 
-        val mcpToolsResult = mcpClient.initializeAndListTools()
+        val mcpToolsResult = if (keyConfigured) mcpClient.initializeAndListTools()
+            else Result.failure(IllegalStateException("Staff sign-in required."))
         return CloudbedsConnectionStatus(
             apiKeyConfigured = keyConfigured,
             maskedApiKey = apiClient.maskedApiKey(),
-            property = property ?: cachedProperty,
+            property = if (keyConfigured) property ?: cachedProperty else null,
             overridePropertyId = manualPropertyId.orEmpty(),
-            isEncryptedOnDevice = isUsingDeviceEncryptedKey(),
             mcpReachable = mcpToolsResult.isSuccess,
             mcpStatusMessage = mcpToolsResult.fold(
                 onSuccess = { tools -> "Connected (${tools.size} MCP tools discovered)" },
-                onFailure = { err -> err.localizedMessage ?: "MCP endpoint unreachable" }
+                onFailure = { err -> err.localizedMessage ?: "MCP proxy unreachable" }
             ),
-            mcpTools = mcpToolsResult.getOrDefault(emptyList())
+            mcpTools = mcpToolsResult.getOrDefault(emptyList()),
+            proxyBaseUrl = apiClient.proxyEndpointLabel(),
+            mcpEndpointUrl = mcpClient.endpointUrl().ifBlank { "Proxy MCP endpoint not configured" },
+            proxyConfigured = apiClient.isProxyConfigured(),
+            staffSignedIn = apiClient.isStaffSignedIn(),
+            staffEmail = apiClient.currentStaffEmail()
         )
     }
 

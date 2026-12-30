@@ -128,7 +128,7 @@ fun OperationsSummaryDashboard(
             val subtitle = when {
                 summary != null ->
                     "${summary.dateLabel} • ${String.format(Locale.US, "%.0f%%", summary.occupancyPercent)} Occupied • ${summary.arrivalsCount} Arrivals"
-                !apiKeyConfigured -> "Connect your Cloudbeds property to view live metrics"
+                !apiKeyConfigured -> "Sign in as staff to view live metrics"
                 isLoading -> "Refreshing today's property summary…"
                 errorMessage != null -> "Could not refresh today's summary"
                 else -> "Tap refresh to sync today's occupancy"
@@ -189,7 +189,7 @@ fun OperationsSummaryDashboard(
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Text(
-                                        text = "Connect your Cloudbeds property to display live occupancy rates, arrivals, and today's upcoming check-ins.",
+                                        text = "Connect your Cloudbeds property to display live occupancy, arrivals, and upcoming check-ins.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

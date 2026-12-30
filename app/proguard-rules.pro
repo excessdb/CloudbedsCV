@@ -19,3 +19,15 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Preserve data models and Moshi adapters when release minification is enabled
+-keep class com.example.data.model.** { *; }
+-keep class com.example.ai.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
+
+# The proxy URL and optional property selection are read via reflection.
+-keep class com.example.BuildConfig {
+    public static final java.lang.String PMS_PROXY_BASE_URL;
+    public static final java.lang.String CLOUDBEDS_PROPERTY_ID;
+}

@@ -13,7 +13,7 @@
     <string name="cd_close_sheet">Close panel</string>
     <string name="label_chat_input">Message BedDesk</string>
     <string name="hint_chat_input">Ask BedDesk to search, book, check in, or bill…</string>
-    <string name="secrets_missing_banner">No Cloudbeds property connected yet. Tap to add your API key.</string>
+    <string name="secrets_missing_banner">Open Property Connection to check setup and sign in as staff.</string>
     <string name="api_status_ready">Connected</string>
     <string name="api_status_missing">Connection needed</string>
     <string name="cd_connection_status_summary">Connection status: %1$s, %2$s</string>

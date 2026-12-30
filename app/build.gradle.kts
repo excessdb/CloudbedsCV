@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.zip.ZipFile
 
 plugins {
   alias(libs.plugins.android.application)
@@ -42,7 +43,7 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -81,10 +82,14 @@ android {
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
 // to match the convention used in Web projects.
+// Cloudbeds credentials must NEVER be compiled into the client APK.
 secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("CLOUDBEDS_API_KEY")
+  ignoreList.add("CLOUDBEDS_CLIENT_ID")
+  ignoreList.add("CLOUDBEDS_CLIENT_SECRET")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
@@ -104,6 +109,7 @@ dependencies {
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
   implementation(libs.firebase.ai)
+  implementation(libs.firebase.auth)
   implementation(libs.firebase.appcheck.recaptcha)
   implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
@@ -121,4 +127,71 @@ dependencies {
   androidTestImplementation(libs.androidx.runner)
   debugImplementation(libs.androidx.compose.ui.test.manifest)
   debugImplementation(libs.androidx.compose.ui.tooling)
+}
+
+tasks.register("verifyNoCloudbedsSecrets") {
+  group = "verification"
+  description = "Verifies that Cloudbeds credentials are never compiled into BuildConfig.java or built APKs."
+  dependsOn("generateDebugBuildConfig")
+  val buildConfigDirProvider = layout.buildDirectory.dir("generated/source/buildConfig")
+  val apkDirProvider = layout.buildDirectory.dir("outputs/apk")
+  val canaryProvider = providers.environmentVariable("CLOUDBEDS_SECRET_CANARY")
+  doLast {
+    fun containsBytes(haystack: ByteArray, needle: ByteArray): Boolean {
+      if (needle.isEmpty() || haystack.size < needle.size) return false
+      outer@ for (i in 0..(haystack.size - needle.size)) {
+        for (j in needle.indices) {
+          if (haystack[i + j] != needle[j]) continue@outer
+        }
+        return true
+      }
+      return false
+    }
+
+    val forbiddenKeys = listOf(
+      "CLOUDBEDS_API_KEY",
+      "CLOUDBEDS_CLIENT_ID",
+      "CLOUDBEDS_CLIENT_SECRET"
+    )
+    val canary = canaryProvider.orNull?.takeIf { it.isNotBlank() }
+
+    val buildConfigDir = buildConfigDirProvider.get().asFile
+    val buildConfigFiles = buildConfigDir.walkTopDown().filter { it.isFile && it.name == "BuildConfig.java" }.toList()
+    if (buildConfigFiles.isEmpty()) {
+      throw GradleException("No generated BuildConfig.java found under $buildConfigDir")
+    }
+
+    for (file in buildConfigFiles) {
+      val text = file.readText()
+      for (key in forbiddenKeys) {
+        if (text.contains(key)) {
+          throw GradleException("Forbidden Cloudbeds credential field '$key' found in ${file.absolutePath}")
+        }
+      }
+      if (canary != null && text.contains(canary)) {
+        throw GradleException("Canary secret leaked into ${file.absolutePath}")
+      }
+    }
+
+    if (canary != null) {
+      val apkDir = apkDirProvider.get().asFile
+      if (apkDir.exists()) {
+        val canaryBytes = canary.toByteArray(Charsets.UTF_8)
+        apkDir.walkTopDown().filter { it.isFile && it.extension == "apk" }.forEach { apk ->
+          ZipFile(apk).use { zip ->
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+              val entry = entries.nextElement()
+              if (entry.isDirectory) continue
+              val bytes = zip.getInputStream(entry).readBytes()
+              if (containsBytes(bytes, canaryBytes)) {
+                throw GradleException("Canary secret leaked into APK ${apk.name} entry ${entry.name}")
+              }
+            }
+          }
+        }
+      }
+    }
+    logger.lifecycle("Verified: no Cloudbeds secrets present in BuildConfig or APK.")
+  }
 }

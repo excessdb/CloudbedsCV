@@ -76,7 +76,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.CurrencyFormatter
 import com.example.data.PmsDateUtils
@@ -1966,29 +1965,32 @@ fun ConnectionStatusSheet(
     connectionErrorDetails: String? = null,
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
-    onTestAndConnect: (apiKey: String, propertyId: String) -> Unit = { _, _ -> },
-    onDisconnect: () -> Unit = {},
+    onApplyPropertyId: (String) -> Unit = {},
+    onSignIn: (email: String, password: String) -> Unit = { _, _ -> },
+    onSignOut: () -> Unit = {},
     onClearError: () -> Unit = {},
     isRefreshing: Boolean = false,
     refreshError: String? = null
 ) {
-    var apiKeyInput by remember { mutableStateOf("") }
-    var isApiKeyVisible by remember { mutableStateOf(false) }
-    var propertyIdInput by rememberSaveable(status.overridePropertyId, status.property?.propertyId) {
+    // Keep the password in this composition only, never in saved instance state.
+    var staffEmailInput by remember(status.staffSignedIn) { mutableStateOf("") }
+    var staffPasswordInput by remember(status.staffSignedIn) { mutableStateOf("") }
+    var passwordVisible by remember(status.staffSignedIn) { mutableStateOf(false) }
+    var propertyIdInput by rememberSaveable(status.staffSignedIn, status.overridePropertyId, status.property?.propertyId) {
         mutableStateOf(
             status.overridePropertyId.ifBlank { status.property?.propertyId.orEmpty() }
         )
     }
     var showTechnicalDetails by remember { mutableStateOf(false) }
-    var propertyIdError by remember(status.overridePropertyId, status.property?.propertyId) {
+    var propertyIdError by remember(status.staffSignedIn, status.overridePropertyId, status.property?.propertyId) {
         mutableStateOf<String?>(null)
     }
 
-    // Clear plaintext key input after a successful connection save
-    LaunchedEffect(status.apiKeyConfigured, status.property?.propertyId, status.maskedApiKey) {
-        if (status.apiKeyConfigured && connectionError == null && !isTestingConnection) {
-            apiKeyInput = ""
-            isApiKeyVisible = false
+    val verifySelection: () -> Unit = {
+        val nextError = FormValidation.validateOptionalNumericPropertyId(propertyIdInput)
+        propertyIdError = nextError
+        if (nextError == null && status.apiKeyConfigured && !isTestingConnection) {
+            onApplyPropertyId(propertyIdInput.trim())
         }
     }
 
@@ -2011,7 +2013,6 @@ fun ConnectionStatusSheet(
             )
         }
 
-        // 1. Property Status Card (Sage Emerald when connected, warm neutral when unconfigured)
         Surface(
             shape = MaterialTheme.shapes.small,
             color = if (status.apiKeyConfigured) {
@@ -2057,10 +2058,11 @@ fun ConnectionStatusSheet(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = if (status.apiKeyConfigured) {
-                            "Connected to Live Property"
-                        } else {
-                            "Connect Your Cloudbeds Property"
+                        text = when {
+                            !status.proxyConfigured -> "Property Connection Setup Required"
+                            !status.staffSignedIn -> "Staff Sign-In Required"
+                            status.property != null -> "Connected to Live Property"
+                            else -> "Authenticated PMS Proxy Active"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         color = if (status.apiKeyConfigured) {
@@ -2079,10 +2081,14 @@ fun ConnectionStatusSheet(
                                 if (prop.timezone.isNotBlank()) add(prop.timezone)
                             }.joinToString(" · ")
                         } else {
-                            "BedDesk is connected to your property and ready for front-desk operations."
+                            "Verify your property below to continue."
                         }
                     } else {
-                        "Enter your Cloudbeds API key below to verify access and load live occupancy and arrivals."
+                        if (status.proxyConfigured) {
+                            "Use your staff account to connect to your property."
+                        } else {
+                            "Ask your administrator to configure the secure property connection."
+                        }
                     }
                     Text(
                         text = detailLine,
@@ -2093,38 +2099,141 @@ fun ConnectionStatusSheet(
                             MaterialTheme.colorScheme.onSecondaryContainer
                         }
                     )
-                    if (status.apiKeyConfigured) {
-                        Text(
-                            text = if (status.isEncryptedOnDevice) {
-                                "ENCRYPTED ON DEVICE"
-                            } else {
-                                "ACTIVE CONNECTION"
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                letterSpacing = 0.8.sp
-                            ),
-                            color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
-                            modifier = Modifier.padding(top = 2.dp)
+                }
+            }
+        }
+
+        if (status.proxyConfigured || status.staffSignedIn) {
+            // Staff Authentication (Firebase Auth)
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("staff_auth_section")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Staff Authentication",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    if (status.staffSignedIn) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Signed in as",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = status.staffEmail?.takeIf { it.isNotBlank() } ?: "Authorized Staff Account",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.testTag("staff_signed_in_email")
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onSignOut,
+                                enabled = !isTestingConnection,
+                                modifier = Modifier.testTag("staff_sign_out_button")
+                            ) {
+                                Text("Sign Out")
+                            }
+                        }
+                    } else {
+                        status.authErrorMessage?.takeIf { it.isNotBlank() }?.let { errMsg ->
+                            Text(
+                                text = errMsg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.testTag("staff_auth_error")
+                            )
+                        }
+                        OutlinedTextField(
+                            value = staffEmailInput,
+                            onValueChange = { staffEmailInput = it },
+                            label = { Text("Staff Email") },
+                            placeholder = { Text("staff@example.com") },
+                            singleLine = true,
+                            enabled = !status.isSigningIn,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("staff_email_input")
                         )
+                        OutlinedTextField(
+                            value = staffPasswordInput,
+                            onValueChange = { staffPasswordInput = it },
+                            label = { Text("Password") },
+                            singleLine = true,
+                            enabled = !status.isSigningIn,
+                            visualTransformation = if (passwordVisible) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { passwordVisible = !passwordVisible },
+                                    modifier = Modifier.testTag("staff_password_visibility_toggle")
+                                ) {
+                                    Icon(
+                                        imageVector = if (passwordVisible) {
+                                            Icons.Default.VisibilityOff
+                                        } else {
+                                            Icons.Default.Visibility
+                                        },
+                                        contentDescription = if (passwordVisible) "Hide password" else "Show password"
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("staff_password_input")
+                        )
+                        Button(
+                            onClick = {
+                                val passwordToSubmit = staffPasswordInput
+                                staffPasswordInput = ""
+                                passwordVisible = false
+                                onSignIn(staffEmailInput.trim(), passwordToSubmit)
+                            },
+                            enabled = !status.isSigningIn && staffEmailInput.isNotBlank() && staffPasswordInput.isNotEmpty(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("staff_sign_in_button")
+                        ) {
+                            if (status.isSigningIn) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Signing In…")
+                            } else {
+                                Text("Sign In")
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Inline Error Banner with Retry action (preserves entered inputs)
         if (!connectionError.isNullOrBlank()) {
             SheetInlineErrorBanner(
                 title = "Could not connect",
                 message = connectionError,
-                isBusy = isTestingConnection,
-                onRetry = {
-                    val nextErr = FormValidation.validateOptionalNumericPropertyId(propertyIdInput)
-                    propertyIdError = nextErr
-                    if (nextErr == null) {
-                        onTestAndConnect(apiKeyInput, propertyIdInput.trim())
-                    }
-                },
+                isBusy = isTestingConnection || isRefreshing,
+                onRetry = if (status.apiKeyConfigured) verifySelection else onRefresh,
                 onCheckConnection = null,
                 technicalDetails = connectionErrorDetails,
                 bannerTestTag = "connection_error_banner",
@@ -2132,62 +2241,7 @@ fun ConnectionStatusSheet(
             )
         }
 
-        // 2. Cloudbeds Credentials Section
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(
-                text = "Cloudbeds Credentials",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-
-            OutlinedTextField(
-                value = apiKeyInput,
-                onValueChange = {
-                    apiKeyInput = it
-                    if (connectionError != null) onClearError()
-                },
-                label = { Text("Cloudbeds API Key") },
-                placeholder = {
-                    Text(
-                        text = if (status.apiKeyConfigured) {
-                            "Saved — enter a new key to replace"
-                        } else {
-                            "Paste your Cloudbeds API key"
-                        }
-                    )
-                },
-                singleLine = true,
-                enabled = !isTestingConnection,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                visualTransformation = if (isApiKeyVisible) {
-                    VisualTransformation.None
-                } else {
-                    PasswordVisualTransformation()
-                },
-                trailingIcon = {
-                    IconButton(
-                        onClick = { isApiKeyVisible = !isApiKeyVisible },
-                        modifier = Modifier.testTag("toggle_api_key_visibility_button")
-                    ) {
-                        Icon(
-                            imageVector = if (isApiKeyVisible) {
-                                Icons.Default.Visibility
-                            } else {
-                                Icons.Default.VisibilityOff
-                            },
-                            contentDescription = if (isApiKeyVisible) {
-                                "Hide API key"
-                            } else {
-                                "Show API key"
-                            }
-                        )
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("connection_api_key_input")
-            )
-
+        if (status.apiKeyConfigured) {
             AccessibleOutlinedTextField(
                 value = propertyIdInput,
                 onValueChange = {
@@ -2197,7 +2251,7 @@ fun ConnectionStatusSheet(
                 },
                 label = "Property ID (Optional)",
                 placeholder = "e.g. 31200",
-                helperText = "Leave blank to auto-detect, or enter your numeric Cloudbeds Property ID. Saved across restarts.",
+                helperText = "Leave blank to auto-detect, or enter a numeric property ID. Only verified selections are saved.",
                 errorText = propertyIdError,
                 singleLine = true,
                 enabled = !isTestingConnection,
@@ -2207,19 +2261,10 @@ fun ConnectionStatusSheet(
                     .fillMaxWidth()
                     .testTag("connection_property_id_input")
             )
-        }
 
-        // 3. Primary & Quiet Action Buttons
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(
-                onClick = {
-                    val nextErr = FormValidation.validateOptionalNumericPropertyId(propertyIdInput)
-                    propertyIdError = nextErr
-                    if (nextErr == null) {
-                        onTestAndConnect(apiKeyInput, propertyIdInput.trim())
-                    }
-                },
-                enabled = !isTestingConnection && (apiKeyInput.isNotBlank() || status.apiKeyConfigured),
+                onClick = verifySelection,
+                enabled = !isTestingConnection,
                 shape = MaterialTheme.shapes.extraSmall,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -2240,38 +2285,14 @@ fun ConnectionStatusSheet(
                     Text("Verifying Connection…")
                 } else {
                     Text(
-                        text = if (status.apiKeyConfigured) {
-                            "Test & Save Connection"
-                        } else {
-                            "Test & Connect"
-                        },
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-
-            if (status.apiKeyConfigured) {
-                TextButton(
-                    onClick = {
-                        apiKeyInput = ""
-                        onDisconnect()
-                    },
-                    enabled = !isTestingConnection,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .testTag("disconnect_property_button")
-                ) {
-                    Text(
-                        text = "Disconnect Property",
-                        color = MaterialTheme.colorScheme.error,
+                        text = "Test & Save Connection",
                         fontWeight = FontWeight.SemiBold
                     )
                 }
             }
         }
 
-        // 4. Subtle Warm Hairline Divider & Compact MCP Hub Status Row
+        // Keep connection diagnostics available without exposing staff tokens.
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         Row(
@@ -2366,7 +2387,7 @@ fun ConnectionStatusSheet(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "Credential: ${status.maskedApiKey}",
+                        text = "Authentication: ${status.maskedApiKey}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

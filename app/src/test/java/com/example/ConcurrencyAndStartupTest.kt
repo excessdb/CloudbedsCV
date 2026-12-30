@@ -18,6 +18,8 @@ import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSummary
 import com.example.data.remote.CloudbedsApiClient
 import com.example.data.remote.CloudbedsMcpClient
+import com.example.data.remote.ProxyAuthProvider
+import com.example.data.remote.ProxyAuthTokens
 import com.example.data.repository.CloudbedsRepository
 import com.example.viewmodel.PmsChatViewModel
 import kotlinx.coroutines.CancellationException
@@ -58,6 +60,13 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class ConcurrencyAndStartupTest {
+
+    private fun fakeProxyAuthProvider(): ProxyAuthProvider = object : ProxyAuthProvider {
+        override fun isSignedIn(): Boolean = true
+        override fun currentUserEmail(): String = "staff@harborinn.example"
+        override suspend fun getAuthTokens(forceRefresh: Boolean): ProxyAuthTokens =
+            ProxyAuthTokens(idToken = "test_id_token", appCheckToken = "test_app_check_token")
+    }
 
     @Test
     fun `concurrent startup calls coalesce into a single getHotelDetails request`() = runBlocking {
@@ -103,9 +112,14 @@ class ConcurrencyAndStartupTest {
         val repository = CloudbedsRepository(
             apiClient = CloudbedsApiClient(
                 httpClient = apiHttpClient,
-                apiKeyProvider = { "cbat_single_flight_key" }
+                baseUrl = "https://proxy.beddesk.example/api/v1.3",
+                authProvider = fakeProxyAuthProvider()
             ),
-            mcpClient = CloudbedsMcpClient(httpClient = mcpHttpClient)
+            mcpClient = CloudbedsMcpClient(
+                httpClient = mcpHttpClient,
+                mcpEndpoint = "https://proxy.beddesk.example/mcp",
+                authProvider = fakeProxyAuthProvider()
+            )
         )
         repository.setOverridePropertyId("177810")
 
@@ -158,7 +172,8 @@ class ConcurrencyAndStartupTest {
         val repository = CloudbedsRepository(
             apiClient = CloudbedsApiClient(
                 httpClient = apiHttpClient,
-                apiKeyProvider = { "cbat_leader_cancel_key" }
+                baseUrl = "https://proxy.beddesk.example/api/v1.3",
+                authProvider = fakeProxyAuthProvider()
             )
         )
         repository.setOverridePropertyId("177810")
@@ -211,7 +226,8 @@ class ConcurrencyAndStartupTest {
         val repository = CloudbedsRepository(
             apiClient = CloudbedsApiClient(
                 httpClient = apiHttpClient,
-                apiKeyProvider = { "cbat_override_race_key" }
+                baseUrl = "https://proxy.beddesk.example/api/v1.3",
+                authProvider = fakeProxyAuthProvider()
             )
         )
         repository.setOverridePropertyId("177810")

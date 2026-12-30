@@ -136,8 +136,8 @@ class PerformanceBenchmarkTest {
 
         val apiClient = CloudbedsApiClient(
             httpClient = client,
-            baseUrl = "https://api.cloudbeds.com/api/v1.3",
-            apiKeyProvider = { "cbat_benchmark_token" }
+            baseUrl = "https://proxy.example.test/api/v1.3",
+            authProvider = StaffProxyFixture()
         )
 
         // Warmup

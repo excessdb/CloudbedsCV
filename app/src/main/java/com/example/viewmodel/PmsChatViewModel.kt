@@ -22,7 +22,6 @@ import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomSubstitutionPolicy
 import com.example.data.model.RoomTypeInfo
-import com.example.data.remote.CloudbedsApiClient
 import com.example.data.remote.CloudbedsMcpClient
 import com.example.data.repository.CloudbedsRepository
 import com.example.ui.presenter.HospitalityCopyPresenter
@@ -92,7 +91,10 @@ class PmsChatViewModel(
                 maskedApiKey = repository.maskedApiKey(),
                 property = repository.getCachedProperty(),
                 overridePropertyId = repository.getOverridePropertyId(),
-                isEncryptedOnDevice = repository.isUsingDeviceEncryptedKey()
+                proxyBaseUrl = repository.proxyEndpointLabel(),
+                proxyConfigured = repository.isProxyConfigured(),
+                staffSignedIn = repository.isStaffSignedIn(),
+                staffEmail = repository.currentStaffEmail()
             ),
             adminSettings = AdminAutomationSettings()
         )
@@ -273,9 +275,8 @@ class PmsChatViewModel(
         _uiState.update { it.copy(connectionError = null, connectionErrorDetails = null) }
     }
 
-    fun connectProperty(apiKey: String, propertyId: String) {
+    fun updatePropertyIdOverride(propertyId: String) {
         if (_uiState.value.isTestingConnection || rejectConnectionChangeWhileBusy()) return
-        val trimmedKey = apiKey.trim()
         val trimmedPropertyId = propertyId.trim()
         viewModelScope.launch {
             _uiState.update {
@@ -283,7 +284,6 @@ class PmsChatViewModel(
             }
             try {
                 repository.testAndConnect(
-                    apiKey = trimmedKey.takeIf { it.isNotBlank() },
                     propertyId = trimmedPropertyId.takeIf { it.isNotBlank() }
                 ).fold(
                     onSuccess = { verifiedProperty ->
@@ -295,47 +295,28 @@ class PmsChatViewModel(
                                     apiKeyConfigured = repository.isApiKeyConfigured(),
                                     maskedApiKey = repository.maskedApiKey(),
                                     property = verifiedProperty,
-                                    overridePropertyId = repository.getOverridePropertyId(),
-                                    isEncryptedOnDevice = repository.isUsingDeviceEncryptedKey()
+                                    overridePropertyId = repository.getOverridePropertyId()
                                 )
                             )
                         }
                         refreshConnectionStatus()
                         refreshDashboard(postToChat = false)
                     },
-                    onFailure = { err -> showConnectionFailure(err, trimmedKey) }
+                    onFailure = { err -> showConnectionFailure(err) }
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showConnectionFailure(e, trimmedKey)
+                showConnectionFailure(e)
             }
-        }
-    }
-
-    fun disconnectProperty() {
-        if (rejectConnectionChangeWhileBusy()) return
-        repository.disconnect()
-        discardPreviousPropertyState()
-        _uiState.update {
-            it.copy(
-                isTestingConnection = false,
-                connectionError = null,
-                connectionErrorDetails = null,
-                connectionStatus = it.connectionStatus.copy(
-                    apiKeyConfigured = repository.isApiKeyConfigured(),
-                    maskedApiKey = repository.maskedApiKey(),
-                    property = null,
-                    overridePropertyId = "",
-                    isEncryptedOnDevice = false
-                )
-            )
         }
     }
 
     /** A write that is still running must finish against the property it was started for. */
     private fun rejectConnectionChangeWhileBusy(): Boolean {
-        if (!_uiState.value.isProcessing) return false
+        val state = _uiState.value
+        if (!state.isProcessing && !state.isSheetSubmitting && !state.isTestingConnection &&
+            !state.connectionStatus.isSigningIn && state.pendingReservationIds.isEmpty()) return false
         _uiState.update {
             it.copy(
                 connectionError = "Wait for the current request to finish, then try again.",
@@ -348,14 +329,17 @@ class PmsChatViewModel(
     /** Nothing loaded or staged for the previous connection may be shown or submitted under the new one. */
     private fun discardPreviousPropertyState() {
         connectionGeneration.incrementAndGet()
+        _inputText.value = ""
+        _streamingReplyState.value = StreamingReplyState()
         _uiState.update { state ->
-            val pending = state.pendingAction
             state.copy(
-                messages = if (pending != null) {
-                    markPendingCardStatus(state.messages, pending.actionId, PendingActionStatus.CANCELED)
-                } else {
-                    state.messages
-                },
+                messages = emptyList(),
+                activeSheet = state.activeSheet?.takeIf { it == ActiveSheet.ConnectionStatus },
+                sheetError = null,
+                connectionError = null,
+                connectionErrorDetails = null,
+                pendingReservationIds = emptySet(),
+                pendingStatusChange = null,
                 pendingAction = null,
                 pendingConfirmation = null,
                 activeBookingDraft = null,
@@ -371,26 +355,15 @@ class PmsChatViewModel(
         }
     }
 
-    private fun showConnectionFailure(err: Throwable, enteredKey: String) {
+    private fun showConnectionFailure(err: Throwable) {
         val presented = HospitalityCopyPresenter.presentConnectionError(err)
         _uiState.update {
             it.copy(
                 isTestingConnection = false,
-                connectionError = redactSensitiveKey(presented.guidance, enteredKey),
-                connectionErrorDetails = presented.technicalDetails?.let { details ->
-                    redactSensitiveKey(details, enteredKey)
-                }
+                connectionError = presented.guidance,
+                connectionErrorDetails = presented.technicalDetails
             )
         }
-    }
-
-    private fun redactSensitiveKey(message: String, enteredKey: String): String =
-        listOf(enteredKey.trim(), CloudbedsApiClient.sanitizeApiKey(enteredKey))
-            .filter { it.length >= 6 }
-            .fold(message) { text, key -> text.replace(key, "[REDACTED]") }
-
-    fun updatePropertyIdOverride(propertyId: String) {
-        connectProperty(apiKey = "", propertyId = propertyId)
     }
 
     fun updateAdminSettings(updated: AdminAutomationSettings) {
@@ -411,6 +384,100 @@ class PmsChatViewModel(
         updateAdminSettings(AdminAutomationSettings())
     }
 
+    fun signInStaff(email: String, password: String) {
+        val trimmedEmail = email.trim()
+        if (trimmedEmail.isBlank() || password.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    connectionStatus = it.connectionStatus.copy(
+                        authErrorMessage = "Enter both your staff email and password to sign in."
+                    )
+                )
+            }
+            return
+        }
+        if (_uiState.value.connectionStatus.staffSignedIn || rejectConnectionChangeWhileBusy()) return
+        _uiState.update {
+            it.copy(
+                connectionStatus = it.connectionStatus.copy(
+                    isSigningIn = true,
+                    authErrorMessage = null
+                )
+            )
+        }
+        viewModelScope.launch {
+            val result = try {
+                repository.signInStaff(trimmedEmail, password)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            result.fold(
+                onSuccess = { signedInEmail ->
+                    discardPreviousPropertyState()
+                    _uiState.update {
+                        it.copy(
+                            connectionStatus = it.connectionStatus.copy(
+                                apiKeyConfigured = repository.isApiKeyConfigured(),
+                                maskedApiKey = repository.maskedApiKey(),
+                                proxyBaseUrl = repository.proxyEndpointLabel(),
+                                proxyConfigured = repository.isProxyConfigured(),
+                                staffSignedIn = true,
+                                staffEmail = signedInEmail,
+                                isSigningIn = false,
+                                authErrorMessage = null
+                            )
+                        )
+                    }
+                    refreshConnectionStatus()
+                    if (repository.isApiKeyConfigured()) {
+                        refreshDashboard(postToChat = false)
+                    }
+                },
+                onFailure = { err ->
+                    val rawMessage = err.localizedMessage?.takeIf { it.isNotBlank() && !it.contains(password) }
+                        ?: "Staff sign-in failed. Verify your email, password, and Firebase Auth configuration."
+                    _uiState.update {
+                        it.copy(
+                            connectionStatus = it.connectionStatus.copy(
+                                isSigningIn = false,
+                                authErrorMessage = rawMessage
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun signOutStaff() {
+        if (rejectConnectionChangeWhileBusy()) return
+        repository.signOutStaff()
+        discardPreviousPropertyState()
+        _uiState.update {
+            it.copy(
+                connectionStatus = it.connectionStatus.copy(
+                    apiKeyConfigured = repository.isApiKeyConfigured(),
+                    maskedApiKey = repository.maskedApiKey(),
+                    property = null,
+                    overridePropertyId = "",
+                    mcpStatusMessage = "Not connected",
+                    mcpReachable = false,
+                    mcpTools = emptyList(),
+                    proxyConfigured = repository.isProxyConfigured(),
+                    staffSignedIn = false,
+                    staffEmail = null,
+                    isSigningIn = false,
+                    authErrorMessage = null
+                ),
+                dashboardSummary = null,
+                dashboardError = null
+            )
+        }
+        refreshConnectionStatus()
+    }
+
     fun refreshConnectionStatus() {
         if (_uiState.value.isConnectionRefreshing) return
         viewModelScope.launch {
@@ -428,11 +495,14 @@ class PmsChatViewModel(
                     refreshConnectionStatus()
                     return@launch
                 }
-                _uiState.update {
-                    it.copy(
-                        connectionStatus = status,
+                _uiState.update { current ->
+                    current.copy(
                         isConnectionRefreshing = false,
-                        connectionRefreshError = null
+                        connectionRefreshError = null,
+                        connectionStatus = status.copy(
+                            isSigningIn = current.connectionStatus.isSigningIn,
+                            authErrorMessage = if (status.staffSignedIn) null else current.connectionStatus.authErrorMessage
+                        )
                     )
                 }
                 if (status.apiKeyConfigured && _uiState.value.dashboardSummary == null && !_uiState.value.isDashboardLoading) {

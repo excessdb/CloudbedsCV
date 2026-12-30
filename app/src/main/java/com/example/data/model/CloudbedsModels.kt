@@ -275,10 +275,16 @@ data class CloudbedsConnectionStatus(
     val maskedApiKey: String,
     val property: PropertySummary? = null,
     val overridePropertyId: String = "",
-    val isEncryptedOnDevice: Boolean = false,
     val mcpReachable: Boolean = false,
     val mcpStatusMessage: String = "Not checked",
-    val mcpTools: List<McpToolInfo> = emptyList()
+    val mcpTools: List<McpToolInfo> = emptyList(),
+    val proxyBaseUrl: String = "",
+    val mcpEndpointUrl: String = "",
+    val proxyConfigured: Boolean = apiKeyConfigured,
+    val staffSignedIn: Boolean = apiKeyConfigured,
+    val staffEmail: String? = null,
+    val isSigningIn: Boolean = false,
+    val authErrorMessage: String? = null
 )
 
 @Immutable

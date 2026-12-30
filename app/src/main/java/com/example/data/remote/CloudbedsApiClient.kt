@@ -28,6 +28,7 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -41,19 +42,35 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 class CloudbedsApiClient(
-    private val httpClient: OkHttpClient = sharedHttpClient,
-    private val baseUrl: String = "https://api.cloudbeds.com/api/v1.3",
-    private val apiKeyProvider: () -> String = { resolveDefaultCloudbedsApiKey() },
+    httpClient: OkHttpClient = sharedHttpClient,
+    private val baseUrl: String = resolveDefaultProxyPmsBaseUrl(),
+    private val authProvider: ProxyAuthProvider = FirebaseProxyAuthProvider(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
+    // Never forward Firebase Auth or App Check headers to a redirect target.
+    private val httpClient = if (httpClient.followRedirects) {
+        httpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    } else {
+        httpClient
+    }
+
     internal fun httpClientForTesting(): OkHttpClient = httpClient
+
+    // A timed-out payment or booking may already have reached the PMS.
+    private val mutationClient by lazy {
+        this.httpClient.newBuilder().retryOnConnectionFailure(false).build()
+    }
 
     companion object {
         private val HTML_TAG_REGEX = Regex("<[^>]*>")
         private val WHITESPACE_REGEX = Regex("\\s+")
 
+        const val HEADER_APP_CHECK = "X-Firebase-AppCheck"
+
         internal val sharedHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .connectTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
                 .writeTimeout(30, TimeUnit.SECONDS)
@@ -67,29 +84,38 @@ class CloudbedsApiClient(
                         field.type == String::class.java
                 }
                 ?.let { runCatching { it.get(null) as? String }.getOrNull() }
-                ?.let(::sanitizeApiKey)
+                ?.trim()
+                ?.trim('"', '\'')
+                ?.trimEnd('/')
                 .orEmpty()
 
-        internal fun resolveDefaultCloudbedsApiKey(): String {
-            val sanitizedPrimary = sanitizeApiKey(BuildConfig.CLOUDBEDS_API_KEY)
-            if (sanitizedPrimary.isNotEmpty() && sanitizedPrimary != "MY_CLOUDBEDS_API_KEY") {
-                return sanitizedPrimary
-            }
-            val alt = readBuildConfigStringField("CLOUDBEDS_API_KEY")
-            return if (alt.isNotEmpty() && alt != "MY_CLOUDBEDS_API_KEY") alt else ""
+        internal fun isSecureProxyUrl(value: String): Boolean {
+            val url = value.toHttpUrlOrNull() ?: return false
+            val host = url.host.trimEnd('.')
+            return url.isHttps && host.isNotBlank() &&
+                url.username.isEmpty() && url.password.isEmpty() &&
+                url.query == null && url.fragment == null &&
+                host != "your-pms-proxy.example.com" &&
+                host != "cloudbeds.com" && !host.endsWith(".cloudbeds.com")
         }
 
-        internal fun sanitizeApiKey(raw: String): String {
-            var cleaned = raw.trim()
-            if ((cleaned.startsWith("\"") && cleaned.endsWith("\"")) ||
-                (cleaned.startsWith("'") && cleaned.endsWith("'"))
-            ) {
-                cleaned = cleaned.substring(1, cleaned.length - 1).trim()
+        internal fun resolveProxyBaseUrl(): String {
+            val raw = readBuildConfigStringField("PMS_PROXY_BASE_URL")
+            return raw.takeIf { isSecureProxyUrl(it) }.orEmpty()
+        }
+
+        internal fun resolveDefaultProxyPmsBaseUrl(): String {
+            val origin = resolveProxyBaseUrl()
+            return if (origin.isNotEmpty()) "$origin/api/v1.3" else ""
+        }
+
+        internal fun resolveProxyMcpUrl(proxyOrigin: String = resolveProxyBaseUrl()): String {
+            val cleaned = proxyOrigin.trim().trimEnd('/')
+            return if (isSecureProxyUrl(cleaned)) {
+                "$cleaned/mcp"
+            } else {
+                ""
             }
-            if (cleaned.startsWith("Bearer ", ignoreCase = true)) {
-                cleaned = cleaned.substring(7).trim()
-            }
-            return cleaned
         }
 
         internal fun resolveOptionalPropertyId(): String? =
@@ -118,54 +144,47 @@ class CloudbedsApiClient(
         }
     }
 
-    @Volatile
-    private var preferredBearerAuth: Boolean? = null
+    private val normalizedBaseUrl: String = baseUrl.trim().trimEnd('/')
 
     private val propertiesWithoutGuestDetails: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     private fun normalizePropertyCacheKey(propertyId: String?): String =
         propertyId?.trim()?.takeIf { it.isNotBlank() } ?: "__default__"
 
+    fun isProxyConfigured(): Boolean = isSecureProxyUrl(normalizedBaseUrl)
 
-    fun isApiKeyConfigured(): Boolean {
-        val key = sanitizeApiKey(apiKeyProvider())
-        return key.isNotEmpty() && key != "MY_CLOUDBEDS_API_KEY"
+    fun isStaffSignedIn(): Boolean = authProvider.isSignedIn()
+
+    fun currentStaffEmail(): String? = authProvider.currentUserEmail()
+
+    suspend fun signInStaff(email: String, password: String): Result<String> =
+        authProvider.signInWithEmailAndPassword(email, password)
+
+    fun signOutStaff() {
+        authProvider.signOut()
+        resetAuthPreferences()
     }
 
-    internal fun currentConfiguredApiKey(): String {
-        val key = sanitizeApiKey(apiKeyProvider())
-        return if (key.isNotEmpty() && key != "MY_CLOUDBEDS_API_KEY") key else ""
-    }
+    fun proxyEndpointLabel(): String =
+        if (isProxyConfigured()) normalizedBaseUrl else "Not configured (set PMS_PROXY_BASE_URL)"
 
-    fun maskedApiKey(): String {
-        val key = sanitizeApiKey(apiKeyProvider())
-        if (!isApiKeyConfigured()) return "Not connected"
-        return if (key.length > 10) {
-            "${key.take(5)}…${key.takeLast(4)}"
-        } else {
-            "Configured"
-        }
+    /**
+     * Returns true when the backend proxy URL is configured and a staff user is signed in.
+     * Cloudbeds API keys are never stored on the device.
+     */
+    fun isApiKeyConfigured(): Boolean = isProxyConfigured() && authProvider.isSignedIn()
+
+    /**
+     * Returns a non-sensitive authentication status summary for display in the connection sheet.
+     */
+    fun maskedApiKey(): String = when {
+        !isProxyConfigured() -> "Proxy URL not configured"
+        !authProvider.isSignedIn() -> "Staff sign-in required"
+        else -> authProvider.currentUserEmail()?.let { "Proxy Auth ($it)" } ?: "Proxy Auth Active"
     }
 
     fun resetAuthPreferences() {
-        preferredBearerAuth = null
         propertiesWithoutGuestDetails.clear()
-    }
-
-    suspend fun verifyCredentials(
-        candidateApiKey: String,
-        propertyId: String? = null
-    ): Result<PropertySummary> {
-        val sanitizedKey = sanitizeApiKey(candidateApiKey)
-        if (sanitizedKey.isBlank() || sanitizedKey == "MY_CLOUDBEDS_API_KEY") {
-            return Result.failure(IllegalArgumentException("Please enter a valid Cloudbeds API key."))
-        }
-        val probeClient = CloudbedsApiClient(
-            httpClient = httpClient,
-            baseUrl = baseUrl,
-            apiKeyProvider = { sanitizedKey }
-        )
-        return probeClient.getHotelDetails(propertyId?.trim()?.takeIf { it.isNotBlank() })
     }
 
     suspend fun getDailyDashboardSummary(
@@ -173,7 +192,7 @@ class CloudbedsApiClient(
         propertyId: String? = null
     ): Result<DailyDashboardSummary> = withContext(ioDispatcher) {
         runCatchingCancellable {
-            requireConfiguredApiKey()
+            requireConfiguredProxy()
 
             // 0. Ensure propertyID is resolved (optional configured property ID -> API lookup)
             val explicitPropertyId = propertyId?.takeIf { it.isNotBlank() } ?: resolveOptionalPropertyId()
@@ -1083,13 +1102,13 @@ class CloudbedsApiClient(
     private class CloudbedsHttpException(
         val httpCode: Int,
         message: String,
-        val isTerminal: Boolean = false,
-        val isAuthOrAccessRejection: Boolean = false
+        val isTerminal: Boolean = false
     ) : IllegalStateException(message)
 
     private fun Throwable?.isTerminalOrAuthFailure(includeForbidden: Boolean = true): Boolean =
-        this is CloudbedsHttpException &&
-            (isTerminal || httpCode == 401 || httpCode == 429 || (includeForbidden && httpCode == 403))
+        this is ProxyAuthException ||
+            (this is CloudbedsHttpException &&
+                (isTerminal || httpCode == 401 || httpCode == 429 || (includeForbidden && httpCode == 403)))
 
     private inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
         runCatching(block).onFailure { if (it is CancellationException) throw it }
@@ -1099,8 +1118,8 @@ class CloudbedsApiClient(
         params: Map<String, String>,
         allowEmptyResultError: Boolean = false
     ): JSONObject {
-        val apiKey = requireConfiguredApiKey()
-        val urlBuilder = "$baseUrl/$endpoint".toHttpUrl().newBuilder()
+        val activeBase = requireConfiguredProxy()
+        val urlBuilder = "$activeBase/$endpoint".toHttpUrl().newBuilder()
         params.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
         val url = urlBuilder.build()
         val requestBuilder = Request.Builder()
@@ -1111,7 +1130,7 @@ class CloudbedsApiClient(
         params["propertyID"]?.takeIf { it.isNotBlank() }?.let {
             requestBuilder.header("X-PROPERTY-ID", it)
         }
-        return executeWithAuthFallback(requestBuilder.build(), endpoint, apiKey, allowEmptyResultError)
+        return executeWithProxyAuth(requestBuilder.build(), endpoint, allowEmptyResultError)
     }
 
     private suspend fun executeFormRequest(
@@ -1119,65 +1138,51 @@ class CloudbedsApiClient(
         endpoint: String,
         body: RequestBody
     ): JSONObject {
-        val apiKey = requireConfiguredApiKey()
+        val activeBase = requireConfiguredProxy()
         val builder = Request.Builder()
-            .url("$baseUrl/$endpoint")
+            .url("$activeBase/$endpoint")
             .header("Accept", "application/json")
             .header("User-Agent", "BedDesk-Android/1.0")
-        if (method == "PUT") builder.put(body) else builder.post(body)
-        return executeWithAuthFallback(builder.build(), endpoint, apiKey, allowEmptyResultError = false)
+        val singleUseBody = object : RequestBody() {
+            override fun contentType() = body.contentType()
+            override fun contentLength() = body.contentLength()
+            override fun writeTo(sink: okio.BufferedSink) = body.writeTo(sink)
+            override fun isOneShot() = true
+        }
+        if (method == "PUT") builder.put(singleUseBody) else builder.post(singleUseBody)
+        return executeWithProxyAuth(builder.build(), endpoint, allowEmptyResultError = false)
     }
 
-    private suspend fun executeWithAuthFallback(
+    private suspend fun executeWithProxyAuth(
         baseRequest: Request,
         endpoint: String,
-        apiKey: String,
         allowEmptyResultError: Boolean
     ): JSONObject {
-        val useBearerFirst = preferredBearerAuth ?: apiKey.startsWith("cbat_", ignoreCase = true)
-        val firstRequest = applyAuthHeader(baseRequest, apiKey, useBearer = useBearerFirst)
+        val initialTokens = authProvider.getAuthTokens(forceRefresh = false)
+        val firstRequest = applyProxyAuthHeaders(baseRequest, initialTokens)
+        if (firstRequest.method != "GET") {
+            // Requiring a new confirmation is safer than replaying a mutation.
+            return executeRaw(firstRequest).result.requireJson(endpoint, allowEmptyResultError)
+        }
         val firstAttempt = executeRawWithRateLimitRetry(firstRequest)
-        val firstParsed = runCatchingCancellable { firstAttempt.requireJson(endpoint, allowEmptyResultError) }
-        if (firstParsed.isSuccess) {
-            preferredBearerAuth = useBearerFirst
-            return firstParsed.getOrThrow()
-        }
-
-        val firstErr = firstParsed.exceptionOrNull()
-        val shouldTryFallbackAuth = firstAttempt.httpCode == 401 ||
-            (firstAttempt.httpCode == 403 && preferredBearerAuth == null) ||
-            (firstAttempt.isSuccessful && preferredBearerAuth == null && firstErr is CloudbedsHttpException && firstErr.isAuthOrAccessRejection)
-
-        if (shouldTryFallbackAuth) {
-            val fallbackBearer = !useBearerFirst
-            val retryRequest = applyAuthHeader(baseRequest, apiKey, useBearer = fallbackBearer)
+        if (firstAttempt.httpCode == 401) {
+            val refreshedTokens = authProvider.getAuthTokens(forceRefresh = true)
+            val retryRequest = applyProxyAuthHeaders(baseRequest, refreshedTokens)
             val retryAttempt = executeRawWithRateLimitRetry(retryRequest)
-            val retryParsed = runCatchingCancellable { retryAttempt.requireJson(endpoint, allowEmptyResultError) }
-            if (retryParsed.isSuccess) {
-                preferredBearerAuth = fallbackBearer
-                return retryParsed.getOrThrow()
-            }
-            // Preserve the more informative primary error (e.g., 403 scope or HTTP 200 Cloudbeds message) if fallback only returned 401
-            if ((firstAttempt.httpCode == 403 || firstAttempt.isSuccessful) &&
-                (retryAttempt.httpCode == 401 || retryAttempt.httpCode == 403)
-            ) {
-                throw firstErr!!
-            }
-            throw retryParsed.exceptionOrNull()!!
+            return retryAttempt.requireJson(endpoint, allowEmptyResultError)
         }
-        throw firstErr!!
+        return firstAttempt.requireJson(endpoint, allowEmptyResultError)
     }
 
-    private fun applyAuthHeader(request: Request, apiKey: String, useBearer: Boolean): Request {
-        val builder = request.newBuilder()
+    private fun applyProxyAuthHeaders(request: Request, tokens: ProxyAuthTokens): Request {
+        return request.newBuilder()
             .removeHeader("X-API-KEY")
             .removeHeader("x-api-key")
             .removeHeader("Authorization")
-        return if (useBearer) {
-            builder.header("Authorization", "Bearer $apiKey").build()
-        } else {
-            builder.header("x-api-key", apiKey).build()
-        }
+            .removeHeader(HEADER_APP_CHECK)
+            .header("Authorization", "Bearer ${tokens.idToken}")
+            .header(HEADER_APP_CHECK, tokens.appCheckToken)
+            .build()
     }
 
     private data class RawApiResult(
@@ -1189,27 +1194,37 @@ class CloudbedsApiClient(
         fun requireJson(endpoint: String, allowEmptyResultError: Boolean): JSONObject {
             val trimmed = rawBody.trim()
             if (!isSuccessful) {
-                val parsedMsg = if (trimmed.startsWith("{")) {
-                    runCatching {
-                        val obj = JSONObject(trimmed)
-                        listOf("message", "error_description", "error", "detail")
-                            .firstNotNullOfOrNull { key ->
-                                obj.optNonNullString(key).takeIf { it.isNotBlank() }
-                            }
-                    }.getOrNull()
+                val errorObj = if (trimmed.startsWith("{")) {
+                    runCatching { JSONObject(trimmed) }.getOrNull()
                 } else {
                     null
                 }
+                val parsedMsg = errorObj?.let { obj ->
+                    listOf("message", "error_description", "error", "detail")
+                        .firstNotNullOfOrNull { key ->
+                            obj.optNonNullString(key).takeIf { it.isNotBlank() }
+                        }
+                }
+                val errorCode = errorObj?.optNonNullString("error").orEmpty()
                 val detail = parsedMsg?.takeIf { it.isNotBlank() }
                     ?: trimmed.take(200).ifBlank { "Empty HTTP error body" }
                 if (allowEmptyResultError && httpCode == 404 && isEmptySearchMessage(detail)) {
                     return JSONObject().put("success", true).put("data", JSONArray())
                 }
+                if (httpCode == 403) {
+                    val isProxyRbacDenial = errorCode.equals("property_access_denied", ignoreCase = true) ||
+                        errorCode.equals("staff_role_required", ignoreCase = true) ||
+                        detail.contains("not authorized to access property", ignoreCase = true)
+                    throw CloudbedsHttpException(
+                        httpCode = httpCode,
+                        message = "Property access denied (HTTP 403): $detail. Verify that your signed-in staff account is authorized for this property.",
+                        isTerminal = isProxyRbacDenial
+                    )
+                }
                 throw CloudbedsHttpException(
                     httpCode = httpCode,
                     message = "Cloudbeds $endpoint failed (HTTP $httpCode): $detail",
-                    isTerminal = httpCode == 401 || httpCode == 429,
-                    isAuthOrAccessRejection = httpCode == 401 || httpCode == 403
+                    isTerminal = httpCode == 401 || httpCode == 429
                 )
             }
 
@@ -1229,15 +1244,14 @@ class CloudbedsApiClient(
                 }
                 val isAccessRejection = isPropertyOrAccountAccessMessage(msg)
                 val guidance = if (isAccessRejection) {
-                    "\n\nFix in Cloudbeds: open Account → Apps & Marketplace → API Credentials, confirm the key belongs to an active Admin user with access to your property (and required scopes), or generate a new API key and update it in Property Connection."
+                    "\n\nFix: verify that your signed-in staff account has property access and that the backend proxy's server-side Cloudbeds credential is authorized for this property."
                 } else {
                     ""
                 }
                 throw CloudbedsHttpException(
                     httpCode = httpCode,
                     message = "Cloudbeds $endpoint rejected: $msg$guidance",
-                    isTerminal = isAccessRejection,
-                    isAuthOrAccessRejection = isAccessRejection || isTokenRejectionMessage(msg)
+                    isTerminal = isAccessRejection || isTokenRejectionMessage(msg)
                 )
             }
             return json
@@ -1284,7 +1298,8 @@ class CloudbedsApiClient(
     }
 
     private suspend fun executeRaw(request: Request): RawResponseWithRetry {
-        val call = httpClient.newCall(request)
+        val client = if (request.method == "GET") httpClient else mutationClient
+        val call = client.newCall(request)
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation {
                 call.cancel()
@@ -1292,7 +1307,13 @@ class CloudbedsApiClient(
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     if (continuation.isActive) {
-                        continuation.resumeWithException(e)
+                        continuation.resumeWithException(
+                            ProxyAuthException(
+                                message = "PMS backend proxy is unreachable (${e.localizedMessage ?: "network error"}). Verify PMS_PROXY_BASE_URL and network connectivity.",
+                                reason = ProxyAuthException.Reason.PROXY_UNREACHABLE,
+                                cause = e
+                            )
+                        )
                     }
                 }
 
@@ -1329,12 +1350,14 @@ class CloudbedsApiClient(
         }
     }
 
-    private fun requireConfiguredApiKey(): String {
-        val key = sanitizeApiKey(apiKeyProvider())
-        if (key.isBlank() || key == "MY_CLOUDBEDS_API_KEY") {
-            error("No Cloudbeds property connected. Open Property Connection to enter your Cloudbeds API key.")
+    private fun requireConfiguredProxy(): String {
+        if (!isProxyConfigured()) {
+            throw ProxyAuthException(
+                message = "PMS_PROXY_BASE_URL is not configured. Set PMS_PROXY_BASE_URL in .env to your authenticated HTTPS backend proxy URL and rebuild.",
+                reason = ProxyAuthException.Reason.PROXY_NOT_CONFIGURED
+            )
         }
-        return key
+        return normalizedBaseUrl
     }
 
     private fun parsePropertyJson(data: JSONObject, fallbackPropertyId: String = ""): PropertySummary {

@@ -271,16 +271,15 @@ object HospitalityCopyPresenter {
                 "Could not reach Cloudbeds. Check your internet connection and try again."
             lower.contains("401") || lower.contains("403") || lower.contains("unauthorized") ||
                 lower.contains("api key") || lower.contains("access") ->
-                "Cloudbeds did not accept that API key or property ID. Check that the key belongs to " +
-                    "an active admin user with access to this property."
-            else -> "Could not verify that connection. Check the API key and property ID, then try again."
+                "Check that your staff account has access to this property ID."
+            else -> "Could not verify that connection. Check your staff sign-in and property ID, then try again."
         }
         return PresentedError(
             chatSummary = "Could not connect your property.",
             badge = PROPERTY_TOOLS_BADGE,
             title = "Could not connect",
             guidance = guidance,
-            technicalDetails = "Reference: $raw".takeIf { raw != guidance }
+            technicalDetails = "Reference: ${err.javaClass.simpleName}"
         )
     }
 

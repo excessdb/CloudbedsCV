@@ -83,7 +83,7 @@ class AccessibleFormFieldsRobolectricTest {
                     ),
                     onDismiss = {},
                     onRefresh = {},
-                    onTestAndConnect = { _, propId -> appliedPropertyId = propId }
+                    onApplyPropertyId = { propId -> appliedPropertyId = propId }
                 )
             }
         }

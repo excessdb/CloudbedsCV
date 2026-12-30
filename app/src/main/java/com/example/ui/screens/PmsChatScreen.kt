@@ -96,7 +96,6 @@ import com.example.data.model.RatePlan
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
-import com.example.data.remote.CloudbedsApiClient
 import com.example.data.repository.CloudbedsRepository
 import com.example.ui.components.AccessibleActionSurface
 import com.example.ui.components.AccessibleOutlinedTextField
@@ -144,15 +143,7 @@ fun PmsChatScreen(
     val context = LocalContext.current.applicationContext
     val resolvedViewModel: PmsChatViewModel = viewModel ?: viewModel {
         val connectionStore = CloudbedsConnectionStore(context)
-        val activeKeyProvider = {
-            connectionStore.resolveActiveApiKey {
-                CloudbedsApiClient.resolveDefaultCloudbedsApiKey()
-            }
-        }
-        val repository = CloudbedsRepository(
-            apiClient = CloudbedsApiClient(apiKeyProvider = activeKeyProvider),
-            connectionStore = connectionStore
-        )
+        val repository = CloudbedsRepository(connectionStore = connectionStore)
         PmsChatViewModel(
             repository = repository,
             adminSettingsStore = AdminSettingsStore(context)
@@ -629,10 +620,9 @@ private fun PmsChatScreenContent(
                 connectionErrorDetails = uiState.connectionErrorDetails,
                 onDismiss = { viewModel.closeSheet() },
                 onRefresh = { viewModel.refreshConnectionStatus() },
-                onTestAndConnect = { apiKey, propId ->
-                    viewModel.connectProperty(apiKey = apiKey, propertyId = propId)
-                },
-                onDisconnect = { viewModel.disconnectProperty() },
+                onApplyPropertyId = { propId -> viewModel.updatePropertyIdOverride(propId) },
+                onSignIn = { email, password -> viewModel.signInStaff(email, password) },
+                onSignOut = { viewModel.signOutStaff() },
                 onClearError = { viewModel.clearConnectionError() },
                 isRefreshing = uiState.isConnectionRefreshing,
                 refreshError = uiState.connectionRefreshError

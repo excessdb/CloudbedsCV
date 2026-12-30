@@ -405,7 +405,7 @@ class PmsSecurityHardeningTest {
                     .build()
             })
             .build()
-        val mcpClient = CloudbedsMcpClient(httpClient = httpClient)
+        val mcpClient = CloudbedsMcpClient(httpClient, "https://proxy.example.test/mcp", StaffProxyFixture())
 
         // Unlisted / mutating tool without manager confirmation must be rejected before HTTP
         val blocked = mcpClient.callTool("post_payment", JSONObject().put("amount", 500))

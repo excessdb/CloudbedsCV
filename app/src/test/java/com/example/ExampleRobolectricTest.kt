@@ -1176,8 +1176,8 @@ class ExampleRobolectricTest {
             .build()
         val apiClient = CloudbedsApiClient(
             httpClient = client,
-            baseUrl = "https://api.cloudbeds.com/api/v1.3",
-            apiKeyProvider = { "cbat_html_test_token" }
+            baseUrl = "https://proxy.example.test/api/v1.3",
+            authProvider = StaffProxyFixture()
         )
 
         val result = apiClient.getRoomTypes(propertyId = "177810")

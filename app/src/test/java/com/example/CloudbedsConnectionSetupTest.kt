@@ -22,8 +22,6 @@ import com.example.ai.BedDeskActionPlan
 import com.example.ai.BedDeskAiOrchestrator
 import com.example.ai.PmsIntent
 import com.example.data.model.AdminAutomationSettings
-import com.example.data.model.AesGcmApiKeyCipher
-import com.example.data.model.AesGcmKeyProvider
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStore
 import com.example.data.model.PropertySummary
@@ -57,8 +55,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w411dp-h915dp")
@@ -68,7 +64,6 @@ class CloudbedsConnectionSetupTest {
     val composeTestRule = createComposeRule()
 
     private lateinit var context: Context
-    private lateinit var softwareCipher: AesGcmApiKeyCipher
 
     @Before
     fun setUp() {
@@ -77,80 +72,57 @@ class CloudbedsConnectionSetupTest {
             .edit()
             .clear()
             .commit()
-        softwareCipher = AesGcmApiKeyCipher(InMemoryAesKeyProvider())
     }
 
     @Test
-    fun `encrypted connection store round-trips api key and property metadata without storing plaintext`() {
-        val store = CloudbedsConnectionStore(context, softwareCipher)
-        val rawKey = "cbat_live_secret_9481029384756102"
-        val property = PropertySummary(
-            propertyId = "31200",
-            propertyName = "Grand Harbor Hotel",
-            currencyCode = "USD",
-            currencySymbol = "$",
-            timezone = "America/New_York"
-        )
-
-        store.save(apiKey = rawKey, propertyId = "31200", verifiedProperty = property)
-
-        // Verify raw SharedPreferences does not store the plaintext API key
-        val rawPrefs = context.getSharedPreferences(CloudbedsConnectionStore.PREFS_NAME, Context.MODE_PRIVATE)
-        val storedCiphertext = rawPrefs.getString(CloudbedsConnectionStore.KEY_ENCRYPTED_API_KEY, null)
-        assertNotNull(storedCiphertext)
-        assertTrue(storedCiphertext!!.startsWith("v1:"))
-        assertFalse("Plaintext API key must not appear in prefs", storedCiphertext.contains(rawKey))
-        assertNotEquals(rawKey, storedCiphertext)
-
-        // Verify decryption round-trip via a fresh store instance using the same cipher
-        val reloadedStore = CloudbedsConnectionStore(context, softwareCipher)
-        val loaded = reloadedStore.load()
-        assertEquals(rawKey, loaded.apiKey)
-        assertEquals("31200", loaded.propertyId)
-        assertEquals(property, loaded.verifiedProperty)
-        assertTrue(reloadedStore.hasSavedApiKey())
-        assertEquals(rawKey, reloadedStore.resolveActiveApiKey { "build_config_fallback_key" })
-
-        // Verify tampered ciphertext fails safely without throwing
-        assertNull(softwareCipher.decrypt("v1:AAAA_tampered_ciphertext"))
-
-        // Verify clear removes credentials and suppresses BuildConfig fallback
-        reloadedStore.clear()
-        val afterClear = reloadedStore.load()
-        assertEquals("", afterClear.apiKey)
-        assertEquals("", afterClear.propertyId)
-        assertNull(afterClear.verifiedProperty)
-        assertEquals("", reloadedStore.resolveActiveApiKey { "build_config_fallback_key" })
+    fun legacyKeyIsRemovedWithoutLosingPropertySelection() {
+        val prefs = context.getSharedPreferences(CloudbedsConnectionStore.PREFS_NAME, Context.MODE_PRIVATE)
+        val property = PropertySummary("31200", "Grand Harbor Hotel", "USD", "$", "America/New_York")
+        CloudbedsConnectionStore(context).savePropertySelection("31200", property)
+        for (legacy in listOf("v1:QUJDRA==", "v1:AAAA_tampered_ciphertext")) {
+            prefs.edit().putString(CloudbedsConnectionStore.KEY_ENCRYPTED_API_KEY, legacy).commit()
+            val store = CloudbedsConnectionStore(context)
+            assertFalse(prefs.contains(CloudbedsConnectionStore.KEY_ENCRYPTED_API_KEY))
+            assertEquals("31200", store.load().propertyId)
+            assertEquals(property, store.load().verifiedProperty)
+        }
+        val store = CloudbedsConnectionStore(context)
+        store.clear()
+        assertEquals("", store.load().propertyId)
+        assertNull(store.load().verifiedProperty)
+        assertTrue(prefs.all.isEmpty())
     }
 
     @Test
-    fun `runtime key falls back to BuildConfig only when no runtime key is saved`() {
-        val store = CloudbedsConnectionStore(context, softwareCipher)
-        assertEquals("build_config_key_123", store.resolveActiveApiKey { "build_config_key_123" })
-
-        store.save(apiKey = "runtime_key_456", propertyId = "31200", verifiedProperty = null)
-        assertEquals("runtime_key_456", store.resolveActiveApiKey { "build_config_key_123" })
+    fun legacyCredentialsCannotSubstituteForStaffSignIn() = runBlocking {
+        val prefs = context.getSharedPreferences(CloudbedsConnectionStore.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(CloudbedsConnectionStore.KEY_ENCRYPTED_API_KEY, "v1:QUJDRA==").commit()
+        val client = OkHttpClient.Builder().addInterceptor { error("Unexpected HTTP request") }.build()
+        val repo = buildRepository(CloudbedsConnectionStore(context), client, StaffProxyFixture(false))
+        assertFalse(repo.isApiKeyConfigured())
+        assertTrue(repo.testAndConnect("31200").isFailure)
+        assertFalse(prefs.contains(CloudbedsConnectionStore.KEY_ENCRYPTED_API_KEY))
     }
 
     @Test
-    fun `property ID and encrypted key persist across ViewModel recreation without reverting to 177810`() = runBlocking {
-        val store = CloudbedsConnectionStore(context, softwareCipher)
+    fun `property ID and authenticated proxy status persist across ViewModel recreation without reverting to 177810`() = runBlocking {
+        val store = CloudbedsConnectionStore(context)
         val httpClient = buildMockCloudbedsHttpClient(
-            validKey = "cbat_live_valid_9999",
+            validKey = "synthetic-staff-token",
             allowedPropertyId = "31200",
             propertyName = "Grand Harbor Hotel"
         )
 
         val repo1 = buildRepository(store, httpClient)
         assertEquals("", repo1.getOverridePropertyId())
-        assertFalse(repo1.isApiKeyConfigured())
+        assertTrue(repo1.isApiKeyConfigured())
 
-        val connectResult = repo1.testAndConnect(apiKey = "cbat_live_valid_9999", propertyId = "31200")
+        val connectResult = repo1.testAndConnect(propertyId = "31200")
         assertTrue("Expected testAndConnect success, got ${connectResult.exceptionOrNull()}", connectResult.isSuccess)
         assertEquals("Grand Harbor Hotel", connectResult.getOrThrow().propertyName)
 
         // Simulate cold restart by creating fresh repository and ViewModel backed by same store
-        val repo2 = buildRepository(CloudbedsConnectionStore(context, softwareCipher), httpClient)
+        val repo2 = buildRepository(CloudbedsConnectionStore(context), httpClient)
         val recreatedViewModel = PmsChatViewModel(
             repository = repo2,
             aiOrchestrator = NoOpAiOrchestrator()
@@ -158,50 +130,53 @@ class CloudbedsConnectionSetupTest {
 
         val state = recreatedViewModel.uiState.value
         assertTrue(state.connectionStatus.apiKeyConfigured)
-        assertTrue(state.connectionStatus.isEncryptedOnDevice)
+        assertTrue(state.connectionStatus.staffSignedIn)
         assertEquals("31200", state.connectionStatus.overridePropertyId)
         assertEquals("Grand Harbor Hotel", state.connectionStatus.property?.propertyName)
         assertNotEquals("177810", state.connectionStatus.overridePropertyId)
     }
 
     @Test
-    fun `invalid key or unauthorized property ID is rejected without overwriting saved credentials`() = runBlocking {
-        val store = CloudbedsConnectionStore(context, softwareCipher)
+    fun `invalid staff token or unauthorized property ID cannot overwrite the verified property`() = runBlocking {
+        val store = CloudbedsConnectionStore(context)
         val httpClient = buildMockCloudbedsHttpClient(
-            validKey = "cbat_live_valid_9999",
+            validKey = "synthetic-staff-token",
             allowedPropertyId = "31200",
             propertyName = "Grand Harbor Hotel"
         )
-        val repo = buildRepository(store, httpClient)
+        val auth = StaffProxyFixture()
+        val repo = buildRepository(store, httpClient, auth)
 
         // 1. Connect valid property first
-        val firstConnect = repo.testAndConnect(apiKey = "cbat_live_valid_9999", propertyId = "31200")
+        val firstConnect = repo.testAndConnect(propertyId = "31200")
         assertTrue(firstConnect.isSuccess)
 
-        // 2. Attempt invalid API key
-        val invalidKeyResult = repo.testAndConnect(apiKey = "cbat_bad_key_0000", propertyId = "31200")
+        // 2. An invalid Firebase session must fail even after a refresh.
+        auth.token = "invalid-staff-token"
+        val invalidKeyResult = repo.testAndConnect(propertyId = "31200")
         assertTrue(invalidKeyResult.isFailure)
-        assertEquals("cbat_live_valid_9999", store.loadApiKey())
+        assertEquals("31200", store.load().propertyId)
         assertEquals("31200", repo.getOverridePropertyId())
         assertEquals("Grand Harbor Hotel", repo.getCachedProperty()?.propertyName)
 
         // 3. Attempt unauthorized Property ID
-        val unauthorizedPropResult = repo.testAndConnect(apiKey = "", propertyId = "99999")
+        auth.token = "synthetic-staff-token"
+        val unauthorizedPropResult = repo.testAndConnect(propertyId = "99999")
         assertTrue(unauthorizedPropResult.isFailure)
-        assertEquals("cbat_live_valid_9999", store.loadApiKey())
+        assertEquals("31200", store.load().propertyId)
         assertEquals("31200", repo.getOverridePropertyId())
         assertEquals("Grand Harbor Hotel", repo.getCachedProperty()?.propertyName)
     }
 
     @Test
     fun `fresh install shows Connect Property UI without Secrets panel copy and supports connect, error retry, and disconnect`() {
-        val store = CloudbedsConnectionStore(context, softwareCipher)
+        val store = CloudbedsConnectionStore(context)
         val httpClient = buildMockCloudbedsHttpClient(
-            validKey = "cbat_live_valid_9999",
+            validKey = "synthetic-staff-token",
             allowedPropertyId = "31200",
             propertyName = "Grand Harbor Hotel"
         )
-        val repo = buildRepository(store, httpClient)
+        val repo = buildRepository(store, httpClient, StaffProxyFixture(false))
         val viewModel = PmsChatViewModel(
             repository = repo,
             aiOrchestrator = NoOpAiOrchestrator()
@@ -233,9 +208,21 @@ class CloudbedsConnectionSetupTest {
         composeTestRule.onNodeWithTag("connection_status_sheet").assertIsDisplayed()
         composeTestRule.onNodeWithText("Property Connection").assertIsDisplayed()
 
-        // Submit an invalid key -> sheet stays open, inline error + Retry shown, input preserved
-        composeTestRule.onNodeWithTag("connection_api_key_input").performScrollTo().performTextInput("cbat_bad_key_0000")
-        composeTestRule.onNodeWithTag("connection_property_id_input").performScrollTo().performTextInput("31200")
+        composeTestRule.onNodeWithTag("staff_email_input").performScrollTo().performTextInput("desk@example.test")
+        composeTestRule.onNodeWithTag("staff_password_input").performScrollTo().performTextInput("synthetic-password")
+        composeTestRule.onNodeWithTag("staff_sign_in_button").performScrollTo().performClick()
+        val signInDeadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < signInDeadline) {
+            composeTestRule.waitForIdle()
+            val s = viewModel.uiState.value
+            if (s.dashboardSummary != null && s.connectionStatus.property != null) break
+            Thread.sleep(25)
+        }
+        composeTestRule.waitForIdle()
+        val afterSignIn = viewModel.uiState.value
+        assertNotNull("Expected dashboardSummary after sign-in, state=$afterSignIn", afterSignIn.dashboardSummary)
+        assertNotNull("Expected property after sign-in, state=$afterSignIn", afterSignIn.connectionStatus.property)
+        composeTestRule.onNodeWithTag("connection_property_id_input").performScrollTo().performTextReplacement("99999")
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("test_and_connect_button").performScrollTo().performClick()
         val deadline1 = System.currentTimeMillis() + 5_000
@@ -245,21 +232,17 @@ class CloudbedsConnectionSetupTest {
             if (s.connectionError != null && !s.isTestingConnection) break
             Thread.sleep(25)
         }
-        val afterBadKey = viewModel.uiState.value
+        val afterDeniedProperty = viewModel.uiState.value
         assertNotNull(
-            "Expected connectionError after invalid key, state=$afterBadKey",
-            afterBadKey.connectionError
+            "Expected connectionError after denied property, state=$afterDeniedProperty",
+            afterDeniedProperty.connectionError
         )
-        assertFalse(afterBadKey.isTestingConnection)
+        assertFalse(afterDeniedProperty.isTestingConnection)
 
         composeTestRule.onNodeWithTag("connection_error_banner").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("connection_retry_button").performScrollTo().assertIsDisplayed()
-        // Raw key must not be echoed in the error banner
-        assertFalse(viewModel.uiState.value.connectionError.orEmpty().contains("cbat_bad_key_0000"))
-
-        // Replace with valid API key and toggle visibility
-        composeTestRule.onNodeWithTag("toggle_api_key_visibility_button").performScrollTo().performClick()
-        composeTestRule.onNodeWithTag("connection_api_key_input").performScrollTo().performTextReplacement("cbat_live_valid_9999")
+        assertFalse(viewModel.uiState.value.connectionError.orEmpty().contains("synthetic-staff-token"))
+        composeTestRule.onNodeWithTag("connection_property_id_input").performScrollTo().performTextReplacement("31200")
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("test_and_connect_button").performScrollTo().performClick()
         val deadline2 = System.currentTimeMillis() + 5_000
@@ -282,33 +265,33 @@ class CloudbedsConnectionSetupTest {
         composeTestRule.onNodeWithText("Grand Harbor Hotel · Property ID 31200 · USD · America/New_York")
             .performScrollTo()
             .assertIsDisplayed()
-        composeTestRule.onNodeWithText("ENCRYPTED ON DEVICE").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("staff_signed_in_email").performScrollTo().assertIsDisplayed()
 
         // Tap Disconnect Property -> clears saved key, Property ID, and dashboard summary
-        composeTestRule.onNodeWithTag("disconnect_property_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("staff_sign_out_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
         assertFalse(viewModel.uiState.value.connectionStatus.apiKeyConfigured)
         assertNull(viewModel.uiState.value.dashboardSummary)
-        assertEquals("", store.loadApiKey())
+        assertFalse(context.getSharedPreferences(CloudbedsConnectionStore.PREFS_NAME, Context.MODE_PRIVATE).contains(CloudbedsConnectionStore.KEY_ENCRYPTED_API_KEY))
         assertEquals("", store.load().propertyId)
-        composeTestRule.onNodeWithText("Connect Your Cloudbeds Property").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Staff Sign-In Required").performScrollTo().assertIsDisplayed()
     }
 
     @Test
     fun `disconnecting drops staged actions, late replies, and never sends the key to the docs server`() {
-        val store = CloudbedsConnectionStore(context, softwareCipher)
-        store.save(apiKey = "cbat_live_valid_9999", propertyId = "31200", verifiedProperty = null)
+        val store = CloudbedsConnectionStore(context)
+        store.savePropertySelection(propertyId = "31200", verifiedProperty = null)
         val dashboardRequested = CountDownLatch(1)
         val releaseDashboard = CountDownLatch(1)
         val mcpRequests = CopyOnWriteArrayList<Request>()
         val httpClient = buildMockCloudbedsHttpClient(
-            validKey = "cbat_live_valid_9999",
+            validKey = "synthetic-staff-token",
             allowedPropertyId = "31200",
             propertyName = "Grand Harbor Hotel",
             onRequest = { request ->
                 val url = request.url.toString()
-                if (url.contains("developers.cloudbeds.com/mcp")) mcpRequests += request
+                if (url.contains("proxy.example.test/mcp")) mcpRequests += request
                 if (url.contains("getDashboard")) {
                     dashboardRequested.countDown()
                     releaseDashboard.await(5, TimeUnit.SECONDS)
@@ -324,8 +307,9 @@ class CloudbedsConnectionSetupTest {
         viewModel.sendUserMessage("Run the payment tool")
         pumpUntil { viewModel.uiState.value.pendingAction != null && !viewModel.uiState.value.isProcessing }
 
-        viewModel.disconnectProperty()
+        viewModel.signOutStaff()
 
+        assertTrue(viewModel.uiState.value.messages.isEmpty())
         assertNull(viewModel.uiState.value.pendingAction)
         assertNull(viewModel.uiState.value.pendingConfirmation)
 
@@ -342,7 +326,9 @@ class CloudbedsConnectionSetupTest {
         assertTrue(viewModel.uiState.value.recentReservations.isEmpty())
         mcpRequests.forEach {
             assertNull(it.header("x-api-key"))
-            assertNull(it.header("Authorization"))
+            assertEquals("proxy.example.test", it.url.host)
+            assertEquals("Bearer synthetic-staff-token", it.header("Authorization"))
+            assertEquals("synthetic-app-check", it.header("X-Firebase-AppCheck"))
         }
     }
 
@@ -376,16 +362,16 @@ class CloudbedsConnectionSetupTest {
 
     private fun buildRepository(
         store: CloudbedsConnectionStore,
-        httpClient: OkHttpClient
+        httpClient: OkHttpClient,
+        auth: StaffProxyFixture = StaffProxyFixture()
     ): CloudbedsRepository {
-        val keyProvider = { store.resolveActiveApiKey { "" } }
         return CloudbedsRepository(
             apiClient = CloudbedsApiClient(
                 httpClient = httpClient,
-                baseUrl = "https://api.cloudbeds.com/api/v1.3",
-                apiKeyProvider = keyProvider
+                baseUrl = "https://proxy.example.test/api/v1.3",
+                authProvider = auth
             ),
-            mcpClient = CloudbedsMcpClient(httpClient = httpClient),
+            mcpClient = CloudbedsMcpClient(httpClient, "https://proxy.example.test/mcp", auth),
             connectionStore = store
         )
     }
@@ -400,8 +386,11 @@ class CloudbedsConnectionSetupTest {
             .addInterceptor(Interceptor { chain ->
                 val req = chain.request()
                 val url = req.url.toString()
+                check(req.url.host == "proxy.example.test")
+                check(req.header("x-api-key") == null)
+                check(req.header("X-Firebase-AppCheck") == "synthetic-app-check")
                 onRequest(req)
-                if (url.contains("developers.cloudbeds.com/mcp")) {
+                if (url.contains("proxy.example.test/mcp")) {
                     return@Interceptor jsonResponse(
                         req,
                         200,
@@ -409,13 +398,12 @@ class CloudbedsConnectionSetupTest {
                     )
                 }
 
-                val headerKey = req.header("x-api-key")
-                    ?: req.header("Authorization")?.removePrefix("Bearer ")?.trim()
+                val headerKey = req.header("Authorization")?.removePrefix("Bearer ")?.trim()
                 if (headerKey != validKey) {
                     return@Interceptor jsonResponse(
                         req,
                         401,
-                        """{"success":false,"message":"Invalid API key $headerKey"}"""
+                        """{"success":false,"message":"Invalid staff token"}"""
                     )
                 }
 
@@ -470,10 +458,6 @@ class CloudbedsConnectionSetupTest {
             .body(body.toResponseBody("application/json".toMediaType()))
             .build()
 
-    private class InMemoryAesKeyProvider : AesGcmKeyProvider {
-        private val key: SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        override fun getOrCreateSecretKey(): SecretKey = key
-    }
 
     private class NoOpAiOrchestrator : BedDeskAiOrchestrator() {
         override suspend fun planManagerAction(
