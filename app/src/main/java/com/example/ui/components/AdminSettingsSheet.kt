@@ -1,9 +1,12 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,20 +18,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Hotel
-import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.Tag
-import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -38,6 +35,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,38 +43,46 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AdminAutomationSettings
 import com.example.data.model.AssistantTone
-import com.example.data.model.KeywordCommandRule
 import com.example.data.model.RoomSubstitutionPolicy
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AdminSettingsSheet(
     settings: AdminAutomationSettings,
     onDismiss: () -> Unit,
     onUpdateSettings: (AdminAutomationSettings) -> Unit,
-    onAddKeywordRule: (String, String) -> Unit,
-    onRemoveKeywordRule: (String) -> Unit,
     onResetDefaults: () -> Unit
 ) {
+    val maxPolicyLength = AdminAutomationSettings.MAX_POLICY_NOTES_LENGTH
     var knowledgeDraft by remember(settings.propertyKnowledgeSource) {
-        mutableStateOf(settings.propertyKnowledgeSource)
+        mutableStateOf(settings.propertyKnowledgeSource.take(maxPolicyLength))
     }
-    var newTrigger by remember { mutableStateOf("") }
-    var newReply by remember { mutableStateOf("") }
+    val containsUrl = remember(knowledgeDraft) {
+        knowledgeDraft.contains("http://", ignoreCase = true) ||
+            knowledgeDraft.contains("https://", ignoreCase = true)
+    }
+    val bookingControlsEnabled = settings.automationsEnabled
+
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
         onDismissRequest = {
-            if (knowledgeDraft != settings.propertyKnowledgeSource) {
-                onUpdateSettings(settings.copy(propertyKnowledgeSource = knowledgeDraft.trim()))
+            val cleaned = knowledgeDraft.trim().take(maxPolicyLength)
+            if (cleaned != settings.propertyKnowledgeSource.trim()) {
+                onUpdateSettings(settings.copy(propertyKnowledgeSource = cleaned))
             }
             onDismiss()
         },
+        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface
     ) {
         Column(
@@ -87,6 +93,7 @@ fun AdminSettingsSheet(
                 .padding(horizontal = 20.dp, vertical = 8.dp)
                 .testTag("admin_settings_sheet")
         ) {
+            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -94,12 +101,12 @@ fun AdminSettingsSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Advanced Admin Settings",
+                        text = "Admin Settings",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "AI booking policies, tone, translations, keywords & sentiment alerts",
+                        text = "Booking policies, assistant tone, and property notes",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -123,10 +130,10 @@ fun AdminSettingsSheet(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // 1. Master Automations Toggle
+            // 1. Booking Automations (Master Switch)
             AdminSettingToggleCard(
-                title = "Enable AI Automations",
-                subtitle = "Activate keyword commands, smart room quotes, translations & sentiment alerts",
+                title = "Enable Booking Automations",
+                subtitle = "Controls room substitution quotes and instant booking",
                 checked = settings.automationsEnabled,
                 onCheckedChange = { onUpdateSettings(settings.copy(automationsEnabled = it)) },
                 testTag = "admin_automations_toggle"
@@ -134,7 +141,7 @@ fun AdminSettingsSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // 2. Conversational Booking & Upsell Policy
+            // 2. Booking & Room Substitution Policy
             AdminSectionHeader(
                 icon = Icons.Default.Hotel,
                 title = "Booking & Room Substitution Policy"
@@ -145,51 +152,64 @@ fun AdminSettingsSheet(
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .alpha(if (bookingControlsEnabled) 1f else 0.45f)
+                    .testTag("admin_booking_policy_card")
             ) {
-                Column(modifier = Modifier.padding(12.dp)) {
+                Column(modifier = Modifier.padding(vertical = 8.dp)) {
                     Text(
                         text = "When requested bed setup is unavailable",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    RoomSubstitutionPolicy.entries.forEach { policy ->
+                    RoomSubstitutionPolicy.entries.forEachIndexed { index, policy ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 4.dp),
+                                .clickable(
+                                    enabled = bookingControlsEnabled,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        onUpdateSettings(settings.copy(roomSubstitutionPolicy = policy))
+                                    }
+                                )
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Text(
+                                text = policy.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
                             RadioButton(
                                 selected = settings.roomSubstitutionPolicy == policy,
+                                enabled = bookingControlsEnabled,
                                 onClick = {
                                     onUpdateSettings(settings.copy(roomSubstitutionPolicy = policy))
                                 },
                                 modifier = Modifier.testTag("admin_policy_${policy.name}")
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = policy.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = policy.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                        }
+                        if (index < RoomSubstitutionPolicy.entries.lastIndex) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                            )
                         }
                     }
                     HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 8.dp),
-                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
                     )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -197,11 +217,11 @@ fun AdminSettingsSheet(
                             Text(
                                 text = "Instant Booking for Exact Matches",
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Higher-priced room substitutions always ask confirmation first",
+                                text = "Substitutions always require manager confirmation",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -209,6 +229,7 @@ fun AdminSettingsSheet(
                         Spacer(modifier = Modifier.width(8.dp))
                         Switch(
                             checked = settings.autoBookExactMatches,
+                            enabled = bookingControlsEnabled,
                             onCheckedChange = {
                                 onUpdateSettings(settings.copy(autoBookExactMatches = it))
                             },
@@ -220,17 +241,12 @@ fun AdminSettingsSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // 3. Tone, Translation & Content Sources
-            AdminSectionHeader(
-                icon = Icons.Default.Translate,
-                title = "Tone, Translations & Content Source"
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-
+            // 3. Assistant Tone & Policy Notes
             Text(
                 text = "Assistant Tone",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(modifier = Modifier.height(6.dp))
             Row(
@@ -249,55 +265,66 @@ fun AdminSettingsSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            AdminSettingToggleCard(
-                title = "Automatic Translations (Inbound & Outbound)",
-                subtitle = "Detect non-English prompts and respond in your preferred language",
-                checked = settings.autoTranslateEnabled,
-                onCheckedChange = { onUpdateSettings(settings.copy(autoTranslateEnabled = it)) },
-                testTag = "admin_translate_toggle"
-            )
-
-            if (settings.autoTranslateEnabled) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AdminAutomationSettings.supportedLanguages.forEach { lang ->
-                        FilterChip(
-                            selected = settings.preferredLanguage.equals(lang, ignoreCase = true),
-                            onClick = { onUpdateSettings(settings.copy(preferredLanguage = lang)) },
-                            label = { Text(lang) },
-                            modifier = Modifier.testTag("admin_lang_$lang")
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             OutlinedTextField(
                 value = knowledgeDraft,
-                onValueChange = { knowledgeDraft = it },
-                label = { Text("Content Source / Property Policies") },
-                placeholder = {
-                    Text("e.g. TripAdvisor URL, check-in 3 PM, late checkout $40, pet policy…")
+                onValueChange = { input ->
+                    knowledgeDraft = input.take(maxPolicyLength)
                 },
-                minLines = 2,
-                maxLines = 4,
+                label = { Text("Property Policy Notes (Plain Text)") },
+                placeholder = {
+                    Text("Check-in 3 PM, checkout 11 AM. Late checkout until 1 PM is $40.")
+                },
+                isError = containsUrl,
+                minLines = 3,
+                maxLines = 5,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("admin_knowledge_input")
             )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (containsUrl) {
+                        "URLs are not fetched — BedDesk reads plain text notes only."
+                    } else {
+                        "Plain text only (URLs are not fetched)"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (containsUrl) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(if (containsUrl) "admin_policy_url_warning" else "admin_policy_helper_text")
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "${knowledgeDraft.length} / $maxPolicyLength",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("admin_policy_char_count")
+                )
+            }
+
             if (knowledgeDraft.trim() != settings.propertyKnowledgeSource.trim()) {
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 OutlinedButton(
                     onClick = {
-                        onUpdateSettings(settings.copy(propertyKnowledgeSource = knowledgeDraft.trim()))
+                        onUpdateSettings(
+                            settings.copy(
+                                propertyKnowledgeSource = knowledgeDraft.trim().take(maxPolicyLength)
+                            )
+                        )
                     },
                     modifier = Modifier.testTag("admin_save_knowledge_button")
                 ) {
@@ -307,112 +334,68 @@ fun AdminSettingsSheet(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save Property Context")
+                    Text("Save Policy Notes")
                 }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // 4. Sentiment & Escalation Actions
-            AdminSectionHeader(
-                icon = Icons.Default.NotificationsActive,
-                title = "Sentiment & Escalation Actions"
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            AdminSettingToggleCard(
-                title = "Flag Negative or Urgent Sentiment",
-                subtitle = "Highlight frustrated guest requests or complaints with a manager escalation alert",
-                checked = settings.sentimentEscalationEnabled,
-                onCheckedChange = {
-                    onUpdateSettings(settings.copy(sentimentEscalationEnabled = it))
-                },
-                testTag = "admin_sentiment_toggle"
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // 5. Keywords & Commands
-            AdminSectionHeader(
-                icon = Icons.Default.Tag,
-                title = "Keywords & Quick Commands"
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-
-            settings.keywordRules.forEach { rule ->
-                KeywordRuleRow(
-                    rule = rule,
-                    onDelete = if (rule.isBuiltIn) null else ({ onRemoveKeywordRule(rule.trigger) })
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
+            // 4. Quick Slash Commands (Read-Only Reference Card)
             Surface(
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_quick_slash_commands_card")
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
-                        text = "Add Custom Keyword Rule",
-                        style = MaterialTheme.typography.labelLarge,
+                        text = "Quick Slash Commands",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = newTrigger,
-                        onValueChange = { newTrigger = it },
-                        label = { Text("Trigger phrase or /command") },
-                        placeholder = { Text("e.g. late checkout or /wifi") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("admin_keyword_trigger_input")
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = newReply,
-                        onValueChange = { newReply = it },
-                        label = { Text("Automated reply") },
-                        placeholder = { Text("e.g. Late checkout until 1 PM is $40 subject to availability.") },
-                        minLines = 2,
-                        maxLines = 3,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("admin_keyword_reply_input")
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Button(
-                        onClick = {
-                            if (newTrigger.isNotBlank() && newReply.isNotBlank()) {
-                                onAddKeywordRule(newTrigger.trim(), newReply.trim())
-                                newTrigger = ""
-                                newReply = ""
-                            }
-                        },
-                        enabled = newTrigger.isNotBlank() && newReply.isNotBlank(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("admin_add_keyword_button")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add Keyword Automation")
+                        AdminAutomationSettings.defaultKeywordRules().forEach { rule ->
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                            ) {
+                                Text(
+                                    text = rule.trigger,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Built-in manager shortcuts",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
 
+            // Bottom Action
             Button(
                 onClick = {
-                    if (knowledgeDraft.trim() != settings.propertyKnowledgeSource.trim()) {
-                        onUpdateSettings(settings.copy(propertyKnowledgeSource = knowledgeDraft.trim()))
+                    val cleaned = knowledgeDraft.trim().take(maxPolicyLength)
+                    if (cleaned != settings.propertyKnowledgeSource.trim()) {
+                        onUpdateSettings(settings.copy(propertyKnowledgeSource = cleaned))
                     }
                     onDismiss()
                 },
@@ -469,7 +452,7 @@ private fun AdminSettingToggleCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -492,59 +475,6 @@ private fun AdminSettingToggleCard(
                 onCheckedChange = onCheckedChange,
                 modifier = Modifier.testTag(testTag)
             )
-        }
-    }
-}
-
-@Composable
-private fun KeywordRuleRow(
-    rule: KeywordCommandRule,
-    onDelete: (() -> Unit)?
-) {
-    val displayAction = when (rule.replyOrAction) {
-        AdminAutomationSettings.ACTION_DASHBOARD -> "Runs Today's Occupancy & Check-Ins Dashboard"
-        AdminAutomationSettings.ACTION_RATES -> "Loads Today's Live Rate Plans"
-        AdminAutomationSettings.ACTION_ARRIVALS -> "Lists Today's Confirmed Arrivals"
-        AdminAutomationSettings.ACTION_BOOK -> "Starts Conversational Booking"
-        else -> rule.replyOrAction
-    }
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = rule.trigger,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    text = displayAction,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (onDelete != null) {
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.testTag("delete_keyword_${rule.trigger}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.DeleteOutline,
-                        contentDescription = "Delete keyword rule ${rule.trigger}",
-                        tint = MaterialTheme.colorScheme.error
-                    )
-                }
-            }
         }
     }
 }

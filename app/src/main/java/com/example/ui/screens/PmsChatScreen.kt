@@ -501,8 +501,6 @@ private fun PmsChatScreenContent(
                 settings = uiState.adminSettings,
                 onDismiss = { viewModel.closeSheet() },
                 onUpdateSettings = { updated -> viewModel.updateAdminSettings(updated) },
-                onAddKeywordRule = { trigger, reply -> viewModel.addKeywordRule(trigger, reply) },
-                onRemoveKeywordRule = { trigger -> viewModel.removeKeywordRule(trigger) },
                 onResetDefaults = { viewModel.resetAdminSettings() }
             )
         }

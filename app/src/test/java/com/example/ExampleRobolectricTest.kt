@@ -3,17 +3,22 @@ package com.example
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.BedDeskActionPlan
 import com.example.ai.BedDeskAiOrchestrator
 import com.example.ai.PmsIntent
 import com.example.data.model.AdminAutomationSettings
+import com.example.data.model.AdminSettingsStore
+import com.example.data.model.AssistantTone
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
 import com.example.data.model.DailyDashboardSummary
@@ -24,14 +29,18 @@ import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
+import com.example.data.model.RoomSubstitutionPolicy
 import com.example.data.model.RoomTypeInfo
 import com.example.data.repository.CloudbedsRepository
 import com.example.ui.screens.PmsChatScreen
+import com.example.ui.state.ChatAttachment
 import com.example.ui.theme.BedDeskTheme
 import com.example.viewmodel.PmsChatViewModel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -275,9 +284,12 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `admin settings sheet adds custom keyword rule that triggers instantly in chat`() {
+    fun `admin settings sheet shows four manager sections, disables dependent booking controls when off, and validates policy notes`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("beddesk_admin_settings", Context.MODE_PRIVATE).edit().clear().commit()
+        val store = AdminSettingsStore(context)
         val fakeRepo = FakeCloudbedsRepository()
-        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator(), store)
 
         composeTestRule.setContent {
             BedDeskTheme {
@@ -290,17 +302,220 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("admin_settings_sheet").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("admin_keyword_trigger_input").performScrollTo().performTextInput("late checkout")
-        composeTestRule.onNodeWithTag("admin_keyword_reply_input").performScrollTo().performTextInput("Late checkout until 1 PM is $40.")
-        composeTestRule.onNodeWithTag("admin_add_keyword_button").performScrollTo().performClick()
-        composeTestRule.onNodeWithTag("admin_settings_done_button").performScrollTo().performClick()
+
+        // 1. Four manager-focused sections are displayed; removed guest-chatbot controls are absent
+        composeTestRule.onNodeWithText("Enable Booking Automations").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Booking & Room Substitution Policy").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Assistant Tone").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Property Policy Notes (Plain Text)").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Quick Slash Commands").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("/today").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("/rates").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("/arrivals").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("/book").performScrollTo().assertIsDisplayed()
+
+        assertEquals(0, composeTestRule.onAllNodesWithText("Automatic Translations (Inbound & Outbound)").fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodesWithText("Sentiment & Escalation Actions").fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodesWithText("Add Custom Keyword Rule").fetchSemanticsNodes().size)
+
+        // 2. Toggling master switch off disables dependent booking controls
+        composeTestRule.onNodeWithTag("admin_policy_QUOTE_HIGHER_PRICED").performScrollTo().assertIsEnabled()
+        composeTestRule.onNodeWithTag("admin_auto_book_toggle").performScrollTo().assertIsEnabled()
+
+        composeTestRule.onNodeWithTag("admin_automations_toggle").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("chat_input_field").performTextInput("Can I get a late checkout?")
+        assertFalse(viewModel.uiState.value.adminSettings.automationsEnabled)
+        composeTestRule.onNodeWithTag("admin_policy_QUOTE_HIGHER_PRICED").performScrollTo().assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("admin_policy_QUOTE_LOWEST_AVAILABLE").performScrollTo().assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("admin_policy_NOTIFY_ONLY").performScrollTo().assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("admin_auto_book_toggle").performScrollTo().assertIsNotEnabled()
+
+        // 3. Property Policy Notes enforces 500-char limit and shows inline URL warning
+        val longText = "a".repeat(520)
+        composeTestRule.onNodeWithTag("admin_knowledge_input").performScrollTo().performTextInput(longText)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_policy_char_count").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("500 / 500").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("admin_knowledge_input").performScrollTo().performTextClearance()
+        composeTestRule.onNodeWithTag("admin_knowledge_input").performTextInput("See https://hotel.example.com/policies")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_policy_url_warning").performScrollTo().assertIsDisplayed()
+
+        // 4. Selecting tone + tapping Reset restores defaults and persists
+        composeTestRule.onNodeWithTag("admin_tone_EXECUTIVE_CONCISE").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(AssistantTone.EXECUTIVE_CONCISE, viewModel.uiState.value.adminSettings.assistantTone)
+
+        composeTestRule.onNodeWithTag("admin_reset_defaults_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        val reloaded = store.load()
+        assertTrue(reloaded.automationsEnabled)
+        assertEquals(RoomSubstitutionPolicy.QUOTE_HIGHER_PRICED, reloaded.roomSubstitutionPolicy)
+        assertTrue(reloaded.autoBookExactMatches)
+        assertEquals(AssistantTone.PROFESSIONAL, reloaded.assistantTone)
+        assertEquals("", reloaded.propertyKnowledgeSource)
+    }
+
+    @Test
+    fun `disabling booking automations forces NOTIFY_ONLY and prevents auto-submission while keeping slash commands active`() {
+        val fakeRepo = FakeCloudbedsRepository(
+            customRoomTypes = listOf(
+                RoomTypeInfo(
+                    roomTypeId = "RT-KING",
+                    roomTypeName = "Deluxe King",
+                    description = "1 King Bed",
+                    maxGuests = 2,
+                    roomsAvailable = 0,
+                    defaultRate = 189.0
+                ),
+                RoomTypeInfo(
+                    roomTypeId = "RT-DQ",
+                    roomTypeName = "Double Queen Suite",
+                    description = "2 Queen Beds",
+                    maxGuests = 4,
+                    roomsAvailable = 2,
+                    defaultRate = 259.0
+                )
+            )
+        )
+        val fakeAi = FakeAiOrchestrator(
+            planQueue = ArrayDeque(
+                listOf(
+                    // 1. Unavailable 1-bed request with automations OFF -> must NOT auto-select substitute room
+                    BedDeskActionPlan(
+                        intent = PmsIntent.CREATE_RESERVATION_GUIDE,
+                        assistantMessage = "Checking availability.",
+                        draftAdults = 2,
+                        draftNights = 2,
+                        draftBedPreference = "1 bed",
+                        draftCheckInDate = "2026-11-23",
+                        draftCheckOutDate = "2026-11-25"
+                    ),
+                    // 2. Complete exact-match submit request with automations OFF -> must NOT auto-submit
+                    BedDeskActionPlan(
+                        intent = PmsIntent.SUBMIT_NEW_RESERVATION,
+                        assistantMessage = "Ready to book.",
+                        draftFirstName = "Alex",
+                        draftLastName = "Rivera",
+                        draftEmail = "alex@example.com",
+                        draftRoomTypeName = "Double Queen Suite",
+                        draftCheckInDate = "2026-11-23",
+                        draftCheckOutDate = "2026-11-25",
+                        readyToCreateBooking = true
+                    )
+                )
+            )
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, fakeAi)
+        viewModel.updateAdminSettings(
+            AdminAutomationSettings(
+                automationsEnabled = false,
+                roomSubstitutionPolicy = RoomSubstitutionPolicy.QUOTE_HIGHER_PRICED,
+                autoBookExactMatches = true
+            )
+        )
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Step 1: 1-bed unavailable -> forced NOTIFY_ONLY means roomTypeId stays blank
+        composeTestRule.onNodeWithTag("chat_input_field")
+            .performTextInput("book a room for 2 people in 1 bed")
         composeTestRule.onNodeWithTag("send_message_button").performClick()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithText("Late checkout until 1 PM is $40.").performScrollTo().assertIsDisplayed()
+        val draftAfterQuote = viewModel.uiState.value.activeBookingDraft!!
+        assertEquals("", draftAfterQuote.roomTypeId)
+        assertTrue(draftAfterQuote.substitutionNote.contains("Choose an available room below"))
+
+        // Step 2: SUBMIT_NEW_RESERVATION with readyToCreateBooking = true -> must NOT auto-submit
+        composeTestRule.onNodeWithTag("chat_input_field")
+            .performTextInput("Book Double Queen Suite for Alex Rivera alex@example.com")
+        composeTestRule.onNodeWithTag("send_message_button").performClick()
+        composeTestRule.waitForIdle()
+
+        assertFalse(fakeRepo.reservations.any { it.reservationId == "RES-999" })
+        assertTrue(viewModel.uiState.value.activeBookingDraft?.isReadyToCreate == true)
+
+        // Step 3: Built-in slash command /rates still works when automationsEnabled is false
+        composeTestRule.onNodeWithTag("chat_input_field").performTextInput("/rates")
+        composeTestRule.onNodeWithTag("send_message_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("rate_plans_list_card").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `natural language prompt with late checkout and urgent sentiment routes to PMS without FAQ or escalation notice`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val fakeAi = FakeAiOrchestrator(
+            nextPlan = BedDeskActionPlan(
+                intent = PmsIntent.SEARCH_RESERVATIONS,
+                assistantMessage = "Checking Maria Lopez reservation for late checkout.",
+                guestNameQuery = "Lopez",
+                sentiment = "urgent"
+            )
+        )
+        val viewModel = PmsChatViewModel(fakeRepo, fakeAi)
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("chat_input_field")
+            .performTextInput("Guest Lopez is upset and requesting late checkout")
+        composeTestRule.onNodeWithTag("send_message_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // Routes straight to Cloudbeds reservation search with zero ErrorNotice escalation cards
+        composeTestRule.onNodeWithTag("reservation_card_RES-101").performScrollTo().assertIsDisplayed()
+        assertFalse(
+            viewModel.uiState.value.messages.any { it.attachment is ChatAttachment.ErrorNotice }
+        )
+        assertFalse(
+            viewModel.uiState.value.messages.any { it.toolBadge == "Sentiment Escalation" }
+        )
+    }
+
+    @Test
+    fun `AdminSettingsStore safely loads legacy SharedPreferences JSON with removed guest-chatbot keys`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("beddesk_admin_settings", Context.MODE_PRIVATE)
+        prefs.edit().putString(
+            "automation_settings_v1",
+            """
+            {
+              "automationsEnabled": false,
+              "roomSubstitutionPolicy": "QUOTE_LOWEST_AVAILABLE",
+              "autoBookExactMatches": false,
+              "assistantTone": "WARM_HOSPITALITY",
+              "autoTranslateEnabled": true,
+              "preferredLanguage": "Spanish",
+              "propertyKnowledgeSource": "Check-in 3 PM.",
+              "sentimentEscalationEnabled": true,
+              "keywordRules": [
+                {"trigger": "late checkout", "replyOrAction": "Static FAQ", "isBuiltIn": false}
+              ]
+            }
+            """.trimIndent()
+        ).commit()
+
+        val loaded = AdminSettingsStore(context).load()
+        assertFalse(loaded.automationsEnabled)
+        assertEquals(RoomSubstitutionPolicy.QUOTE_LOWEST_AVAILABLE, loaded.roomSubstitutionPolicy)
+        assertFalse(loaded.autoBookExactMatches)
+        assertEquals(AssistantTone.WARM_HOSPITALITY, loaded.assistantTone)
+        assertEquals("Check-in 3 PM.", loaded.propertyKnowledgeSource)
     }
 }
 

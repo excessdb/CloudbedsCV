@@ -15,6 +15,7 @@ import com.example.data.model.KeywordCommandRule
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationSummary
+import com.example.data.model.RoomSubstitutionPolicy
 import com.example.data.model.RoomTypeInfo
 import com.example.data.repository.CloudbedsRepository
 import com.example.ui.state.ActiveSheet
@@ -117,38 +118,12 @@ class PmsChatViewModel(
     }
 
     fun updateAdminSettings(updated: AdminAutomationSettings) {
-        adminSettingsStore?.save(updated)
-        _uiState.update { it.copy(adminSettings = updated) }
-    }
-
-    fun addKeywordRule(trigger: String, reply: String) {
-        val cleanTrigger = trigger.trim()
-        val cleanReply = reply.trim()
-        if (cleanTrigger.isBlank() || cleanReply.isBlank()) return
-        val current = _uiState.value.adminSettings
-        val filtered = current.keywordRules.filterNot {
-            it.trigger.equals(cleanTrigger, ignoreCase = true)
-        }
-        updateAdminSettings(
-            current.copy(
-                keywordRules = filtered + KeywordCommandRule(
-                    trigger = cleanTrigger,
-                    replyOrAction = cleanReply,
-                    isBuiltIn = false
-                )
-            )
+        val sanitized = updated.copy(
+            propertyKnowledgeSource = updated.propertyKnowledgeSource
+                .take(AdminAutomationSettings.MAX_POLICY_NOTES_LENGTH)
         )
-    }
-
-    fun removeKeywordRule(trigger: String) {
-        val current = _uiState.value.adminSettings
-        updateAdminSettings(
-            current.copy(
-                keywordRules = current.keywordRules.filterNot {
-                    !it.isBuiltIn && it.trigger.equals(trigger, ignoreCase = true)
-                }
-            )
-        )
+        adminSettingsStore?.save(sanitized)
+        _uiState.update { it.copy(adminSettings = sanitized) }
     }
 
     fun resetAdminSettings() {
@@ -244,13 +219,11 @@ class PmsChatViewModel(
                 val current = _uiState.value
                 val adminSettings = current.adminSettings
 
-                // 1. Intercept configured Keyword & Quick Command automations first
-                if (adminSettings.automationsEnabled) {
-                    val matchedRule = findMatchingKeywordRule(text, adminSettings.keywordRules)
-                    if (matchedRule != null) {
-                        executeKeywordRule(matchedRule)
-                        return@launch
-                    }
+                // 1. Handle explicit built-in manager slash commands regardless of automationsEnabled
+                val matchedCommand = findBuiltInSlashCommand(text)
+                if (matchedCommand != null) {
+                    executeBuiltInSlashCommand(matchedCommand)
+                    return@launch
                 }
 
                 val historyPairs = current.messages.takeLast(8).map {
@@ -268,20 +241,6 @@ class PmsChatViewModel(
 
                 planResult.fold(
                     onSuccess = { plan ->
-                        if (adminSettings.automationsEnabled &&
-                            adminSettings.sentimentEscalationEnabled &&
-                            (plan.sentiment.equals("negative", ignoreCase = true) ||
-                                plan.sentiment.equals("urgent", ignoreCase = true))
-                        ) {
-                            appendAssistantMessage(
-                                text = "Manager attention recommended — detected ${plan.sentiment.lowercase(Locale.US)} sentiment in this request.",
-                                toolBadge = "Sentiment Escalation",
-                                attachment = ChatAttachment.ErrorNotice(
-                                    title = "Escalation Alert (${plan.sentiment.replaceFirstChar { it.uppercase() }})",
-                                    message = "Review guest impact and consider a direct front-desk follow-up or service recovery gesture."
-                                )
-                            )
-                        }
                         executePlannedAction(plan, text)
                     },
                     onFailure = { error ->
@@ -312,23 +271,16 @@ class PmsChatViewModel(
         }
     }
 
-    private fun findMatchingKeywordRule(
-        userText: String,
-        rules: List<KeywordCommandRule>
-    ): KeywordCommandRule? {
+    private fun findBuiltInSlashCommand(userText: String): KeywordCommandRule? {
         val normalized = userText.trim().lowercase(Locale.US)
-        if (normalized.isBlank()) return null
-        return rules.firstOrNull { rule ->
+        if (!normalized.startsWith("/")) return null
+        return AdminAutomationSettings.defaultKeywordRules().firstOrNull { rule ->
             val trigger = rule.trigger.trim().lowercase(Locale.US)
-            if (trigger.startsWith("/")) {
-                normalized == trigger || normalized.startsWith("$trigger ")
-            } else {
-                normalized == trigger || normalized.contains(trigger)
-            }
+            normalized == trigger || normalized.startsWith("$trigger ")
         }
     }
 
-    private suspend fun executeKeywordRule(rule: KeywordCommandRule) {
+    private suspend fun executeBuiltInSlashCommand(rule: KeywordCommandRule) {
         when (rule.replyOrAction) {
             AdminAutomationSettings.ACTION_DASHBOARD -> {
                 executePlannedAction(
@@ -641,11 +593,8 @@ class PmsChatViewModel(
                     val narrationPrompt = buildString {
                         appendLine("Manager asked: $originalUserText")
                         appendLine("Tone: ${adminSettings.assistantTone.label} (${adminSettings.assistantTone.guidance})")
-                        if (adminSettings.automationsEnabled && adminSettings.autoTranslateEnabled) {
-                            appendLine("Respond in ${adminSettings.preferredLanguage}.")
-                        }
                         if (adminSettings.propertyKnowledgeSource.isNotBlank()) {
-                            appendLine("Property knowledge/policies: ${adminSettings.propertyKnowledgeSource.take(500)}")
+                            appendLine("Property knowledge/policies: ${adminSettings.propertyKnowledgeSource.take(AdminAutomationSettings.MAX_POLICY_NOTES_LENGTH)}")
                         }
                         append("Provide a concise, helpful response tailored to Cloudbeds PMS operations.")
                     }
@@ -746,6 +695,11 @@ class PmsChatViewModel(
 
         val propertyCurrency = currentState.connectionStatus.property?.currencyCode?.ifBlank { "USD" } ?: "USD"
         val adminSettings = currentState.adminSettings
+        val effectiveSubstitutionPolicy = if (adminSettings.automationsEnabled) {
+            adminSettings.roomSubstitutionPolicy
+        } else {
+            RoomSubstitutionPolicy.NOTIFY_ONLY
+        }
         val quoteMatch = if (shouldMatchRoom && roomTypes.isNotEmpty() &&
             (resolvedCheckIn.isNotBlank() || resolvedBedPref.isNotBlank() || plan.draftRoomTypeName.isNotBlank())
         ) {
@@ -760,7 +714,7 @@ class PmsChatViewModel(
                 explicitRoomTypeQuery = plan.draftRoomTypeName,
                 explicitRatePlanQuery = plan.draftRatePlanName.ifBlank { existingDraft.ratePlanName },
                 fallbackCurrency = propertyCurrency,
-                substitutionPolicy = adminSettings.roomSubstitutionPolicy
+                substitutionPolicy = effectiveSubstitutionPolicy
             )
         } else {
             null
@@ -806,7 +760,8 @@ class PmsChatViewModel(
         _uiState.update { it.copy(activeBookingDraft = updatedDraft) }
 
         val newlySubstituted = quoteMatch?.isSubstitution == true && existingDraft.substitutionNote.isBlank()
-        val canAutoSubmit = plan.intent == PmsIntent.SUBMIT_NEW_RESERVATION &&
+        val canAutoSubmit = adminSettings.automationsEnabled &&
+            plan.intent == PmsIntent.SUBMIT_NEW_RESERVATION &&
             plan.readyToCreateBooking &&
             updatedDraft.isReadyToCreate &&
             !newlySubstituted &&
