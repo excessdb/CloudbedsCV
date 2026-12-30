@@ -211,8 +211,17 @@ class CloudbedsConnectionSetupTest {
         composeTestRule.onNodeWithTag("staff_email_input").performScrollTo().performTextInput("desk@example.test")
         composeTestRule.onNodeWithTag("staff_password_input").performScrollTo().performTextInput("synthetic-password")
         composeTestRule.onNodeWithTag("staff_sign_in_button").performScrollTo().performClick()
-        composeTestRule.waitUntil(10_000) { viewModel.uiState.value.dashboardSummary != null &&
-            viewModel.uiState.value.connectionStatus.property != null }
+        val signInDeadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < signInDeadline) {
+            composeTestRule.waitForIdle()
+            val s = viewModel.uiState.value
+            if (s.dashboardSummary != null && s.connectionStatus.property != null) break
+            Thread.sleep(25)
+        }
+        composeTestRule.waitForIdle()
+        val afterSignIn = viewModel.uiState.value
+        assertNotNull("Expected dashboardSummary after sign-in, state=$afterSignIn", afterSignIn.dashboardSummary)
+        assertNotNull("Expected property after sign-in, state=$afterSignIn", afterSignIn.connectionStatus.property)
         composeTestRule.onNodeWithTag("connection_property_id_input").performScrollTo().performTextReplacement("99999")
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("test_and_connect_button").performScrollTo().performClick()
