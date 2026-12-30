@@ -71,6 +71,56 @@ class ExampleUnitTest {
         assertEquals("2026-11-25", com.example.data.PmsDateUtils.addDaysIso("2026-11-23", 2))
         assertEquals(2, com.example.data.PmsDateUtils.calculateNights("2026-11-23", "2026-11-25"))
         assertEquals("$518.00", com.example.data.PmsDateUtils.formatCurrency(518.0, "USD"))
+
+        // 2026-11-23T02:00:00Z -> 2026-11-22 in America/Los_Angeles (UTC-08:00), 2026-11-23 in Asia/Tokyo (UTC+09:00)
+        val fixedNow = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+            clear()
+            set(2026, java.util.Calendar.NOVEMBER, 23, 2, 0, 0)
+        }.time
+
+        // Blank / null start dates default to todayIso(timezoneId, now) and end date to +1 day
+        assertEquals(
+            "2026-11-23" to "2026-11-24",
+            com.example.data.PmsDateUtils.normalizeDateRange(null, null, timezoneId = "UTC", now = fixedNow)
+        )
+        assertEquals(
+            "2026-11-23" to "2026-11-24",
+            com.example.data.PmsDateUtils.normalizeDateRange("   ", "", timezoneId = "UTC", now = fixedNow)
+        )
+
+        // Explicit timezone offsets with a fixed now Date
+        assertEquals(
+            "2026-11-22" to "2026-11-23",
+            com.example.data.PmsDateUtils.normalizeDateRange(null, null, timezoneId = "America/Los_Angeles", now = fixedNow)
+        )
+        assertEquals(
+            "2026-11-23" to "2026-11-24",
+            com.example.data.PmsDateUtils.normalizeDateRange(null, null, timezoneId = "Asia/Tokyo", now = fixedNow)
+        )
+
+        // Whitespace trimming and valid increasing ranges
+        assertEquals(
+            "2026-11-23" to "2026-11-26",
+            com.example.data.PmsDateUtils.normalizeDateRange(" 2026-11-23 ", " 2026-11-26 ", timezoneId = "UTC", now = fixedNow)
+        )
+
+        // Equal end date defaults to startDate + 1 day
+        assertEquals(
+            "2026-11-23" to "2026-11-24",
+            com.example.data.PmsDateUtils.normalizeDateRange("2026-11-23", "2026-11-23", timezoneId = "UTC", now = fixedNow)
+        )
+
+        // Reversed end date defaults to startDate + 1 day
+        assertEquals(
+            "2026-11-25" to "2026-11-26",
+            com.example.data.PmsDateUtils.normalizeDateRange("2026-11-25", "2026-11-20", timezoneId = "UTC", now = fixedNow)
+        )
+
+        // Blank start date with future end date preserves end date when > today
+        assertEquals(
+            "2026-11-23" to "2026-11-27",
+            com.example.data.PmsDateUtils.normalizeDateRange(" ", " 2026-11-27 ", timezoneId = "UTC", now = fixedNow)
+        )
     }
 
     @Test

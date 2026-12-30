@@ -627,14 +627,7 @@ class CloudbedsApiClient(
         endDate: String? = null
     ): Result<List<RatePlan>> = withContext(Dispatchers.IO) {
         runCatching {
-            val effectiveStart = startDate?.trim()?.takeIf { it.isNotBlank() }
-                ?: PmsDateUtils.todayIso()
-            val candidateEnd = endDate?.trim()?.takeIf { it.isNotBlank() }
-            val effectiveEnd = if (candidateEnd != null && candidateEnd > effectiveStart) {
-                candidateEnd
-            } else {
-                PmsDateUtils.addDaysIso(effectiveStart, 1)
-            }
+            val (effectiveStart, effectiveEnd) = PmsDateUtils.normalizeDateRange(startDate, endDate)
             val params = buildMap {
                 if (!propertyId.isNullOrBlank()) put("propertyID", propertyId)
                 put("startDate", effectiveStart)

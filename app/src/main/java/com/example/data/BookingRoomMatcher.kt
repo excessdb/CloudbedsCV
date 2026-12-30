@@ -40,10 +40,7 @@ object PmsDateUtils {
     }
 
     fun addDaysIso(isoDate: String, days: Int): String {
-        val fmt = SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
-            isLenient = false
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
+        val fmt = strictUtcIsoFormatter()
         val parsed = runCatching { fmt.parse(isoDate.trim()) }.getOrNull() ?: Date()
         val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
             time = parsed
@@ -54,14 +51,28 @@ object PmsDateUtils {
 
     fun calculateNights(startDate: String, endDate: String): Int {
         if (startDate.isBlank() || endDate.isBlank()) return 0
-        val fmt = SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
-            isLenient = false
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
+        val fmt = strictUtcIsoFormatter()
         val start = runCatching { fmt.parse(startDate.trim()) }.getOrNull() ?: return 0
         val end = runCatching { fmt.parse(endDate.trim()) }.getOrNull() ?: return 0
         val diffMillis = end.time - start.time
         return (diffMillis / (24L * 60L * 60L * 1000L)).toInt().coerceAtLeast(0)
+    }
+
+    fun normalizeDateRange(
+        startDate: String?,
+        endDate: String?,
+        timezoneId: String? = null,
+        now: Date = Date()
+    ): Pair<String, String> {
+        val effectiveStart = startDate?.trim()?.takeIf { it.isNotBlank() }
+            ?: todayIso(timezoneId, now)
+        val candidateEnd = endDate?.trim()?.takeIf { it.isNotBlank() }
+        val effectiveEnd = if (candidateEnd != null && candidateEnd > effectiveStart) {
+            candidateEnd
+        } else {
+            addDaysIso(effectiveStart, 1)
+        }
+        return effectiveStart to effectiveEnd
     }
 
     fun formatCurrency(amount: Double, currencyCode: String): String {
@@ -73,6 +84,12 @@ object PmsDateUtils {
         }
         return "$symbol${String.format(Locale.US, "%.2f", amount)}"
     }
+
+    private fun strictUtcIsoFormatter(): SimpleDateFormat =
+        SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
+            isLenient = false
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
 
     private fun isoFormatter(timezoneId: String?): SimpleDateFormat =
         SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
