@@ -85,7 +85,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -816,7 +815,7 @@ private fun ChatComposer(
             onValueChange = onInputTextChange,
             label = stringResource(R.string.label_chat_input),
             placeholder = stringResource(R.string.hint_chat_input),
-            placeholderMaxLines = 1,
+            placeholderMaxLines = Int.MAX_VALUE,
             maxLines = 4,
             shape = RoundedCornerShape(24.dp),
             colors = OutlinedTextFieldDefaults.colors(
@@ -1004,8 +1003,6 @@ private fun TopOperationsBar(
                                 text = "• $propertyName • $connectionModeLabel",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
                         }

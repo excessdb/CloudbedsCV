@@ -4,7 +4,13 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.activity.ComponentDialog
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -12,6 +18,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertHasClickAction
@@ -24,6 +31,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertRangeInfoEquals
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -37,7 +45,10 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.BedDeskActionPlan
 import com.example.ai.BedDeskAiOrchestrator
@@ -59,8 +70,11 @@ import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomSubstitutionPolicy
 import com.example.data.model.RoomTypeInfo
 import com.example.data.repository.CloudbedsRepository
+import com.example.ui.components.BookingFieldRow
 import com.example.ui.components.EditReservationSheet
 import com.example.ui.components.GuidedBookingEditorSheet
+import com.example.ui.components.OperationsSummaryDashboard
+import com.example.ui.components.ReservationCard
 import com.example.ui.state.LocalRecompositionTracker
 import com.example.ui.screens.PmsChatScreen
 import com.example.ui.state.ActiveSheet
@@ -1612,6 +1626,262 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `pms chat screen at 200 percent font scale keeps top bar status and input placeholder without overflow`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val expectedPlaceholder = context.getString(R.string.hint_chat_input)
+
+        composeTestRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density = baseDensity.density, fontScale = 2.0f)
+            ) {
+                BedDeskTheme {
+                    PmsChatScreen(viewModel = viewModel)
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule
+            .onNodeWithText("API Ready", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+
+        composeTestRule
+            .onNodeWithText("• Grand Harbor Hotel • MCP Live", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+
+        composeTestRule
+            .onNodeWithTag("chat_input_field")
+            .performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule
+            .onNodeWithText(expectedPlaceholder, useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+    }
+
+    @Test
+    fun `operations summary dashboard at 200 percent font scale scales gauge and wraps text without overflow`() {
+        val longGuestName = "Alexandria Montgomery-Fitzgerald"
+        val longRoomDetails = "Presidential Oceanfront Corner Suite"
+        val summary = DailyDashboardSummary(
+            dateLabel = "2026-11-16",
+            occupancyPercent = 75f,
+            occupiedRooms = 15,
+            totalRooms = 20,
+            availableRooms = 5,
+            inHouseCount = 15,
+            arrivalsCount = 2,
+            departuresCount = 3,
+            upcomingCheckIns = listOf(
+                ReservationSummary(
+                    reservationId = "RES-LONG",
+                    guestName = longGuestName,
+                    guestFirstName = "Alexandria",
+                    guestLastName = "Montgomery-Fitzgerald",
+                    status = ReservationStatus.CONFIRMED,
+                    checkInDate = "2026-11-16",
+                    checkOutDate = "2026-11-20",
+                    roomTypeName = longRoomDetails
+                )
+            )
+        )
+
+        composeTestRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density = baseDensity.density, fontScale = 2.0f)
+            ) {
+                BedDeskTheme {
+                    Column(
+                        modifier = Modifier
+                            .width(360.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        OperationsSummaryDashboard(
+                            summary = summary,
+                            apiKeyConfigured = true,
+                            isLoading = false,
+                            errorMessage = null,
+                            expanded = true,
+                            onToggleExpand = {},
+                            onRefresh = {},
+                            onCheckIn = {},
+                            onInspectReservation = {},
+                            onOpenConnectionSheet = {}
+                        )
+                    }
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val gaugeBounds = composeTestRule
+            .onNodeWithTag("occupancy_ring_gauge")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected OccupancyRingGauge width (${gaugeBounds.width}) to scale above 92.dp at 200% font scale",
+            gaugeBounds.width > 92.dp
+        )
+        assertTrue(
+            "Expected OccupancyRingGauge width (${gaugeBounds.width}) to stay within 360.dp viewport",
+            gaugeBounds.width <= 360.dp
+        )
+
+        val percentBounds = composeTestRule
+            .onNodeWithText("75%", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+            .getUnclippedBoundsInRoot()
+        val ratioBounds = composeTestRule
+            .onNodeWithText("15/20", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+            .getUnclippedBoundsInRoot()
+        val strokeInset = 9.dp
+        assertTrue(
+            "Expected 75% top (${percentBounds.top}) to clear gauge top stroke (${gaugeBounds.top + strokeInset})",
+            percentBounds.top >= gaugeBounds.top + strokeInset
+        )
+        assertTrue(
+            "Expected 15/20 bottom (${ratioBounds.bottom}) to clear gauge bottom stroke (${gaugeBounds.bottom - strokeInset})",
+            ratioBounds.bottom <= gaugeBounds.bottom - strokeInset
+        )
+        assertTrue(
+            "Expected 75% horizontal bounds (${percentBounds.left}..${percentBounds.right}) to clear gauge ring",
+            percentBounds.left >= gaugeBounds.left + strokeInset &&
+                percentBounds.right <= gaugeBounds.right - strokeInset
+        )
+        composeTestRule
+            .onNodeWithText("2026-11-16 • 75% Occupied • 2 Arrivals", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+        composeTestRule.onNodeWithText("In-House").performScrollTo().assertIsDisplayed().assertNoTextOverflow()
+        composeTestRule.onNodeWithText("Arrivals").performScrollTo().assertIsDisplayed().assertNoTextOverflow()
+        composeTestRule.onNodeWithText("Departures").performScrollTo().assertIsDisplayed().assertNoTextOverflow()
+
+        composeTestRule.onNodeWithTag("dashboard_checkin_row_RES-LONG").performScrollTo().assertIsDisplayed()
+        composeTestRule
+            .onNodeWithText(longGuestName, useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+        composeTestRule
+            .onNodeWithText("#RES-LONG", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+        composeTestRule
+            .onNodeWithText("$longRoomDetails • 2026-11-16 → 2026-11-20", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+    }
+
+    @Test
+    fun `reservation card at 200 percent font scale wraps guest name and contact details without overflow`() {
+        val longGuestName = "Alexandria Montgomery-Fitzgerald"
+        val longEmail = "alexandria.montgomery@grandharborhospitality.example.com"
+        val phone = "+1 (415) 555-0199"
+        val reservation = ReservationSummary(
+            reservationId = "RES-202",
+            guestName = longGuestName,
+            guestFirstName = "Alexandria",
+            guestLastName = "Montgomery-Fitzgerald",
+            guestEmail = longEmail,
+            guestPhone = phone,
+            status = ReservationStatus.CONFIRMED,
+            checkInDate = "2026-11-16",
+            checkOutDate = "2026-11-20",
+            roomTypeName = "Deluxe King",
+            ratePlanName = "Best Available Rate",
+            totalAmount = 756.0,
+            balanceDue = 256.0,
+            currency = "USD"
+        )
+
+        composeTestRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density = baseDensity.density, fontScale = 2.0f)
+            ) {
+                BedDeskTheme {
+                    Column(
+                        modifier = Modifier
+                            .width(360.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        ReservationCard(
+                            reservation = reservation,
+                            onCheckIn = {},
+                            onCheckOut = {},
+                            onEdit = {},
+                            onPay = {}
+                        )
+                    }
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("reservation_card_RES-202").assertIsDisplayed()
+        composeTestRule.onNodeWithText("#RES-202").performScrollTo().assertIsDisplayed().assertNoTextOverflow()
+        composeTestRule.onNodeWithText(longGuestName).performScrollTo().assertIsDisplayed().assertNoTextOverflow()
+        composeTestRule.onNodeWithText("Confirmed").performScrollTo().assertIsDisplayed().assertNoTextOverflow()
+        composeTestRule
+            .onNodeWithText("$longEmail • $phone")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertNoTextOverflow()
+    }
+
+    @Test
+    fun `booking field row at 200 percent font scale stacks label above value without overflow`() {
+        val longValue = "Flexible Best Available Corporate Rate Plan With Breakfast Included And Late Checkout"
+
+        composeTestRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density = baseDensity.density, fontScale = 2.0f)
+            ) {
+                BedDeskTheme {
+                    Column(modifier = Modifier.width(360.dp)) {
+                        BookingFieldRow(
+                            label = "Rate Plan",
+                            value = longValue,
+                            complete = true
+                        )
+                    }
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val labelNode = composeTestRule.onNodeWithText("Rate Plan:")
+        val valueNode = composeTestRule.onNodeWithText(longValue)
+
+        labelNode.assertIsDisplayed().assertNoTextOverflow()
+        valueNode.assertIsDisplayed().assertNoTextOverflow()
+
+        val labelBounds = labelNode.getUnclippedBoundsInRoot()
+        val valueBounds = valueNode.getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected value top (${valueBounds.top}) to stack below label bottom (${labelBounds.bottom}) at 200% font scale",
+            valueBounds.top >= labelBounds.bottom
+        )
+    }
+
+    @Test
     fun `top operations bar announces configured api status and renders text cue`() {
         val fakeRepo = FakeCloudbedsRepository(apiConfigured = true, mcpReachable = true)
         val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
@@ -1940,6 +2210,34 @@ class ExampleRobolectricTest {
         // Subsequent calls reuse the lazy instance
         store.load()
         assertEquals(1, sharedPrefsLookups)
+    }
+
+    private fun SemanticsNodeInteraction.assertNoTextOverflow(): SemanticsNodeInteraction {
+        val node = fetchSemanticsNode("Expected text node for overflow check")
+        val layoutResults = mutableListOf<TextLayoutResult>()
+        val action = node.config.getOrNull(SemanticsActions.GetTextLayoutResult)
+        assertNotNull("Expected GetTextLayoutResult semantics action on text node", action)
+        action!!.action?.invoke(layoutResults)
+        assertTrue("Expected at least one TextLayoutResult", layoutResults.isNotEmpty())
+        layoutResults.forEach { result ->
+            assertFalse(
+                "Text '${result.layoutInput.text}' overflowed vertically (lineCount=${result.lineCount}, maxLines=${result.layoutInput.maxLines})",
+                result.didOverflowHeight
+            )
+            for (lineIndex in 0 until result.lineCount) {
+                assertFalse(
+                    "Text '${result.layoutInput.text}' was ellipsized on line $lineIndex",
+                    result.isLineEllipsized(lineIndex)
+                )
+            }
+            val visibleEnd = result.getLineEnd(result.lineCount - 1, visibleEnd = true)
+            val expectedLength = result.layoutInput.text.trimEnd().length
+            assertTrue(
+                "Text '${result.layoutInput.text}' was truncated at index $visibleEnd of $expectedLength",
+                visibleEnd >= expectedLength
+            )
+        }
+        return this
     }
 
     private fun assertTouchTargetAtLeast48dp(node: SemanticsNode, label: String) {
