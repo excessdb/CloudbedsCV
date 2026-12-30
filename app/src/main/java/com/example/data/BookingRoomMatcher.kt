@@ -52,6 +52,22 @@ object PmsDateUtils {
         return fmt.format(cal.time)
     }
 
+    fun normalizeIsoDateRange(
+        startDate: String?,
+        endDate: String?,
+        defaultStartDate: String = todayIso()
+    ): Pair<String, String> {
+        val effectiveStart = startDate?.trim()?.takeIf { it.isNotBlank() }
+            ?: defaultStartDate.trim().ifBlank { todayIso() }
+        val candidateEnd = endDate?.trim()?.takeIf { it.isNotBlank() }
+        val effectiveEnd = if (candidateEnd != null && candidateEnd > effectiveStart) {
+            candidateEnd
+        } else {
+            addDaysIso(effectiveStart, 1)
+        }
+        return effectiveStart to effectiveEnd
+    }
+
     fun calculateNights(startDate: String, endDate: String): Int {
         if (startDate.isBlank() || endDate.isBlank()) return 0
         val fmt = SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
@@ -101,30 +117,34 @@ object BookingRoomMatcher {
         RegexOption.IGNORE_CASE
     )
 
-    fun inferBedCount(roomTypeName: String, description: String = ""): Int? {
-        val text = "$roomTypeName $description".trim()
+    fun inferBedCount(roomTypeName: String, description: String = ""): Int? =
+        extractBedCount(roomTypeName, description, distinguishFourBeds = true)
+
+    fun parseRequestedBedCount(bedPreference: String, roomQuery: String = ""): Int? =
+        extractBedCount(bedPreference, roomQuery, distinguishFourBeds = false)
+
+    private fun extractBedCount(
+        primary: String,
+        secondary: String,
+        distinguishFourBeds: Boolean
+    ): Int? {
+        val text = "$primary $secondary".trim()
         if (text.isBlank()) return null
 
         val threeMatch = threePlusBedRegex.find(text)
         if (threeMatch != null) {
-            return when (threeMatch.groupValues[1].lowercase(Locale.US)) {
-                "4", "four" -> 4
-                else -> 3
+            return if (distinguishFourBeds) {
+                when (threeMatch.groupValues[1].lowercase(Locale.US)) {
+                    "4", "four" -> 4
+                    else -> 3
+                }
+            } else {
+                3
             }
         }
         if (explicitOneBedRegex.containsMatchIn(text)) return 1
         if (twoBedRegex.containsMatchIn(text)) return 2
         if (oneBedRegex.containsMatchIn(text)) return 1
-        return null
-    }
-
-    fun parseRequestedBedCount(bedPreference: String, roomQuery: String = ""): Int? {
-        val combined = "$bedPreference $roomQuery".trim()
-        if (combined.isBlank()) return null
-        if (threePlusBedRegex.containsMatchIn(combined)) return 3
-        if (explicitOneBedRegex.containsMatchIn(combined)) return 1
-        if (twoBedRegex.containsMatchIn(combined)) return 2
-        if (oneBedRegex.containsMatchIn(combined)) return 1
         return null
     }
 

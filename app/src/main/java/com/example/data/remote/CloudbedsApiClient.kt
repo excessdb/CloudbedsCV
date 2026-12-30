@@ -16,30 +16,46 @@ import com.example.data.model.ReservationSearchPage
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class CloudbedsApiClient(
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .build(),
+    private val httpClient: OkHttpClient = sharedHttpClient,
     private val baseUrl: String = resolveDefaultProxyPmsBaseUrl(),
-    private val authProvider: ProxyAuthProvider = FirebaseProxyAuthProvider()
+    private val authProvider: ProxyAuthProvider = FirebaseProxyAuthProvider(),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
+    internal fun httpClientForTesting(): OkHttpClient = httpClient
+
     companion object {
         private const val PLACEHOLDER_PROXY_URL = "https://your-pms-proxy.example.com"
         const val HEADER_APP_CHECK = "X-Firebase-AppCheck"
+
+        internal val sharedHttpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .build()
+        }
 
         private fun readBuildConfigStringField(fieldName: String): String =
             BuildConfig::class.java.fields
@@ -80,7 +96,7 @@ class CloudbedsApiClient(
             readBuildConfigStringField("CLOUDBEDS_PROPERTY_ID")
                 .takeIf { it.isNotBlank() && !it.startsWith("MY_") }
 
-        private fun sameRootCause(a: String, b: String): Boolean {
+        internal fun sameRootCause(a: String, b: String): Boolean {
             val normA = a.substringAfter(":", a).trim()
             val normB = b.substringAfter(":", b).trim()
             return normA.isNotBlank() && normA.equals(normB, ignoreCase = true)
@@ -103,32 +119,6 @@ class CloudbedsApiClient(
     }
 
     private val normalizedBaseUrl: String = baseUrl.trim().trimEnd('/')
-
-    private val v12BaseUrl: String = if (normalizedBaseUrl.contains("/api/v1.3")) {
-        normalizedBaseUrl.replace("/api/v1.3", "/api/v1.2")
-    } else if (normalizedBaseUrl.isNotEmpty()) {
-        "$normalizedBaseUrl/api/v1.2"
-    } else {
-        ""
-    }
-
-    private val fallbackBaseUrls: List<String> = listOf(normalizedBaseUrl, v12BaseUrl)
-        .filter { it.isNotBlank() }
-        .distinct()
-
-    @Volatile
-    private var preferredBaseUrl: String? = null
-
-    private fun orderedBaseUrls(): List<String> {
-        val preferred = preferredBaseUrl
-        return if (preferred != null && fallbackBaseUrls.contains(preferred)) {
-            listOf(preferred) + fallbackBaseUrls.filterNot { it == preferred }
-        } else {
-            fallbackBaseUrls
-        }
-    }
-
-    private fun orderedDashboardBaseUrls(): List<String> = orderedBaseUrls()
 
     fun isProxyConfigured(): Boolean =
         normalizedBaseUrl.isNotBlank() &&
@@ -166,8 +156,8 @@ class CloudbedsApiClient(
     suspend fun getDailyDashboardSummary(
         todayDate: String,
         propertyId: String? = null
-    ): Result<DailyDashboardSummary> = withContext(Dispatchers.IO) {
-        runCatching {
+    ): Result<DailyDashboardSummary> = withContext(ioDispatcher) {
+        runCatchingCancellable {
             requireConfiguredProxy()
 
             // 0. Ensure propertyID is resolved (optional configured property ID -> API lookup)
@@ -186,7 +176,7 @@ class CloudbedsApiClient(
                 throw propErr
             }
 
-            // 1. Fetch Cloudbeds dashboard metrics (trying v1.3/v1.2 on the proxy, with/without date)
+            // 1. Fetch Cloudbeds dashboard metrics (with optional no-date retry)
             val dashboardResult = fetchDashboardJson(effectivePropertyId, todayDate)
             val dashboardJson = dashboardResult.getOrNull()
 
@@ -201,7 +191,7 @@ class CloudbedsApiClient(
             val roomsCount = if (dashHardFailure) {
                 0
             } else {
-                runCatching {
+                runCatchingCancellable {
                     val roomsJson = getJson(
                         endpoint = "getRooms",
                         params = buildMap {
@@ -367,19 +357,35 @@ class CloudbedsApiClient(
         val withoutDateParams = buildMap {
             if (!propertyId.isNullOrBlank()) put("propertyID", propertyId)
         }
-        suspend fun fetchAtBase(targetBase: String, params: Map<String, String>): JSONObject =
-            extractDashboardObject(getJsonAtBase(targetBase, "getDashboard", params))
+        val attempt = runCatchingCancellable {
+            val json = getJson("getDashboard", withDateParams)
+            extractDashboardObject(json)
                 ?: error("Cloudbeds getDashboard returned an empty payload.")
-        return executeAcrossBaseUrls(
-            baseUrls = orderedDashboardBaseUrls(),
-            fallbackErrorMessage = "Cloudbeds getDashboard failed.",
-            onAttemptFailure = { targetBase, err ->
-                // If parameter validation (HTTP 400) or empty payload occurred with date param, retry once without date on same base
-                val shouldRetryWithoutDate = withDateParams != withoutDateParams &&
-                    (err !is CloudbedsHttpException || err.httpCode == 400)
-                if (shouldRetryWithoutDate) runCatching { fetchAtBase(targetBase, withoutDateParams) } else null
+        }
+        if (attempt.isSuccess) {
+            return attempt
+        }
+        val err = attempt.exceptionOrNull()
+
+        // Do not retry without date on explicit auth (401/403), rate-limit (429), or account/property access rejections
+        if (err != null && err.isTerminalOrAuthFailure(includeForbidden = true)) {
+            return Result.failure(err)
+        }
+
+        // If parameter validation (HTTP 400) or empty payload occurred with date param, retry once without date
+        val shouldRetryWithoutDate = withDateParams != withoutDateParams &&
+            (err !is CloudbedsHttpException || err.httpCode == 400)
+        if (shouldRetryWithoutDate) {
+            val noDateAttempt = runCatchingCancellable {
+                val json = getJson("getDashboard", withoutDateParams)
+                extractDashboardObject(json)
+                    ?: error("Cloudbeds getDashboard returned an empty payload.")
             }
-        ) { targetBase -> fetchAtBase(targetBase, withDateParams) }
+            if (noDateAttempt.isSuccess) {
+                return noDateAttempt
+            }
+        }
+        return Result.failure(err ?: IllegalStateException("Cloudbeds getDashboard failed."))
     }
 
     private fun extractDashboardObject(json: JSONObject): JSONObject? {
@@ -397,8 +403,8 @@ class CloudbedsApiClient(
         return if (hasTopLevelMetric) json else null
     }
 
-    suspend fun getHotels(): Result<List<PropertySummary>> = withContext(Dispatchers.IO) {
-        runCatching {
+    suspend fun getHotels(): Result<List<PropertySummary>> = withContext(ioDispatcher) {
+        runCatchingCancellable {
             val json = getJson(endpoint = "getHotels", params = emptyMap())
             val dataArray = json.optJSONArray("data")
             buildList {
@@ -414,15 +420,15 @@ class CloudbedsApiClient(
     }
 
     suspend fun getHotelDetails(propertyId: String? = null): Result<PropertySummary> =
-        withContext(Dispatchers.IO) {
-            runCatching {
+        withContext(ioDispatcher) {
+            runCatchingCancellable {
                 // When propertyId is unknown, resolve via getHotels() first (1 call vs 400 loop on multi-property accounts)
                 val resolvedFromList = if (propertyId.isNullOrBlank()) {
                     val hotelsResult = getHotels()
                     val firstHotel = hotelsResult.getOrNull()?.firstOrNull()
                     if (firstHotel != null) {
                         if (firstHotel.timezone.isNotBlank() && firstHotel.propertyName.isNotBlank()) {
-                            return@runCatching firstHotel
+                            return@runCatchingCancellable firstHotel
                         }
                         firstHotel
                     } else {
@@ -440,7 +446,7 @@ class CloudbedsApiClient(
                 val targetId = propertyId?.takeIf { it.isNotBlank() }
                     ?: resolvedFromList?.propertyId?.takeIf { it.isNotBlank() }
 
-                val detailsAttempt = runCatching {
+                val detailsAttempt = runCatchingCancellable {
                     val json = getJson(
                         endpoint = "getHotelDetails",
                         params = buildMap {
@@ -478,8 +484,8 @@ class CloudbedsApiClient(
         pageNumber: Int = 1,
         pageSize: Int = ReservationSearchPage.DEFAULT_PAGE_SIZE,
         includeGuestsDetails: Boolean = false
-    ): Result<ReservationSearchPage> = withContext(Dispatchers.IO) {
-        runCatching {
+    ): Result<ReservationSearchPage> = withContext(ioDispatcher) {
+        runCatchingCancellable {
             val safePageNumber = pageNumber.coerceAtLeast(1)
             val safePageSize = pageSize.coerceIn(1, 100)
 
@@ -495,7 +501,7 @@ class CloudbedsApiClient(
             ) {
                 val single = getReservation(filter.reservationId.trim(), propertyId).getOrNull()
                 if (single != null) {
-                    return@runCatching ReservationSearchPage(
+                    return@runCatchingCancellable ReservationSearchPage(
                         reservations = listOf(single),
                         pageNumber = 1,
                         pageSize = safePageSize,
@@ -604,7 +610,7 @@ class CloudbedsApiClient(
         if (guestParams.isEmpty()) {
             return getJson("getReservations", baseParams, allowEmptyResultError = true)
         }
-        return runCatching {
+        return runCatchingCancellable {
             getJson("getReservations", baseParams + guestParams, allowEmptyResultError = true)
         }.getOrElse { err ->
             if (err.isTerminalOrAuthFailure(includeForbidden = true)) throw err
@@ -616,8 +622,8 @@ class CloudbedsApiClient(
     suspend fun getReservation(
         reservationId: String,
         propertyId: String? = null
-    ): Result<ReservationSummary> = withContext(Dispatchers.IO) {
-        runCatching {
+    ): Result<ReservationSummary> = withContext(ioDispatcher) {
+        runCatchingCancellable {
             val json = getJson(
                 endpoint = "getReservation",
                 params = buildMap {
@@ -632,8 +638,8 @@ class CloudbedsApiClient(
     }
 
     suspend fun getSources(propertyId: String? = null): Result<List<BookingSource>> =
-        withContext(Dispatchers.IO) {
-            runCatching {
+        withContext(ioDispatcher) {
+            runCatchingCancellable {
                 val json = getJson(
                     endpoint = "getSources",
                     params = buildMap {
@@ -656,8 +662,8 @@ class CloudbedsApiClient(
         propertyId: String? = null,
         startDate: String? = null,
         endDate: String? = null
-    ): Result<List<RoomTypeInfo>> = withContext(Dispatchers.IO) {
-        runCatching {
+    ): Result<List<RoomTypeInfo>> = withContext(ioDispatcher) {
+        runCatchingCancellable {
             val cleanStart = startDate?.trim()?.takeIf { it.isNotBlank() }
             val cleanEnd = endDate?.trim()?.takeIf { it.isNotBlank() }
             val useAvailability = cleanStart != null && cleanEnd != null
@@ -669,7 +675,7 @@ class CloudbedsApiClient(
                 }
             }
             val json = if (useAvailability) {
-                runCatching { getJson("getAvailableRoomTypes", params) }.getOrElse {
+                runCatchingCancellable { getJson("getAvailableRoomTypes", params) }.getOrElse {
                     getJson(
                         "getRoomTypes",
                         buildMap { if (!propertyId.isNullOrBlank()) put("propertyID", propertyId) }
@@ -707,16 +713,12 @@ class CloudbedsApiClient(
         propertyId: String? = null,
         startDate: String? = null,
         endDate: String? = null
-    ): Result<List<RatePlan>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val effectiveStart = startDate?.trim()?.takeIf { it.isNotBlank() }
-                ?: PmsDateUtils.todayIso()
-            val candidateEnd = endDate?.trim()?.takeIf { it.isNotBlank() }
-            val effectiveEnd = if (candidateEnd != null && candidateEnd > effectiveStart) {
-                candidateEnd
-            } else {
-                PmsDateUtils.addDaysIso(effectiveStart, 1)
-            }
+    ): Result<List<RatePlan>> = withContext(ioDispatcher) {
+        runCatchingCancellable {
+            val (effectiveStart, effectiveEnd) = PmsDateUtils.normalizeIsoDateRange(
+                startDate = startDate,
+                endDate = endDate
+            )
             val params = buildMap {
                 if (!propertyId.isNullOrBlank()) put("propertyID", propertyId)
                 put("startDate", effectiveStart)
@@ -749,8 +751,8 @@ class CloudbedsApiClient(
     suspend fun postReservation(
         draft: BookingDraft,
         propertyId: String? = null
-    ): Result<ReservationSummary> = withContext(Dispatchers.IO) {
-        runCatching {
+    ): Result<ReservationSummary> = withContext(ioDispatcher) {
+        runCatchingCancellable {
             val resolvedSourceId = draft.sourceId.ifBlank {
                 getSources(propertyId).getOrNull()?.firstOrNull()?.sourceId ?: "s-2-1"
             }
@@ -817,8 +819,8 @@ class CloudbedsApiClient(
         startDate: String? = null,
         endDate: String? = null,
         notes: String? = null
-    ): Result<ReservationSummary> = withContext(Dispatchers.IO) {
-        runCatching {
+    ): Result<ReservationSummary> = withContext(ioDispatcher) {
+        runCatchingCancellable {
             val formBuilder = FormBody.Builder().apply {
                 add("reservationID", reservationId.trim())
                 if (!propertyId.isNullOrBlank()) add("propertyID", propertyId)
@@ -848,8 +850,8 @@ class CloudbedsApiClient(
     suspend fun getTransactions(
         reservationId: String,
         propertyId: String? = null
-    ): Result<List<FolioTransaction>> = withContext(Dispatchers.IO) {
-        runCatching {
+    ): Result<List<FolioTransaction>> = withContext(ioDispatcher) {
+        runCatchingCancellable {
             val cleanedReservationId = reservationId.trim()
             require(cleanedReservationId.isNotEmpty()) { "Reservation ID is required to load a folio." }
             val params = buildMap {
@@ -868,8 +870,8 @@ class CloudbedsApiClient(
         description: String? = null,
         isDeposit: Boolean = false,
         propertyId: String? = null
-    ): Result<PaymentReceipt> = withContext(Dispatchers.IO) {
-        runCatching {
+    ): Result<PaymentReceipt> = withContext(ioDispatcher) {
+        runCatchingCancellable {
             val formBuilder = FormBody.Builder().apply {
                 add("reservationID", reservationId.trim())
                 if (!propertyId.isNullOrBlank()) add("propertyID", propertyId)
@@ -902,8 +904,8 @@ class CloudbedsApiClient(
         endDate: String,
         rateAmount: Double? = null,
         propertyId: String? = null
-    ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+    ): Result<String> = withContext(ioDispatcher) {
+        runCatchingCancellable {
             val formBuilder = FormBody.Builder().apply {
                 add("rateID", rateId.trim())
                 if (!propertyId.isNullOrBlank()) add("propertyID", propertyId)
@@ -930,56 +932,16 @@ class CloudbedsApiClient(
             (this is CloudbedsHttpException &&
                 (isTerminal || httpCode == 401 || httpCode == 429 || (includeForbidden && httpCode == 403)))
 
-    private suspend fun <T> executeAcrossBaseUrls(
-        baseUrls: List<String>,
-        fallbackErrorMessage: String,
-        onAttemptFailure: (suspend (targetBase: String, error: Throwable?) -> Result<T>?)? = null,
-        block: suspend (targetBase: String) -> T
-    ): Result<T> {
-        var primaryError: Throwable? = null
-        var lastError: Throwable? = null
-        for (targetBase in baseUrls) {
-            val attempt = runCatching { block(targetBase) }
-            if (attempt.isSuccess) {
-                preferredBaseUrl = targetBase
-                return attempt
-            }
-            val err = attempt.exceptionOrNull()
-            if (primaryError == null) primaryError = err
-            lastError = err
-            // Do not hammer alternate hosts on explicit auth (401/403), proxy auth errors, rate-limit (429), or account/property access rejections
-            if (err != null && err.isTerminalOrAuthFailure(includeForbidden = true)) return Result.failure(err)
-            onAttemptFailure?.invoke(targetBase, err)?.let { fallbackAttempt ->
-                if (fallbackAttempt.isSuccess) {
-                    preferredBaseUrl = targetBase
-                    return fallbackAttempt
-                }
-                lastError = fallbackAttempt.exceptionOrNull()
-            }
-        }
-        return Result.failure(primaryError ?: lastError ?: IllegalStateException(fallbackErrorMessage))
-    }
+    private inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
+        runCatching(block).onFailure { if (it is CancellationException) throw it }
 
     private suspend fun getJson(
         endpoint: String,
         params: Map<String, String>,
         allowEmptyResultError: Boolean = false
     ): JSONObject {
-        requireConfiguredProxy()
-        return executeAcrossBaseUrls(
-            baseUrls = orderedBaseUrls(),
-            fallbackErrorMessage = "Cloudbeds $endpoint failed."
-        ) { targetBase -> getJsonAtBase(targetBase, endpoint, params, allowEmptyResultError) }.getOrThrow()
-    }
-
-    private suspend fun getJsonAtBase(
-        targetBaseUrl: String,
-        endpoint: String,
-        params: Map<String, String>,
-        allowEmptyResultError: Boolean = false
-    ): JSONObject {
-        requireConfiguredProxy()
-        val urlBuilder = "$targetBaseUrl/$endpoint".toHttpUrl().newBuilder()
+        val activeBase = requireConfiguredProxy()
+        val urlBuilder = "$activeBase/$endpoint".toHttpUrl().newBuilder()
         params.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
         val url = urlBuilder.build()
         val requestBuilder = Request.Builder()
@@ -998,7 +960,7 @@ class CloudbedsApiClient(
         endpoint: String,
         body: RequestBody
     ): JSONObject {
-        val activeBase = preferredBaseUrl ?: requireConfiguredProxy()
+        val activeBase = requireConfiguredProxy()
         val builder = Request.Builder()
             .url("$activeBase/$endpoint")
             .header("Accept", "application/json")
@@ -1135,11 +1097,11 @@ class CloudbedsApiClient(
         }
     }
 
-    private fun executeRawWithRateLimitRetry(request: Request): RawApiResult {
+    private suspend fun executeRawWithRateLimitRetry(request: Request): RawApiResult {
         val first = executeRaw(request)
         if (first.httpCode != 429) return first.result
         val waitMs = first.retryAfterMs.coerceIn(300L, 1500L)
-        runCatching { Thread.sleep(waitMs) }
+        delay(waitMs)
         return executeRaw(request).result
     }
 
@@ -1150,28 +1112,55 @@ class CloudbedsApiClient(
         val httpCode: Int get() = result.httpCode
     }
 
-    private fun executeRaw(request: Request): RawResponseWithRetry {
-        try {
-            httpClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                val retryAfterSeconds = response.header("Retry-After")?.trim()?.toLongOrNull()
-                val retryAfterMs = (retryAfterSeconds ?: 1L) * 1000L
-                return RawResponseWithRetry(
-                    result = RawApiResult(
-                        httpCode = response.code,
-                        isSuccessful = response.isSuccessful,
-                        contentType = response.header("Content-Type").orEmpty(),
-                        rawBody = rawBody
-                    ),
-                    retryAfterMs = retryAfterMs
-                )
+    private suspend fun executeRaw(request: Request): RawResponseWithRetry {
+        val call = httpClient.newCall(request)
+        return suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation {
+                call.cancel()
             }
-        } catch (err: IOException) {
-            throw ProxyAuthException(
-                message = "PMS backend proxy is unreachable (${err.localizedMessage ?: "network error"}). Verify PMS_PROXY_BASE_URL and network connectivity.",
-                reason = ProxyAuthException.Reason.PROXY_UNREACHABLE,
-                cause = err
-            )
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(
+                            ProxyAuthException(
+                                message = "PMS backend proxy is unreachable (${e.localizedMessage ?: "network error"}). Verify PMS_PROXY_BASE_URL and network connectivity.",
+                                reason = ProxyAuthException.Reason.PROXY_UNREACHABLE,
+                                cause = e
+                            )
+                        )
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (!continuation.isActive) {
+                        response.close()
+                        return
+                    }
+                    try {
+                        val parsed = response.use { res ->
+                            val rawBody = res.body?.string().orEmpty()
+                            val retryAfterSeconds = res.header("Retry-After")?.trim()?.toLongOrNull()
+                            val retryAfterMs = (retryAfterSeconds ?: 1L) * 1000L
+                            RawResponseWithRetry(
+                                result = RawApiResult(
+                                    httpCode = res.code,
+                                    isSuccessful = res.isSuccessful,
+                                    contentType = res.header("Content-Type").orEmpty(),
+                                    rawBody = rawBody
+                                ),
+                                retryAfterMs = retryAfterMs
+                            )
+                        }
+                        if (continuation.isActive) {
+                            continuation.resume(parsed)
+                        }
+                    } catch (t: Throwable) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(t)
+                        }
+                    }
+                }
+            })
         }
     }
 

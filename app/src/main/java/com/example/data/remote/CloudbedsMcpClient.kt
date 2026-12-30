@@ -1,28 +1,38 @@
 package com.example.data.remote
 
 import com.example.data.model.McpToolInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class CloudbedsMcpClient(
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+    private val httpClient: OkHttpClient = CloudbedsApiClient.sharedHttpClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build(),
     private val mcpEndpoint: String = CloudbedsApiClient.resolveProxyMcpUrl(),
     private val authProvider: ProxyAuthProvider = FirebaseProxyAuthProvider()
 ) {
+    internal fun httpClientForTesting(): OkHttpClient = httpClient
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val requestCounter = AtomicInteger(1)
+
+    @Volatile
     private var sessionId: String? = null
 
     fun endpointUrl(): String = mcpEndpoint
@@ -56,7 +66,7 @@ class CloudbedsMcpClient(
                     }
                 }
             }
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     suspend fun callTool(toolName: String, arguments: JSONObject): Result<String> =
@@ -83,7 +93,7 @@ class CloudbedsMcpClient(
                 } else {
                     response.toString(2)
                 }
-            }
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
     private suspend fun sendJsonRpc(method: String, params: JSONObject): JSONObject {
@@ -118,7 +128,7 @@ class CloudbedsMcpClient(
         val bodyText: String
     )
 
-    private fun executeMcpCall(
+    private suspend fun executeMcpCall(
         targetUrl: String,
         payloadJson: String,
         tokens: ProxyAuthTokens
@@ -133,21 +143,48 @@ class CloudbedsMcpClient(
 
         sessionId?.let { requestBuilder.header("Mcp-Session-Id", it) }
 
-        try {
-            httpClient.newCall(requestBuilder.build()).execute().use { response ->
-                response.header("Mcp-Session-Id")?.let { sessionId = it }
-                return RawMcpResponse(
-                    code = response.code,
-                    isSuccessful = response.isSuccessful,
-                    bodyText = response.body?.string().orEmpty()
-                )
+        val call = httpClient.newCall(requestBuilder.build())
+        return suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation {
+                call.cancel()
             }
-        } catch (err: IOException) {
-            throw ProxyAuthException(
-                message = "MCP proxy is unreachable (${err.localizedMessage ?: "network error"}).",
-                reason = ProxyAuthException.Reason.PROXY_UNREACHABLE,
-                cause = err
-            )
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(
+                            ProxyAuthException(
+                                message = "MCP proxy is unreachable (${e.localizedMessage ?: "network error"}).",
+                                reason = ProxyAuthException.Reason.PROXY_UNREACHABLE,
+                                cause = e
+                            )
+                        )
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (!continuation.isActive) {
+                        response.close()
+                        return
+                    }
+                    try {
+                        val raw = response.use { res ->
+                            res.header("Mcp-Session-Id")?.let { sessionId = it }
+                            RawMcpResponse(
+                                code = res.code,
+                                isSuccessful = res.isSuccessful,
+                                bodyText = res.body?.string().orEmpty()
+                            )
+                        }
+                        if (continuation.isActive) {
+                            continuation.resume(raw)
+                        }
+                    } catch (t: Throwable) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(t)
+                        }
+                    }
+                }
+            })
         }
     }
 
