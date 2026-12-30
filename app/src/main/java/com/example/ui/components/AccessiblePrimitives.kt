@@ -17,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.contentColorFor
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -114,7 +115,8 @@ fun AccessibleActionSurface(
                 role = Role.Button,
                 onClickLabel = actionLabel,
                 onClick = onClick
-            ),
+            )
+            .minimumInteractiveComponentSize(),
         shape = shape,
         color = color,
         contentColor = contentColor,
@@ -141,6 +143,7 @@ fun ExpandableSectionHeader(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     subtitleMaxLines: Int = 1,
+    subtitleModifier: Modifier = Modifier,
     titleStyle: TextStyle = MaterialTheme.typography.labelSmall,
     titleColor: Color = MaterialTheme.colorScheme.secondary,
     toggleModifier: Modifier = Modifier,
@@ -177,7 +180,8 @@ fun ExpandableSectionHeader(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = subtitleMaxLines,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = subtitleModifier
                     )
                 }
             }

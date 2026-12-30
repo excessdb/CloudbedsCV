@@ -257,7 +257,7 @@ class AccessibilitySemanticsTest {
             .assert(hasButtonRole())
             .assert(hasClickLabel("Edit booking draft"))
 
-        composeTestRule.onNodeWithContentDescription("Clear selected context")
+        composeTestRule.onNodeWithContentDescription("Clear booking draft")
             .assertIsDisplayed()
             .assert(hasButtonRole())
             .assertHasClickAction()

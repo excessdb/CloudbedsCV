@@ -259,14 +259,12 @@ open class BedDeskAiOrchestrator {
     }
 
     open fun streamConciseReply(prompt: String): Flow<String> = flow {
-        val sb = StringBuilder()
         try {
             withTimeout(60_000L) {
                 narrationModel.generateContentStream(prompt).collect { chunk ->
                     val piece = chunk.text.orEmpty()
                     if (piece.isNotEmpty()) {
-                        sb.append(piece)
-                        emit(sb.toString())
+                        emit(piece)
                     }
                 }
             }
