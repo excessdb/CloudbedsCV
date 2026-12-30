@@ -109,7 +109,7 @@ data class PmsChatUiState(
     val dashboardSummary: DailyDashboardSummary? = null,
     val isDashboardLoading: Boolean = false,
     val dashboardError: String? = null,
-    val isDashboardExpanded: Boolean = true,
+    val isDashboardExpanded: Boolean = false,
     val selectedRatePlan: RatePlan? = null,
     val activeBookingDraft: BookingDraft? = null,
     val cachedRoomTypes: List<RoomTypeInfo> = emptyList(),
