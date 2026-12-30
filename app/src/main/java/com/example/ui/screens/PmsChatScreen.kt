@@ -67,6 +67,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -382,6 +384,38 @@ private fun PmsChatScreenContent(
                         .imePadding()
                 ) {
                     Column(modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)) {
+                        val quickActions = listOf(
+                            QuickActionChipItem(
+                                label = "Search",
+                                icon = Icons.Default.Search,
+                                testTag = "quick_search_chip",
+                                onClick = { viewModel.openSheet(ActiveSheet.SearchReservations) }
+                            ),
+                            QuickActionChipItem(
+                                label = "New Booking",
+                                icon = Icons.Default.AddCircleOutline,
+                                testTag = "quick_new_booking_chip",
+                                onClick = { viewModel.startGuidedBooking() }
+                            ),
+                            QuickActionChipItem(
+                                label = "Rate Plans",
+                                icon = Icons.Default.PriceChange,
+                                testTag = "quick_rate_plans_chip",
+                                onClick = { viewModel.loadRatePlans() }
+                            ),
+                            QuickActionChipItem(
+                                label = "Payment",
+                                icon = Icons.Default.Payments,
+                                testTag = "quick_payment_chip",
+                                onClick = {
+                                    viewModel.openSheet(
+                                        ActiveSheet.ProcessPayment(
+                                            uiState.recentReservations.firstOrNull()
+                                        )
+                                    )
+                                }
+                            )
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -389,60 +423,20 @@ private fun PmsChatScreenContent(
                                 .padding(horizontal = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            AssistChip(
-                                onClick = { viewModel.openSheet(ActiveSheet.SearchReservations) },
-                                label = { Text("Search") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Search,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("quick_search_chip")
-                            )
-                            AssistChip(
-                                onClick = { viewModel.startGuidedBooking() },
-                                label = { Text("New Booking") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.AddCircleOutline,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("quick_new_booking_chip")
-                            )
-                            AssistChip(
-                                onClick = { viewModel.loadRatePlans() },
-                                label = { Text("Rate Plans") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.PriceChange,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("quick_rate_plans_chip")
-                            )
-                            AssistChip(
-                                onClick = {
-                                    viewModel.openSheet(
-                                        ActiveSheet.ProcessPayment(
-                                            uiState.recentReservations.firstOrNull()
+                            quickActions.forEach { action ->
+                                AssistChip(
+                                    onClick = action.onClick,
+                                    label = { Text(action.label) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = action.icon,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
                                         )
-                                    )
-                                },
-                                label = { Text("Payment") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Payments,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("quick_payment_chip")
-                            )
+                                    },
+                                    modifier = Modifier.testTag(action.testTag)
+                                )
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(6.dp))
@@ -822,69 +816,84 @@ private fun ActiveContextRibbon(
             verticalAlignment = Alignment.CenterVertically
         ) {
             selectedRatePlanName?.let { name ->
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(start = 12.dp, end = 4.dp)
-                    ) {
-                        Text(
-                            text = "Rate Plan: $name",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        IconButton(
-                            onClick = onClearRatePlan
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = stringResource(R.string.cd_clear_rate_plan),
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
-                }
+                DismissibleContextPill(
+                    label = "Rate Plan: $name",
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    dismissContentDescription = stringResource(R.string.cd_clear_rate_plan),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+                    fontWeight = FontWeight.SemiBold,
+                    onDismiss = onClearRatePlan
+                )
             }
 
             bookingDraftSteps?.let { steps ->
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer
+                DismissibleContextPill(
+                    label = "Booking Draft ($steps/4)",
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    dismissContentDescription = stringResource(R.string.cd_clear_booking_draft),
+                    textColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    onClick = onOpenBookingEditor,
+                    onDismiss = onClearBooking
+                )
+            }
+        }
+    }
+}
+
+private data class QuickActionChipItem(
+    val label: String,
+    val icon: ImageVector,
+    val testTag: String,
+    val onClick: () -> Unit
+)
+
+@Composable
+private fun DismissibleContextPill(
+    label: String,
+    containerColor: Color,
+    dismissContentDescription: String,
+    onDismiss: () -> Unit,
+    border: BorderStroke? = null,
+    textColor: Color = Color.Unspecified,
+    fontWeight: FontWeight? = null,
+    onClick: (() -> Unit)? = null
+) {
+    val labelContent: @Composable () -> Unit = {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = textColor,
+            fontWeight = fontWeight
+        )
+    }
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = containerColor,
+        border = border
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = if (onClick == null) 12.dp else 0.dp, end = 4.dp)
+        ) {
+            if (onClick == null) {
+                labelContent()
+            } else {
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .clickable(role = Role.Button, onClick = onClick)
+                        .minimumInteractiveComponentSize()
+                        .padding(start = 12.dp, end = 4.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(end = 4.dp)
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.CenterStart,
-                            modifier = Modifier
-                                .clickable(
-                                    role = Role.Button,
-                                    onClick = onOpenBookingEditor
-                                )
-                                .minimumInteractiveComponentSize()
-                                .padding(start = 12.dp, end = 4.dp)
-                        ) {
-                            Text(
-                                text = "Booking Draft ($steps/4)",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                        IconButton(
-                            onClick = onClearBooking
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = stringResource(R.string.cd_clear_booking_draft),
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
+                    labelContent()
                 }
+            }
+            IconButton(onClick = onDismiss) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = dismissContentDescription,
+                    modifier = Modifier.size(14.dp)
+                )
             }
         }
     }

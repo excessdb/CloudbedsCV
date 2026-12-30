@@ -13,10 +13,13 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertRangeInfoEquals
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertWidthIsAtLeast
@@ -28,6 +31,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -56,6 +60,7 @@ import com.example.data.repository.CloudbedsRepository
 import com.example.ui.components.EditReservationSheet
 import com.example.ui.components.GuidedBookingEditorSheet
 import com.example.ui.screens.PmsChatScreen
+import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.theme.BedDeskTheme
 import com.example.viewmodel.PmsChatViewModel
@@ -718,6 +723,80 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("admin_knowledge_input")
             .performScrollTo()
             .assertTextContains("Guest Wi-Fi network is BedDesk-Guest.")
+    }
+
+    @Test
+    fun `admin settings sheet selects tone chips`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("topbar_admin_settings_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("admin_tone_EXECUTIVE_CONCISE").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_tone_EXECUTIVE_CONCISE").assertIsSelected()
+        assertEquals(AssistantTone.EXECUTIVE_CONCISE, viewModel.uiState.value.adminSettings.assistantTone)
+    }
+
+    @Test
+    fun `active context ribbon renders rate plan and booking draft pills with expected click and dismiss behavior`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val clearRatePlanCd = context.getString(R.string.cd_clear_rate_plan)
+        val clearBookingCd = context.getString(R.string.cd_clear_booking_draft)
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Activate rate plan context pill
+        composeTestRule.onNodeWithTag("quick_rate_plans_chip").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("select_rate_plan_button_RP-BAR").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        // Activate booking draft context pill
+        composeTestRule.onNodeWithTag("quick_new_booking_chip").performClick()
+        composeTestRule.waitForIdle()
+
+        // Rate plan pill is displayed and non-clickable
+        composeTestRule.onNodeWithText("Rate Plan: Best Available Rate")
+            .assertIsDisplayed()
+            .assertHasNoClickAction()
+
+        // Booking draft pill is displayed, clickable, and opens the booking editor sheet
+        composeTestRule.onNodeWithText("Booking Draft (1/4)")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertHasClickAction()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeTestRule.waitForIdle()
+        assertEquals(ActiveSheet.GuidedBookingEditor, viewModel.uiState.value.activeSheet)
+        composeTestRule.onNodeWithText("New Reservation Details").performScrollTo().assertIsDisplayed()
+
+        // Dismiss the booking editor sheet and clear both context pills via their close buttons
+        viewModel.closeSheet()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithContentDescription(clearRatePlanCd).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Rate Plan: Best Available Rate").assertDoesNotExist()
+
+        composeTestRule.onNodeWithContentDescription(clearBookingCd).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Booking Draft (1/4)").assertDoesNotExist()
     }
 
     @Test
