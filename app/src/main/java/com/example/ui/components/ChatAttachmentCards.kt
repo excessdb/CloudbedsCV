@@ -64,6 +64,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.BookingRoomMatcher
+import com.example.data.CurrencyFormatter
 import com.example.data.PaymentReceiptFormatter
 import com.example.data.PmsDateUtils
 import kotlinx.coroutines.delay
@@ -74,6 +76,7 @@ import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
+import com.example.ui.theme.BedDeskTheme
 import java.util.Locale
 
 @Composable
@@ -424,17 +427,17 @@ fun ReservationCard(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Total ${formatMoney(reservation.totalAmount, reservation.currency)} • Paid ${formatMoney(reservation.paidAmount, reservation.currency)}",
+                        text = "Total ${CurrencyFormatter.format(reservation.totalAmount, reservation.currency)} • Paid ${CurrencyFormatter.format(reservation.paidAmount, reservation.currency)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "Balance Due: ${formatMoney(reservation.balanceDue, reservation.currency)}",
+                        text = "Balance Due: ${CurrencyFormatter.format(reservation.balanceDue, reservation.currency)}",
                         style = MaterialTheme.typography.labelLarge,
                         color = if (reservation.balanceDue > 0.0) {
-                            MaterialTheme.colorScheme.error
+                            BedDeskTheme.extendedColors.negative
                         } else {
-                            MaterialTheme.colorScheme.tertiary
+                            BedDeskTheme.extendedColors.positive
                         }
                     )
                 }
@@ -452,8 +455,8 @@ fun ReservationCard(
                     Button(
                         onClick = onCheckIn,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.tertiary,
-                            contentColor = MaterialTheme.colorScheme.onTertiary
+                            containerColor = BedDeskTheme.extendedColors.positive,
+                            contentColor = BedDeskTheme.extendedColors.onPositive
                         ),
                         modifier = Modifier.testTag("checkin_button_${reservation.reservationId}")
                     ) {
@@ -605,7 +608,7 @@ fun GuidedBookingAttachmentCard(
                     draft.substitutionNote.isNotBlank() -> Triple(
                         MaterialTheme.colorScheme.secondaryContainer,
                         MaterialTheme.colorScheme.onSecondaryContainer,
-                        "2-Bed Upgrade"
+                        resolveSubstitutionBadgeLabel(draft)
                     )
                     else -> Triple(
                         MaterialTheme.colorScheme.surfaceVariant,
@@ -681,7 +684,7 @@ fun GuidedBookingAttachmentCard(
                             )
                             val rateLine = buildString {
                                 draft.quotedNightlyRate?.let {
-                                    append("${PmsDateUtils.formatCurrency(it, draft.quotedCurrency)}/night")
+                                    append("${CurrencyFormatter.format(it, draft.quotedCurrency)}/night")
                                 }
                                 if (nights > 0) {
                                     if (isNotEmpty()) append(" • ")
@@ -708,7 +711,7 @@ fun GuidedBookingAttachmentCard(
                                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                                 )
                                 Text(
-                                    text = PmsDateUtils.formatCurrency(total, draft.quotedCurrency),
+                                    text = CurrencyFormatter.format(total, draft.quotedCurrency),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -778,7 +781,7 @@ fun GuidedBookingAttachmentCard(
                             onClick = { onSelectRoomType(room) },
                             label = {
                                 val priceTag = room.defaultRate?.let {
-                                    " • ${PmsDateUtils.formatCurrency(it, room.currency)}"
+                                    " • ${CurrencyFormatter.format(it, room.currency)}"
                                 }.orEmpty()
                                 val avail = if (room.roomsAvailable > 0) " (${room.roomsAvailable})" else ""
                                 Text("${room.roomTypeName}$priceTag$avail")
@@ -865,7 +868,7 @@ private fun BookingFieldRow(
         Icon(
             imageVector = if (complete) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
             contentDescription = if (complete) "$label complete" else "$label pending",
-            tint = if (complete) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline,
+            tint = if (complete) BedDeskTheme.extendedColors.positive else MaterialTheme.colorScheme.outline,
             modifier = Modifier.size(16.dp)
         )
         Text(
@@ -980,7 +983,7 @@ fun RatePlansListAttachmentCard(
 
                                 val details = buildList {
                                     if (plan.roomTypeName.isNotBlank()) add("Room: ${plan.roomTypeName}")
-                                    plan.baseRate?.let { add("Base: ${formatMoney(it, plan.currency)}") }
+                                    plan.baseRate?.let { add("Base: ${CurrencyFormatter.format(it, plan.currency)}") }
                                     if (plan.isDerived) {
                                         add("Derived${if (plan.derivedRule.isNotBlank()) " (${plan.derivedRule})" else ""}")
                                     }
@@ -1007,12 +1010,12 @@ fun RatePlansListAttachmentCard(
                                         onClick = { onSelectRatePlan(plan) },
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = if (isSelected) {
-                                                MaterialTheme.colorScheme.tertiary
+                                                BedDeskTheme.extendedColors.positive
                                             } else {
                                                 MaterialTheme.colorScheme.primary
                                             },
                                             contentColor = if (isSelected) {
-                                                MaterialTheme.colorScheme.onTertiary
+                                                BedDeskTheme.extendedColors.onPositive
                                             } else {
                                                 MaterialTheme.colorScheme.onPrimary
                                             }
@@ -1088,7 +1091,7 @@ fun PaymentReceiptAttachmentCard(
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "${formatMoney(receipt.amount, receipt.currency)} via ${receipt.paymentType.uppercase(Locale.US)}",
+                text = "${CurrencyFormatter.format(receipt.amount, receipt.currency)} via ${receipt.paymentType.uppercase(Locale.US)}",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onTertiaryContainer
             )
@@ -1110,12 +1113,12 @@ fun PaymentReceiptAttachmentCard(
                 receipt.remainingBalance != null -> {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Remaining Balance: ${formatMoney(receipt.remainingBalance, receipt.currency)}",
+                        text = "Remaining Balance: ${CurrencyFormatter.format(receipt.remainingBalance, receipt.currency)}",
                         style = MaterialTheme.typography.labelLarge,
                         color = if (receipt.remainingBalance > 0.0) {
-                            MaterialTheme.colorScheme.error
+                            BedDeskTheme.extendedColors.negative
                         } else {
-                            MaterialTheme.colorScheme.onTertiaryContainer
+                            BedDeskTheme.extendedColors.positive
                         }
                     )
                 }
@@ -1124,7 +1127,7 @@ fun PaymentReceiptAttachmentCard(
                     Text(
                         text = "Remaining Balance: Unverified (refresh failed)",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.error
+                        color = BedDeskTheme.extendedColors.negative
                     )
                 }
             }
@@ -1294,6 +1297,32 @@ fun SimpleInfoAttachmentCard(
     }
 }
 
-private fun formatMoney(amount: Double, currency: String): String {
-    return String.format(Locale.US, "%s %.2f", currency.ifBlank { "USD" }, amount)
+private val substitutionBedCountRegex = Regex(
+    """only\s+(\d+)-bed""",
+    RegexOption.IGNORE_CASE
+)
+
+internal fun resolveSubstitutionBadgeLabel(draft: BookingDraft): String {
+    val note = draft.substitutionNote.trim()
+    if (note.isBlank()) return ""
+
+    if (note.contains("choose an available room", ignoreCase = true)) {
+        return "Select Alternate"
+    }
+
+    val bedMatch = substitutionBedCountRegex.find(note)
+    if (bedMatch != null) {
+        val bedCount = bedMatch.groupValues[1]
+        return "$bedCount-Bed Substitution"
+    }
+
+    if (draft.roomTypeName.isNotBlank() && draft.bedPreference.isNotBlank()) {
+        val targetBeds = BookingRoomMatcher.inferBedCount(draft.roomTypeName)
+        val requestedBeds = BookingRoomMatcher.parseRequestedBedCount(draft.bedPreference)
+        if (targetBeds != null && requestedBeds != null && targetBeds != requestedBeds) {
+            return "$targetBeds-Bed Substitution"
+        }
+    }
+
+    return "Room Substitution"
 }

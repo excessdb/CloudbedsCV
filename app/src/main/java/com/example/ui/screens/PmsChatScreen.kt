@@ -104,6 +104,7 @@ import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
 import com.example.ui.state.MessageSender
+import com.example.ui.theme.BedDeskTheme
 import com.example.viewmodel.PmsChatViewModel
 
 @Composable
@@ -670,9 +671,9 @@ private fun TopOperationsBar(
                             imageVector = if (apiConfigured) Icons.Default.CheckCircle else Icons.Default.Warning,
                             contentDescription = null,
                             tint = if (apiConfigured) {
-                                MaterialTheme.colorScheme.tertiary
+                                BedDeskTheme.extendedColors.positive
                             } else {
-                                MaterialTheme.colorScheme.secondary
+                                BedDeskTheme.extendedColors.warning
                             },
                             modifier = Modifier.size(14.dp)
                         )

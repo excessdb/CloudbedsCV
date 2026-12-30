@@ -56,7 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.PaymentReceiptFormatter
+import com.example.data.CurrencyFormatter
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
 import com.example.data.model.FolioTransaction
@@ -66,6 +66,7 @@ import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 import com.example.ui.state.FolioSheetState
+import com.example.ui.theme.BedDeskTheme
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -608,21 +609,21 @@ internal fun FolioDetailSheetContent(
         ) {
             FolioSummaryMetric(
                 label = "Total",
-                value = PaymentReceiptFormatter.formatMoney(reservation.totalAmount, reservation.currency),
+                value = CurrencyFormatter.format(reservation.totalAmount, reservation.currency),
                 valueColor = MaterialTheme.colorScheme.onSurface
             )
             FolioSummaryMetric(
                 label = "Paid",
-                value = PaymentReceiptFormatter.formatMoney(reservation.paidAmount, reservation.currency),
-                valueColor = MaterialTheme.colorScheme.tertiary
+                value = CurrencyFormatter.format(reservation.paidAmount, reservation.currency),
+                valueColor = BedDeskTheme.extendedColors.positive
             )
             FolioSummaryMetric(
                 label = "Balance Due",
-                value = PaymentReceiptFormatter.formatMoney(reservation.balanceDue, reservation.currency),
+                value = CurrencyFormatter.format(reservation.balanceDue, reservation.currency),
                 valueColor = if (reservation.balanceDue > 0.0) {
-                    MaterialTheme.colorScheme.error
+                    BedDeskTheme.extendedColors.negative
                 } else {
-                    MaterialTheme.colorScheme.tertiary
+                    BedDeskTheme.extendedColors.positive
                 }
             )
         }
@@ -759,7 +760,7 @@ internal fun FolioDetailSheetContent(
         Spacer(modifier = Modifier.width(8.dp))
         Text(
             if (reservation.balanceDue > 0.0) {
-                "Pay Balance (${PaymentReceiptFormatter.formatMoney(reservation.balanceDue, reservation.currency)})"
+                "Pay Balance (${CurrencyFormatter.format(reservation.balanceDue, reservation.currency)})"
             } else {
                 "Process Payment"
             }
@@ -857,13 +858,13 @@ private fun FolioTransactionRow(transaction: FolioTransaction) {
 
         val prefix = if (transaction.isDebit) "" else "-"
         Text(
-            text = "$prefix${PaymentReceiptFormatter.formatMoney(transaction.amount, transaction.currency)}",
+            text = "$prefix${CurrencyFormatter.format(transaction.amount, transaction.currency)}",
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
             color = if (transaction.isDebit) {
                 MaterialTheme.colorScheme.onSurface
             } else {
-                MaterialTheme.colorScheme.tertiary
+                BedDeskTheme.extendedColors.positive
             }
         )
     }
@@ -997,7 +998,7 @@ fun ConnectionStatusSheet(
                     text = status.mcpStatusMessage,
                     style = MaterialTheme.typography.bodySmall,
                     color = if (status.mcpReachable) {
-                        MaterialTheme.colorScheme.tertiary
+                        BedDeskTheme.extendedColors.positive
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     }
