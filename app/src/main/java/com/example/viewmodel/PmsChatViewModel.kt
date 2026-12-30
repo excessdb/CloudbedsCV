@@ -7,6 +7,7 @@ import com.example.ai.BedDeskActionPlan
 import com.example.ai.BedDeskAiOrchestrator
 import com.example.ai.PmsIntent
 import com.example.data.BookingRoomMatcher
+import com.example.data.CurrencyFormatter
 import com.example.data.PaymentReceiptFormatter
 import com.example.data.PmsDateUtils
 import com.example.data.model.AdminAutomationSettings
@@ -920,9 +921,9 @@ class PmsChatViewModel(
             val nightly = draft.quotedNightlyRate
             val total = draft.quotedTotalAmount
             if (nightly != null) {
-                append(" at ${PmsDateUtils.formatCurrency(nightly, draft.quotedCurrency)}/night")
+                append(" at ${CurrencyFormatter.format(nightly, draft.quotedCurrency)}/night")
                 if (total != null && nights > 0) {
-                    append(" (${PmsDateUtils.formatCurrency(total, draft.quotedCurrency)} est. total)")
+                    append(" (${CurrencyFormatter.format(total, draft.quotedCurrency)} est. total)")
                 }
             }
         }
@@ -1582,11 +1583,11 @@ class PmsChatViewModel(
                             remainingBalance = refreshed.balanceDue,
                             isBalanceRefreshFailed = false
                         )
-                        val formattedAmount = PaymentReceiptFormatter.formatMoney(
+                        val formattedAmount = CurrencyFormatter.format(
                             enrichedReceipt.amount,
                             enrichedReceipt.currency
                         )
-                        val formattedBalance = PaymentReceiptFormatter.formatMoney(
+                        val formattedBalance = CurrencyFormatter.format(
                             refreshed.balanceDue,
                             enrichedReceipt.currency
                         )
@@ -1603,7 +1604,7 @@ class PmsChatViewModel(
                             remainingBalance = null,
                             isBalanceRefreshFailed = true
                         )
-                        val formattedAmount = PaymentReceiptFormatter.formatMoney(
+                        val formattedAmount = CurrencyFormatter.format(
                             unverifiedReceipt.amount,
                             unverifiedReceipt.currency
                         )

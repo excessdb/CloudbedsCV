@@ -59,12 +59,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.PmsDateUtils
+import com.example.data.CurrencyFormatter
 import com.example.data.model.DailyDashboardSummary
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
-import com.example.ui.theme.SageEmerald
-import com.example.ui.theme.TerracottaRed
+import com.example.ui.theme.BedDeskTheme
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -95,7 +94,7 @@ fun OperationsSummaryDashboard(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 2.dp,
         modifier = modifier
             .fillMaxWidth()
@@ -178,7 +177,7 @@ fun OperationsSummaryDashboard(
                             Surface(
                                 shape = MaterialTheme.shapes.small,
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable(onClick = onOpenConnectionSheet)
@@ -331,7 +330,7 @@ fun DashboardContent(
             }
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
 
         // Active queue header + View All / Show Less toggle
         Row(
@@ -409,7 +408,7 @@ private fun OccupancyRingGauge(
 ) {
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
     val progressColor = when {
-        occupancyPercent >= 85f -> SageEmerald
+        occupancyPercent >= 85f -> BedDeskTheme.extendedColors.positive
         occupancyPercent >= 50f -> MaterialTheme.colorScheme.secondary
         else -> MaterialTheme.colorScheme.primary
     }
@@ -498,7 +497,7 @@ private fun DashboardKpiTile(
     val borderStroke = if (selected) {
         BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
     } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     }
     val iconTint = if (selected) {
         MaterialTheme.colorScheme.primary
@@ -591,7 +590,7 @@ private fun DashboardReservationRow(
     Surface(
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onInspect)
@@ -642,21 +641,25 @@ private fun DashboardReservationRow(
                 }
                 Surface(
                     color = if (hasBalanceDue) {
-                        MaterialTheme.colorScheme.errorContainer
+                        BedDeskTheme.extendedColors.negativeContainer
                     } else {
-                        MaterialTheme.colorScheme.tertiaryContainer
+                        BedDeskTheme.extendedColors.positiveContainer
                     },
                     shape = RoundedCornerShape(999.dp)
                 ) {
                     Text(
                         text = if (hasBalanceDue) {
-                            "${PmsDateUtils.formatCurrency(reservation.balanceDue, reservation.currency)} due"
+                            "${CurrencyFormatter.format(reservation.balanceDue, reservation.currency)} due"
                         } else {
                             "Paid"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (hasBalanceDue) TerracottaRed else SageEmerald,
+                        color = if (hasBalanceDue) {
+                            BedDeskTheme.extendedColors.onNegativeContainer
+                        } else {
+                            BedDeskTheme.extendedColors.onPositiveContainer
+                        },
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier
@@ -694,7 +697,10 @@ private fun DashboardReservationRow(
                             reservation.status == ReservationStatus.PENDING) -> {
                         Button(
                             onClick = onCheckIn,
-                            colors = ButtonDefaults.buttonColors(containerColor = SageEmerald),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BedDeskTheme.extendedColors.positive,
+                                contentColor = BedDeskTheme.extendedColors.onPositive
+                            ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                             modifier = Modifier
                                 .defaultMinSize(minWidth = 1.dp, minHeight = 34.dp)

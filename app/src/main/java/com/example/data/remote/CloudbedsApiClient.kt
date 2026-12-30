@@ -233,7 +233,20 @@ class CloudbedsApiClient(
                 )
             }
 
-            // 4. Fetch currently checked-in / in-house count if arrivals didn't fail terminally
+            val occupiedCountFromDash = dashboardJson.optIntCompat(
+                "roomsOccupied",
+                "occupiedRooms",
+                "occupied",
+                "inHouseCount",
+                "inHouse"
+            )
+            val inHouseCountFromDash = dashboardJson.optIntCompat(
+                "inHouse",
+                "inHouseCount",
+                "inHouseGuests",
+                "stayoversToday"
+            )
+            // 4. Always fetch currently checked-in / in-house guests for the In-House dashboard tab unless earlier calls failed terminally
             val arrivalsErr = todayArrivalsResult.exceptionOrNull()
             val arrivalsHardFailure = arrivalsErr.isTerminalOrAuthFailure(includeForbidden = false)
             val inHouseResult = if (dashHardFailure || arrivalsHardFailure) {
@@ -304,13 +317,7 @@ class CloudbedsApiClient(
                     }.thenBy { it.guestName }
                 )
 
-            val occupiedFromDash = dashboardJson.optIntCompat(
-                "roomsOccupied",
-                "occupiedRooms",
-                "occupied",
-                "inHouseCount",
-                "inHouse"
-            ) ?: inHouseGuests.size
+            val occupiedFromDash = occupiedCountFromDash ?: inHouseGuests.size
 
             val totalRooms = dashboardJson.optIntCompat("totalRooms", "roomsTotal")
                 ?.takeIf { it > 0 }
@@ -365,12 +372,7 @@ class CloudbedsApiClient(
                 "departuresConfirmed"
             ) ?: departures.size
 
-            val inHouseCount = dashboardJson.optIntCompat(
-                "inHouse",
-                "inHouseCount",
-                "inHouseGuests",
-                "stayoversToday"
-            ) ?: inHouseGuests.size
+            val inHouseCount = inHouseCountFromDash ?: inHouseGuests.size
 
             DailyDashboardSummary(
                 dateLabel = todayDate,
@@ -491,19 +493,22 @@ class CloudbedsApiClient(
         filter: ReservationSearchFilter,
         propertyId: String? = null,
         pageNumber: Int = 1,
-        pageSize: Int = ReservationSearchPage.DEFAULT_PAGE_SIZE
+        pageSize: Int = ReservationSearchPage.DEFAULT_PAGE_SIZE,
+        includeGuestsDetails: Boolean = false
     ): Result<List<ReservationSummary>> = getReservationsPage(
         filter = filter,
         propertyId = propertyId,
         pageNumber = pageNumber,
-        pageSize = pageSize
+        pageSize = pageSize,
+        includeGuestsDetails = includeGuestsDetails
     ).map { it.reservations }
 
     suspend fun getReservationsPage(
         filter: ReservationSearchFilter,
         propertyId: String? = null,
         pageNumber: Int = 1,
-        pageSize: Int = ReservationSearchPage.DEFAULT_PAGE_SIZE
+        pageSize: Int = ReservationSearchPage.DEFAULT_PAGE_SIZE,
+        includeGuestsDetails: Boolean = false
     ): Result<ReservationSearchPage> = withContext(Dispatchers.IO) {
         runCatching {
             val safePageNumber = pageNumber.coerceAtLeast(1)
@@ -540,6 +545,7 @@ class CloudbedsApiClient(
                 if (filter.checkOutTo.isNotBlank()) put("checkOutTo", filter.checkOutTo.trim())
                 if (filter.status.isNotBlank()) put("status", filter.status.trim())
                 if (filter.reservationId.isNotBlank()) put("reservationID", filter.reservationId.trim())
+                if (includeGuestsDetails) put("includeGuestsDetails", "true")
                 put("pageNumber", safePageNumber.toString())
                 put("pageSize", safePageSize.toString())
             }
@@ -626,36 +632,15 @@ class CloudbedsApiClient(
         guestParams: Map<String, String>,
         onGuestParamFallback: () -> Unit
     ): JSONObject {
-        val primaryParams = baseParams + guestParams + ("includeGuestsDetails" to "true")
+        if (guestParams.isEmpty()) {
+            return getJson("getReservations", baseParams, allowEmptyResultError = true)
+        }
         return runCatching {
-            getJson("getReservations", primaryParams, allowEmptyResultError = true)
+            getJson("getReservations", baseParams + guestParams, allowEmptyResultError = true)
         }.getOrElse { err ->
             if (err.isTerminalOrAuthFailure(includeForbidden = true)) throw err
-
-            val errMessage = err.message.orEmpty()
-            val mentionsIncludeGuests = errMessage.contains("includeGuestsDetails", ignoreCase = true)
-
-            if (guestParams.isEmpty()) {
-                return getJson("getReservations", baseParams, allowEmptyResultError = true)
-            }
-
-            if (mentionsIncludeGuests) {
-                return runCatching {
-                    getJson("getReservations", baseParams + guestParams, allowEmptyResultError = true)
-                }.getOrElse { secondErr ->
-                    if (secondErr.isTerminalOrAuthFailure(includeForbidden = true)) throw secondErr
-                    onGuestParamFallback()
-                    getJson("getReservations", baseParams, allowEmptyResultError = true)
-                }
-            }
-
             onGuestParamFallback()
-            runCatching {
-                getJson("getReservations", baseParams + ("includeGuestsDetails" to "true"), allowEmptyResultError = true)
-            }.getOrElse { secondErr ->
-                if (secondErr.isTerminalOrAuthFailure(includeForbidden = true)) throw secondErr
-                getJson("getReservations", baseParams, allowEmptyResultError = true)
-            }
+            getJson("getReservations", baseParams, allowEmptyResultError = true)
         }
     }
 
