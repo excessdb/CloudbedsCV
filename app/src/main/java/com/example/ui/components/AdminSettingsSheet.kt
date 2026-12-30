@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,9 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -154,67 +153,34 @@ fun AdminSettingsSheet(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    RoomSubstitutionPolicy.entries.forEach { policy ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
+                    AccessibleRadioGroup(
+                        testTag = "admin_room_substitution_policy_group"
+                    ) {
+                        RoomSubstitutionPolicy.entries.forEach { policy ->
+                            AccessibleRadioRow(
+                                title = policy.label,
+                                subtitle = policy.description,
                                 selected = settings.roomSubstitutionPolicy == policy,
                                 onClick = {
                                     onUpdateSettings(settings.copy(roomSubstitutionPolicy = policy))
                                 },
-                                modifier = Modifier.testTag("admin_policy_${policy.name}")
+                                testTag = "admin_policy_${policy.name}"
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = policy.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = policy.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
                         }
                     }
                     HorizontalDivider(
                         modifier = Modifier.padding(vertical = 8.dp),
                         color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Instant Booking for Exact Matches",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Higher-priced room substitutions always ask confirmation first",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Switch(
-                            checked = settings.autoBookExactMatches,
-                            onCheckedChange = {
-                                onUpdateSettings(settings.copy(autoBookExactMatches = it))
-                            },
-                            modifier = Modifier.testTag("admin_auto_book_toggle")
-                        )
-                    }
+                    AccessibleToggleRow(
+                        title = "Instant Booking for Exact Matches",
+                        subtitle = "Higher-priced room substitutions always ask confirmation first",
+                        checked = settings.autoBookExactMatches,
+                        onCheckedChange = {
+                            onUpdateSettings(settings.copy(autoBookExactMatches = it))
+                        },
+                        testTag = "admin_auto_book_toggle"
+                    )
                 }
             }
 
@@ -466,33 +432,15 @@ private fun AdminSettingToggleCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                modifier = Modifier.testTag(testTag)
-            )
-        }
+        AccessibleToggleRow(
+            title = title,
+            subtitle = subtitle,
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            testTag = testTag,
+            titleFontWeight = FontWeight.SemiBold,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+        )
     }
 }
 
