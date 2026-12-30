@@ -4,6 +4,7 @@ import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
 import com.example.data.model.CloudbedsConnectionStore
 import com.example.data.model.DailyDashboardSummary
+import com.example.data.model.FolioTransaction
 import com.example.data.model.PaymentReceipt
 import com.example.data.model.PropertySummary
 import com.example.data.model.RatePlan
@@ -269,7 +270,20 @@ open class CloudbedsRepository(
     }
 
     open suspend fun searchReservations(filter: ReservationSearchFilter): Result<List<ReservationSummary>> {
-        return apiClient.getReservations(filter, resolvePropertyId())
+        return searchReservationsPage(filter, pageNumber = 1).map { it.reservations }
+    }
+
+    open suspend fun searchReservationsPage(
+        filter: ReservationSearchFilter,
+        pageNumber: Int = 1,
+        pageSize: Int = com.example.data.model.ReservationSearchPage.DEFAULT_PAGE_SIZE
+    ): Result<com.example.data.model.ReservationSearchPage> {
+        return apiClient.getReservationsPage(
+            filter = filter,
+            propertyId = resolvePropertyId(),
+            pageNumber = pageNumber,
+            pageSize = pageSize
+        )
     }
 
     open suspend fun getReservationDetails(reservationId: String): Result<ReservationSummary> {
@@ -346,6 +360,10 @@ open class CloudbedsRepository(
         endDate: String? = null
     ): Result<List<RoomTypeInfo>> {
         return apiClient.getRoomTypes(resolvePropertyId(), startDate, endDate)
+    }
+
+    open suspend fun getTransactions(reservationId: String): Result<List<FolioTransaction>> {
+        return apiClient.getTransactions(reservationId, resolvePropertyId())
     }
 
     open suspend fun processPayment(
