@@ -12,6 +12,7 @@ import com.example.data.model.PaymentReceipt
 import com.example.data.model.PropertySummary
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
+import com.example.data.model.ReservationSearchPage
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
@@ -522,13 +523,209 @@ class PmsChatViewModelTest {
         assertEquals(sampleTxns, loadedState.transactions)
     }
 
+    @Test
+    fun `searchReservations populates pagination metadata and loadMoreReservations appends unique rows in place`() = runTest(testDispatcher) {
+        val requestedPages = mutableListOf<Pair<ReservationSearchFilter, Int>>()
+        val page1Rows = listOf(
+            ReservationSummary(reservationId = "RES-1", guestName = "Maria Lopez"),
+            ReservationSummary(reservationId = "RES-2", guestName = "Maria Lopez", balanceDue = 200.0)
+        )
+        val page2Rows = listOf(
+            ReservationSummary(reservationId = "RES-2", guestName = "Maria Lopez", balanceDue = 500.0), // stale duplicate
+            ReservationSummary(reservationId = "RES-3", guestName = "Maria Lopez")
+        )
+
+        val repo = FakeCloudbedsRepository(
+            onGetRoomTypes = { _, _ -> Result.success(emptyList()) },
+            onGetRatePlans = { _, _ -> Result.success(emptyList()) },
+            onSearchReservationsPage = { filter, pageNumber, _ ->
+                requestedPages += filter to pageNumber
+                when (pageNumber) {
+                    1 -> Result.success(
+                        ReservationSearchPage(
+                            reservations = page1Rows,
+                            pageNumber = 1,
+                            pageSize = 2,
+                            pageCount = 2,
+                            totalCount = 3,
+                            isLocalFilterFallback = false
+                        )
+                    )
+                    2 -> Result.success(
+                        ReservationSearchPage(
+                            reservations = page2Rows,
+                            pageNumber = 2,
+                            pageSize = 2,
+                            pageCount = 2,
+                            totalCount = 3,
+                            isLocalFilterFallback = false
+                        )
+                    )
+                    else -> error("Unexpected page $pageNumber")
+                }
+            }
+        )
+
+        val viewModel = PmsChatViewModel(repository = repo, aiOrchestrator = FakeAiOrchestrator())
+        advanceUntilIdle()
+
+        val filter = ReservationSearchFilter(guestName = "Maria Lopez", status = "confirmed")
+        viewModel.searchReservations(filter)
+        advanceUntilIdle()
+
+        val listMessage = viewModel.uiState.value.messages.last()
+        val page1Card = listMessage.attachment as ChatAttachment.ReservationsList
+        assertEquals(listOf("RES-1", "RES-2"), page1Card.reservations.map { it.reservationId })
+        assertEquals(1, page1Card.pageNumber)
+        assertEquals(3, page1Card.totalCount)
+        assertTrue(page1Card.hasMorePages)
+        assertFalse(page1Card.isLoadingMore)
+        assertEquals(filter, page1Card.filter)
+
+        val messageCountBeforeLoadMore = viewModel.uiState.value.messages.size
+        viewModel.loadMoreReservations(listMessage.id)
+        advanceUntilIdle()
+
+        assertEquals("Load More must update the card in place without adding a new chat message", messageCountBeforeLoadMore, viewModel.uiState.value.messages.size)
+        val updatedCard = viewModel.uiState.value.messages.first { it.id == listMessage.id }.attachment as ChatAttachment.ReservationsList
+        assertEquals(listOf("RES-1", "RES-2", "RES-3"), updatedCard.reservations.map { it.reservationId })
+        assertEquals(200.0, updatedCard.reservations.first { it.reservationId == "RES-2" }.balanceDue, 0.01)
+        assertEquals(200.0, viewModel.uiState.value.recentReservations.first { it.reservationId == "RES-2" }.balanceDue, 0.01)
+        assertEquals(2, updatedCard.pageNumber)
+        assertEquals(3, updatedCard.totalCount)
+        assertFalse(updatedCard.hasMorePages)
+        assertFalse(updatedCard.isLoadingMore)
+        assertEquals(listOf(filter to 1, filter to 2), requestedPages)
+    }
+
+    @Test
+    fun `loadMoreReservations ignores duplicate requests while page fetch is active`() = runTest(testDispatcher) {
+        val page2Gate = CompletableDeferred<Result<ReservationSearchPage>>()
+        var page2Calls = 0
+
+        val repo = FakeCloudbedsRepository(
+            onGetRoomTypes = { _, _ -> Result.success(emptyList()) },
+            onGetRatePlans = { _, _ -> Result.success(emptyList()) },
+            onSearchReservationsPage = { _, pageNumber, _ ->
+                if (pageNumber == 1) {
+                    Result.success(
+                        ReservationSearchPage(
+                            reservations = listOf(ReservationSummary(reservationId = "RES-10", guestName = "Ava Chen")),
+                            pageNumber = 1,
+                            pageSize = 1,
+                            pageCount = 1,
+                            totalCount = 2
+                        )
+                    )
+                } else {
+                    page2Calls++
+                    page2Gate.await()
+                }
+            }
+        )
+
+        val viewModel = PmsChatViewModel(repository = repo, aiOrchestrator = FakeAiOrchestrator())
+        advanceUntilIdle()
+
+        viewModel.searchReservations(ReservationSearchFilter(status = "confirmed"))
+        advanceUntilIdle()
+        val messageId = viewModel.uiState.value.messages.last().id
+
+        // Trigger Load More twice back-to-back while page 2 is still in flight
+        viewModel.loadMoreReservations(messageId)
+        viewModel.loadMoreReservations(messageId)
+        runCurrent()
+
+        val inFlightCard = viewModel.uiState.value.messages.first { it.id == messageId }.attachment as ChatAttachment.ReservationsList
+        assertTrue(inFlightCard.isLoadingMore)
+        assertEquals("Expected only a single in-flight page 2 fetch", 1, page2Calls)
+
+        page2Gate.complete(
+            Result.success(
+                ReservationSearchPage(
+                    reservations = listOf(ReservationSummary(reservationId = "RES-11", guestName = "Ben Fox")),
+                    pageNumber = 2,
+                    pageSize = 1,
+                    pageCount = 1,
+                    totalCount = 2
+                )
+            )
+        )
+        advanceUntilIdle()
+
+        val finalCard = viewModel.uiState.value.messages.first { it.id == messageId }.attachment as ChatAttachment.ReservationsList
+        assertFalse(finalCard.isLoadingMore)
+        assertFalse(finalCard.hasMorePages)
+        assertEquals(listOf("RES-10", "RES-11"), finalCard.reservations.map { it.reservationId })
+    }
+
+    @Test
+    fun `searchReservations exposes fallback partial-scan warning on zero-match page 1 and finds match on page 2`() = runTest(testDispatcher) {
+        val repo = FakeCloudbedsRepository(
+            onGetRoomTypes = { _, _ -> Result.success(emptyList()) },
+            onGetRatePlans = { _, _ -> Result.success(emptyList()) },
+            onSearchReservationsPage = { _, pageNumber, _ ->
+                if (pageNumber == 1) {
+                    Result.success(
+                        ReservationSearchPage(
+                            reservations = emptyList(),
+                            pageNumber = 1,
+                            pageSize = 50,
+                            pageCount = 50,
+                            totalCount = 120,
+                            isLocalFilterFallback = true
+                        )
+                    )
+                } else {
+                    Result.success(
+                        ReservationSearchPage(
+                            reservations = listOf(ReservationSummary(reservationId = "RES-88", guestName = "Elena Vance")),
+                            pageNumber = 2,
+                            pageSize = 50,
+                            pageCount = 50,
+                            totalCount = 120,
+                            isLocalFilterFallback = true
+                        )
+                    )
+                }
+            }
+        )
+
+        val viewModel = PmsChatViewModel(repository = repo, aiOrchestrator = FakeAiOrchestrator())
+        advanceUntilIdle()
+
+        viewModel.searchReservations(ReservationSearchFilter(guestName = "Elena Vance"))
+        advanceUntilIdle()
+
+        val message = viewModel.uiState.value.messages.last()
+        assertTrue(
+            "Expected partial-scan warning in assistant text, got: ${message.text}",
+            message.text.contains("50 of 120") && message.text.contains("Load More")
+        )
+        val page1Card = message.attachment as ChatAttachment.ReservationsList
+        assertTrue(page1Card.reservations.isEmpty())
+        assertTrue(page1Card.isLocalFilterFallback)
+        assertTrue(page1Card.hasMorePages)
+        assertEquals(50, page1Card.scannedCount)
+        assertEquals(120, page1Card.totalCount)
+
+        viewModel.loadMoreReservations(message.id)
+        advanceUntilIdle()
+
+        val page2Card = viewModel.uiState.value.messages.first { it.id == message.id }.attachment as ChatAttachment.ReservationsList
+        assertEquals(listOf("RES-88"), page2Card.reservations.map { it.reservationId })
+        assertEquals(100, page2Card.scannedCount)
+        assertTrue(page2Card.hasMorePages)
+    }
+
     private class FakeCloudbedsRepository(
         private val onGetRoomTypes: suspend (String?, String?) -> Result<List<RoomTypeInfo>>,
         private val onGetRatePlans: suspend (String?, String?) -> Result<List<RatePlan>>,
         private val onSearchReservations: suspend (ReservationSearchFilter) -> Result<List<ReservationSummary>> = { Result.success(emptyList()) },
         private val onGetReservationDetails: suspend (String) -> Result<ReservationSummary> = { Result.failure(UnsupportedOperationException()) },
         private val onGetTransactions: suspend (String) -> Result<List<FolioTransaction>> = { Result.success(emptyList()) },
-        private val onProcessPayment: suspend (String, Double, String, String?, Boolean) -> Result<PaymentReceipt> = { _, _, _, _, _ -> Result.failure(UnsupportedOperationException()) }
+        private val onProcessPayment: suspend (String, Double, String, String?, Boolean) -> Result<PaymentReceipt> = { _, _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
+        private val onSearchReservationsPage: (suspend (ReservationSearchFilter, Int, Int) -> Result<ReservationSearchPage>)? = null
     ) : CloudbedsRepository() {
         private val testProperty = PropertySummary(
             propertyId = "177810",
@@ -567,6 +764,24 @@ class PmsChatViewModelTest {
         override suspend fun searchReservations(
             filter: ReservationSearchFilter
         ): Result<List<ReservationSummary>> = onSearchReservations(filter)
+
+        override suspend fun searchReservationsPage(
+            filter: ReservationSearchFilter,
+            pageNumber: Int,
+            pageSize: Int
+        ): Result<ReservationSearchPage> {
+            val pagedSearch = onSearchReservationsPage
+            if (pagedSearch != null) return pagedSearch(filter, pageNumber, pageSize)
+            return onSearchReservations(filter).map { reservations ->
+                ReservationSearchPage(
+                    reservations = reservations,
+                    pageNumber = pageNumber,
+                    pageSize = pageSize,
+                    pageCount = reservations.size,
+                    totalCount = reservations.size
+                )
+            }
+        }
 
         override suspend fun getReservationDetails(
             reservationId: String
