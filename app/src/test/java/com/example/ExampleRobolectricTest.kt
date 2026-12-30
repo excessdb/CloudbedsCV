@@ -546,7 +546,7 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithText("New Reservation Details").assertIsDisplayed()
         composeTestRule.onNodeWithText("First Name *").assertIsDisplayed()
         composeTestRule.onNodeWithText("Last Name *").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Guest Email *").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Guest Email").assertIsDisplayed()
         composeTestRule.onNodeWithText("Guest Phone").assertIsDisplayed()
         composeTestRule.onNodeWithText("Check-in *").assertIsDisplayed()
         composeTestRule.onNodeWithText("Check-out *").assertIsDisplayed()
@@ -555,7 +555,7 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithText("First Name *").performTextInput("Devon")
         composeTestRule.onNodeWithText("Last Name *").performTextInput("Brooks")
-        composeTestRule.onNodeWithText("Guest Email *").performTextInput("devon@example.com")
+        composeTestRule.onNodeWithText("Guest Email").performTextInput("devon@example.com")
         composeTestRule.onNodeWithText("Guest Phone").performTextInput("+1-555-0144")
         composeTestRule.onNodeWithText("Check-in *").performTextInput("2026-11-22")
         composeTestRule.onNodeWithText("Check-out *").performTextInput("2026-11-25")
