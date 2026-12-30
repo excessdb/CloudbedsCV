@@ -1270,6 +1270,98 @@ class PmsChatViewModel(
         )
     }
 
+    fun fetchRoomTypesForBooking(
+        startDate: String? = null,
+        endDate: String? = null
+    ) {
+        if (_uiState.value.isLoadingRoomTypes) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingRoomTypes = true, roomTypesError = null) }
+            try {
+                repository.getRoomTypes(
+                    startDate = startDate?.trim()?.takeIf { it.isNotBlank() },
+                    endDate = endDate?.trim()?.takeIf { it.isNotBlank() }
+                ).fold(
+                    onSuccess = { fetched ->
+                        _uiState.update {
+                            it.copy(
+                                cachedRoomTypes = fetched,
+                                isLoadingRoomTypes = false,
+                                roomTypesError = if (fetched.isEmpty()) {
+                                    "No room types returned by Cloudbeds."
+                                } else {
+                                    null
+                                }
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        _uiState.update {
+                            it.copy(
+                                isLoadingRoomTypes = false,
+                                roomTypesError = err.localizedMessage ?: "Failed to load room types."
+                            )
+                        }
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            }
+        }
+    }
+
+    suspend fun searchReservationsForPayment(query: String): Result<List<ReservationSummary>> {
+        val cleaned = query.trim()
+        if (cleaned.isBlank()) return Result.success(_uiState.value.recentReservations)
+        val looksLikeId = cleaned.all { it.isDigit() || it == '-' || it == '_' } ||
+            cleaned.startsWith("RES", ignoreCase = true)
+        val filter = if (looksLikeId) {
+            ReservationSearchFilter(reservationId = cleaned)
+        } else {
+            ReservationSearchFilter(guestName = cleaned)
+        }
+        val primary = repository.searchReservations(filter)
+        val resolved = if (primary.isSuccess && primary.getOrNull().isNullOrEmpty() && looksLikeId) {
+            repository.getReservationDetails(cleaned).map { listOf(it) }.recoverCatching {
+                repository.searchReservations(ReservationSearchFilter(guestName = cleaned))
+                    .getOrDefault(emptyList())
+            }
+        } else {
+            primary
+        }
+        resolved.getOrNull()?.let { cacheReservations(it) }
+        return resolved
+    }
+
+    fun updateRatePlan(
+        rateId: String,
+        startDate: String,
+        endDate: String,
+        rateAmount: Double?,
+        minLos: Int?,
+        maxLos: Int?,
+        stopSell: Boolean?
+    ) {
+        if (_uiState.value.isProcessing) return
+        closeSheet()
+        viewModelScope.launch {
+            _uiState.update { it.copy(isProcessing = true) }
+            try {
+                performUpdateRatePlan(
+                    rateId = rateId,
+                    startDate = startDate,
+                    endDate = endDate,
+                    rateAmount = rateAmount,
+                    minLos = minLos,
+                    maxLos = maxLos,
+                    stopSell = stopSell
+                )
+            } finally {
+                _uiState.update { it.copy(isProcessing = false) }
+            }
+        }
+    }
+
     private suspend fun performUpdateRatePlan(
         rateId: String,
         startDate: String,

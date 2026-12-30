@@ -128,4 +128,54 @@ class ExampleUnitTest {
         val repo = com.example.data.repository.CloudbedsRepository()
         assertEquals("177810", repo.getOverridePropertyId())
     }
+
+    @Test
+    fun `PmsDateUtils converts ISO dates to UTC millis and formats human readable ranges`() {
+        val millis = com.example.data.PmsDateUtils.isoToUtcMillis("2026-03-14")
+        assertTrue(millis != null)
+        assertEquals("2026-03-14", com.example.data.PmsDateUtils.utcMillisToIso(millis!!))
+        assertEquals("Mar 14", com.example.data.PmsDateUtils.formatDisplayDate("2026-03-14"))
+        assertEquals(
+            "Mar 14 – Mar 16, 2 nights",
+            com.example.data.PmsDateUtils.formatDateRangeLabel("2026-03-14", "2026-03-16")
+        )
+        assertEquals(
+            "Mar 14 – Mar 15, 1 night",
+            com.example.data.PmsDateUtils.formatDateRangeLabel("2026-03-14", "2026-03-15")
+        )
+        assertEquals(
+            "Mar 14",
+            com.example.data.PmsDateUtils.formatDateRangeLabel("2026-03-14", "2026-03-14")
+        )
+        // 2026-03-11 is Wednesday -> Friday 2026-03-13 to Sunday 2026-03-15
+        assertEquals(
+            "2026-03-13" to "2026-03-15",
+            com.example.data.PmsDateUtils.weekendRangeIso("2026-03-11")
+        )
+    }
+
+    @Test
+    fun `booking draft tracks 3 required steps and accepts phone-only or email-only guest`() {
+        val phoneOnly = BookingDraft(
+            guestFirstName = "Maya",
+            guestLastName = "Lin",
+            guestPhone = "+1-555-0199",
+            checkInDate = "2026-05-14",
+            checkOutDate = "2026-05-16",
+            roomTypeId = "RT-KING",
+            roomTypeName = "Deluxe King"
+        )
+        assertTrue(phoneOnly.isGuestComplete)
+        assertEquals(3, phoneOnly.requiredStepsCompletedCount)
+        assertTrue(phoneOnly.isReadyToCreate)
+
+        val partial = BookingDraft(
+            guestFirstName = "Maya",
+            guestLastName = "Lin",
+            guestEmail = "maya@example.com"
+        )
+        assertTrue(partial.isGuestComplete)
+        assertEquals(1, partial.requiredStepsCompletedCount)
+        assertFalse(partial.isReadyToCreate)
+    }
 }

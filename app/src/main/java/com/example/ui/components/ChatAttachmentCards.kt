@@ -730,7 +730,8 @@ private fun BookingFieldRow(
 fun RatePlansListAttachmentCard(
     ratePlans: List<RatePlan>,
     selectedRateId: String?,
-    onSelectRatePlan: (RatePlan) -> Unit
+    onSelectRatePlan: (RatePlan) -> Unit,
+    onEditRatePlan: (RatePlan) -> Unit = {}
 ) {
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -842,8 +843,20 @@ fun RatePlansListAttachmentCard(
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                                 ) {
+                                    OutlinedButton(
+                                        onClick = { onEditRatePlan(plan) },
+                                        modifier = Modifier.testTag("edit_rate_plan_button_${plan.rateId}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Edit Rate")
+                                    }
                                     Button(
                                         onClick = { onSelectRatePlan(plan) },
                                         colors = ButtonDefaults.buttonColors(

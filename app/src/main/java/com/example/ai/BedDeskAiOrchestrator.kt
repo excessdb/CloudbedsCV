@@ -119,6 +119,9 @@ open class BedDeskAiOrchestrator {
             "roomTypeName" to Schema.string(description = "Room type name or ID"),
             "ratePlan" to Schema.string(description = "Rate plan name or rate ID"),
             "amount" to Schema.double(description = "Payment amount or nightly rate amount"),
+            "minLos" to Schema.integer(description = "Minimum length of stay in nights for rate updates"),
+            "maxLos" to Schema.integer(description = "Maximum length of stay in nights for rate updates"),
+            "stopSell" to Schema.boolean(description = "True to enable stop-sell restriction, false to lift stop-sell"),
             "paymentType" to Schema.string(description = "visa, master, amex, cash, bank_transfer, credit"),
             "notes" to Schema.string(description = "Reservation notes, payment note, or MCP tool name"),
             "confirmed" to Schema.boolean(description = "True if confirming final booking creation or payment deposit"),
@@ -138,6 +141,9 @@ open class BedDeskAiOrchestrator {
             "roomTypeName",
             "ratePlan",
             "amount",
+            "minLos",
+            "maxLos",
+            "stopSell",
             "paymentType",
             "notes",
             "confirmed",
@@ -165,7 +171,7 @@ open class BedDeskAiOrchestrator {
                     - CREATE_RESERVATION_GUIDE: for conversational booking requests (e.g. "book a room for 2 people in one bed for tomorrow for 2 nights") or follow-up replies providing guest name/email/phone/dates/room for an active booking draft. Extract adults, nights, bedPreference (e.g. "1 bed", "2 beds", "king"), startDate, endDate, roomTypeName, ratePlan, guestName, guestEmail, guestPhone.
                     - SUBMIT_NEW_RESERVATION: when the manager approves/confirms booking an active draft (e.g. "yes", "confirm", "book it", "go ahead", or "book it for Alex Rivera, alex@example.com") OR provides all required fields (guest name, email/phone, dates) and asks to book immediately. Set confirmed=true.
                     - CHECK_IN / CHECK_OUT / EDIT_RESERVATION: extract reservationId and any updated fields.
-                    - LIST_RATE_PLANS / UPDATE_RATE_PLAN: extract ratePlan, startDate, endDate, amount.
+                    - LIST_RATE_PLANS / UPDATE_RATE_PLAN: extract ratePlan, startDate, endDate, amount, minLos, maxLos, stopSell.
                     - PROCESS_PAYMENT: extract reservationId, amount, paymentType, notes, confirmed (true if deposit).
                     - VIEW_DASHBOARD: when the manager asks for getDashboard, occupancy rates, daily summary, or today's dashboard overview.
                     - Never invent reservation IDs or confirmation numbers.
@@ -286,7 +292,7 @@ open class BedDeskAiOrchestrator {
         }
     }
 
-    private fun parsePlanJson(jsonString: String): BedDeskActionPlan {
+    internal fun parsePlanJson(jsonString: String): BedDeskActionPlan {
         val json = JSONObject(jsonString)
         fun optStr(key: String): String =
             if (json.isNull(key) || !json.has(key)) "" else json.optString(key, "").trim()
@@ -296,6 +302,9 @@ open class BedDeskAiOrchestrator {
 
         fun optDoubleOrNull(key: String): Double? =
             if (json.isNull(key) || !json.has(key)) null else json.optDouble(key).takeIf { !it.isNaN() }
+
+        fun optBooleanOrNull(key: String): Boolean? =
+            if (json.isNull(key) || !json.has(key)) null else json.optBoolean(key)
 
         val intent = PmsIntent.fromString(optStr("intent"))
         val guestName = optStr("guestName")
@@ -348,6 +357,9 @@ open class BedDeskAiOrchestrator {
             rateStartDate = startDate,
             rateEndDate = endDate,
             rateAmount = amount,
+            minLos = optIntOrNull("minLos"),
+            maxLos = optIntOrNull("maxLos"),
+            stopSell = optBooleanOrNull("stopSell"),
             paymentAmount = amount,
             paymentType = paymentType,
             paymentDescription = notes,

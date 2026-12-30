@@ -75,6 +75,7 @@ sealed interface ActiveSheet {
     data object SearchReservations : ActiveSheet
     data class EditReservation(val reservation: ReservationSummary) : ActiveSheet
     data class ProcessPayment(val reservation: ReservationSummary?) : ActiveSheet
+    data class EditRatePlan(val ratePlan: RatePlan) : ActiveSheet
     data object GuidedBookingEditor : ActiveSheet
     data object ConnectionStatus : ActiveSheet
     data object AdminSettings : ActiveSheet
@@ -95,6 +96,8 @@ data class PmsChatUiState(
     val selectedRatePlan: RatePlan? = null,
     val activeBookingDraft: BookingDraft? = null,
     val cachedRoomTypes: List<RoomTypeInfo> = emptyList(),
+    val isLoadingRoomTypes: Boolean = false,
+    val roomTypesError: String? = null,
     val cachedRatePlans: List<RatePlan> = emptyList(),
     val recentReservations: List<ReservationSummary> = emptyList(),
     val adminSettings: AdminAutomationSettings = AdminAutomationSettings(),

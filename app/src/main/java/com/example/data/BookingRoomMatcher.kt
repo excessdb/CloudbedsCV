@@ -64,6 +64,73 @@ object PmsDateUtils {
         return (diffMillis / (24L * 60L * 60L * 1000L)).toInt().coerceAtLeast(0)
     }
 
+    fun isoToUtcMillis(isoDate: String): Long? {
+        if (isoDate.isBlank()) return null
+        val fmt = SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
+            isLenient = false
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        return runCatching { fmt.parse(isoDate.trim())?.time }.getOrNull()
+    }
+
+    fun utcMillisToIso(millis: Long): String {
+        val fmt = SimpleDateFormat(ISO_PATTERN, Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        return fmt.format(Date(millis))
+    }
+
+    fun formatDisplayDate(isoDate: String): String {
+        val millis = isoToUtcMillis(isoDate) ?: return isoDate.trim()
+        val displayFmt = SimpleDateFormat("MMM d", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        return displayFmt.format(Date(millis))
+    }
+
+    fun formatDateRangeLabel(
+        startIso: String,
+        endIso: String,
+        showNights: Boolean = true
+    ): String {
+        val cleanStart = startIso.trim()
+        val cleanEnd = endIso.trim()
+        return when {
+            cleanStart.isBlank() && cleanEnd.isBlank() -> ""
+            cleanStart.isNotBlank() && cleanEnd.isBlank() -> "From ${formatDisplayDate(cleanStart)}"
+            cleanStart.isBlank() && cleanEnd.isNotBlank() -> "Until ${formatDisplayDate(cleanEnd)}"
+            cleanStart == cleanEnd -> formatDisplayDate(cleanStart)
+            else -> {
+                val startLabel = formatDisplayDate(cleanStart)
+                val endLabel = formatDisplayDate(cleanEnd)
+                val nights = calculateNights(cleanStart, cleanEnd)
+                if (showNights && nights > 0) {
+                    val nightWord = if (nights == 1) "night" else "nights"
+                    "$startLabel – $endLabel, $nights $nightWord"
+                } else {
+                    "$startLabel – $endLabel"
+                }
+            }
+        }
+    }
+
+    fun weekendRangeIso(todayIso: String): Pair<String, String> {
+        val millis = isoToUtcMillis(todayIso) ?: return todayIso to addDaysIso(todayIso, 2)
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            timeInMillis = millis
+        }
+        return when (cal.get(Calendar.DAY_OF_WEEK)) {
+            Calendar.FRIDAY -> todayIso to addDaysIso(todayIso, 2)
+            Calendar.SATURDAY -> todayIso to addDaysIso(todayIso, 1)
+            Calendar.SUNDAY -> todayIso to addDaysIso(todayIso, 1)
+            else -> {
+                val daysUntilFriday = (Calendar.FRIDAY - cal.get(Calendar.DAY_OF_WEEK) + 7) % 7
+                val friday = addDaysIso(todayIso, daysUntilFriday)
+                friday to addDaysIso(friday, 2)
+            }
+        }
+    }
+
     fun formatCurrency(amount: Double, currencyCode: String): String {
         val symbol = when (currencyCode.uppercase(Locale.US)) {
             "USD", "CAD", "AUD" -> "$"
