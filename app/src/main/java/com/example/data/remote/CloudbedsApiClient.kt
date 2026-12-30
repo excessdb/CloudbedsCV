@@ -12,6 +12,7 @@ import com.example.data.model.PaymentReceipt
 import com.example.data.model.PropertySummary
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
+import com.example.data.model.ReservationSearchPage
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
@@ -508,11 +509,29 @@ class CloudbedsApiClient(
 
     suspend fun getReservations(
         filter: ReservationSearchFilter,
-        propertyId: String? = null
-    ): Result<List<ReservationSummary>> = withContext(Dispatchers.IO) {
+        propertyId: String? = null,
+        pageNumber: Int = 1,
+        pageSize: Int = ReservationSearchPage.DEFAULT_PAGE_SIZE
+    ): Result<List<ReservationSummary>> = getReservationsPage(
+        filter = filter,
+        propertyId = propertyId,
+        pageNumber = pageNumber,
+        pageSize = pageSize
+    ).map { it.reservations }
+
+    suspend fun getReservationsPage(
+        filter: ReservationSearchFilter,
+        propertyId: String? = null,
+        pageNumber: Int = 1,
+        pageSize: Int = ReservationSearchPage.DEFAULT_PAGE_SIZE
+    ): Result<ReservationSearchPage> = withContext(Dispatchers.IO) {
         runCatching {
+            val safePageNumber = pageNumber.coerceAtLeast(1)
+            val safePageSize = pageSize.coerceIn(1, 100)
+
             // If exact reservationID is specified, try getReservation first for complete folio data
-            if (filter.reservationId.isNotBlank() &&
+            if (safePageNumber == 1 &&
+                filter.reservationId.isNotBlank() &&
                 filter.guestName.isBlank() &&
                 filter.checkInFrom.isBlank() &&
                 filter.checkInTo.isBlank() &&
@@ -521,7 +540,16 @@ class CloudbedsApiClient(
                 filter.status.isBlank()
             ) {
                 val single = getReservation(filter.reservationId.trim(), propertyId).getOrNull()
-                if (single != null) return@runCatching listOf(single)
+                if (single != null) {
+                    return@runCatching ReservationSearchPage(
+                        reservations = listOf(single),
+                        pageNumber = 1,
+                        pageSize = safePageSize,
+                        pageCount = 1,
+                        totalCount = 1,
+                        isLocalFilterFallback = false
+                    )
+                }
             }
 
             val baseParams = buildMap {
@@ -532,18 +560,19 @@ class CloudbedsApiClient(
                 if (filter.checkOutTo.isNotBlank()) put("checkOutTo", filter.checkOutTo.trim())
                 if (filter.status.isNotBlank()) put("status", filter.status.trim())
                 if (filter.reservationId.isNotBlank()) put("reservationID", filter.reservationId.trim())
-                put("pageNumber", "1")
-                put("pageSize", "50")
+                put("pageNumber", safePageNumber.toString())
+                put("pageSize", safePageSize.toString())
             }
 
-            val json = runCatching {
-                getJson("getReservations", baseParams + ("includeGuestsDetails" to "true"), allowEmptyResultError = true)
-            }.getOrElse { err ->
-                if (err is CloudbedsHttpException && (err.isTerminal || err.httpCode in setOf(401, 403, 429))) {
-                    throw err
-                }
-                getJson("getReservations", baseParams, allowEmptyResultError = true)
-            }
+            val guestParams = buildGuestQueryParams(filter.guestName)
+            var usedGuestParamFallback = false
+
+            val json = fetchReservationsJsonWithFallback(
+                baseParams = baseParams,
+                guestParams = guestParams,
+                onGuestParamFallback = { usedGuestParamFallback = true }
+            )
+
             val dataArray = json.optJSONArray("data") ?: JSONArray()
             val all = buildList {
                 for (i in 0 until dataArray.length()) {
@@ -552,21 +581,107 @@ class CloudbedsApiClient(
                 }
             }
 
+            val rawPageCount = json.optIntCompat("count") ?: all.size
+            val serverTotal = json.optIntCompat("total")
+
             // Apply precise client-side filtering for guestName & reservationId substring
             val queryName = filter.guestName.trim().lowercase()
+            val queryTokens = queryName.split(Regex("\\s+")).filter { it.isNotBlank() }
             val queryId = filter.reservationId.trim().lowercase()
-            all.filter { res ->
-                val matchesName = queryName.isBlank() ||
+            val filtered = all.filter { res ->
+                val matchesName = if (queryName.isBlank()) {
+                    true
+                } else {
+                    val searchable = "${res.guestName} ${res.guestFirstName} ${res.guestLastName} ${res.guestEmail}".lowercase()
                     res.guestName.lowercase().contains(queryName) ||
-                    res.guestFirstName.lowercase().contains(queryName) ||
-                    res.guestLastName.lowercase().contains(queryName) ||
-                    res.guestEmail.lowercase().contains(queryName)
+                        res.guestFirstName.lowercase().contains(queryName) ||
+                        res.guestLastName.lowercase().contains(queryName) ||
+                        res.guestEmail.lowercase().contains(queryName) ||
+                        (queryTokens.size > 1 && queryTokens.all { token -> searchable.contains(token) })
+                }
                 val matchesId = queryId.isBlank() ||
                     res.reservationId.lowercase().contains(queryId)
                 matchesName && matchesId
             }
+
+            // Detect hosts that silently ignore guest query parameters by returning non-matching rows
+            val serverIgnoredGuestFilter = queryName.isNotBlank() &&
+                !usedGuestParamFallback &&
+                all.isNotEmpty() &&
+                filtered.size < all.size
+            val isLocalFallback = queryName.isNotBlank() && (usedGuestParamFallback || serverIgnoredGuestFilter)
+
+            val effectiveTotal = when {
+                serverTotal != null && !isLocalFallback -> maxOf(serverTotal, filtered.size)
+                else -> serverTotal
+            }
+
+            ReservationSearchPage(
+                reservations = filtered,
+                pageNumber = safePageNumber,
+                pageSize = safePageSize,
+                pageCount = rawPageCount,
+                totalCount = effectiveTotal,
+                isLocalFilterFallback = isLocalFallback
+            )
         }
     }
+
+    private fun buildGuestQueryParams(rawGuestQuery: String): Map<String, String> {
+        val trimmed = rawGuestQuery.trim()
+        if (trimmed.isBlank()) return emptyMap()
+        if (!trimmed.contains("@")) {
+            val parts = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
+            if (parts.size >= 2) {
+                return mapOf(
+                    "firstName" to parts.first(),
+                    "lastName" to parts.drop(1).joinToString(" ")
+                )
+            }
+        }
+        return mapOf("guestName" to trimmed)
+    }
+
+    private fun fetchReservationsJsonWithFallback(
+        baseParams: Map<String, String>,
+        guestParams: Map<String, String>,
+        onGuestParamFallback: () -> Unit
+    ): JSONObject {
+        val primaryParams = baseParams + guestParams + ("includeGuestsDetails" to "true")
+        return runCatching {
+            getJson("getReservations", primaryParams, allowEmptyResultError = true)
+        }.getOrElse { err ->
+            if (err.isNonRetryableCloudbedsError()) throw err
+
+            val errMessage = err.message.orEmpty()
+            val mentionsIncludeGuests = errMessage.contains("includeGuestsDetails", ignoreCase = true)
+
+            if (guestParams.isEmpty()) {
+                return getJson("getReservations", baseParams, allowEmptyResultError = true)
+            }
+
+            if (mentionsIncludeGuests) {
+                return runCatching {
+                    getJson("getReservations", baseParams + guestParams, allowEmptyResultError = true)
+                }.getOrElse { secondErr ->
+                    if (secondErr.isNonRetryableCloudbedsError()) throw secondErr
+                    onGuestParamFallback()
+                    getJson("getReservations", baseParams, allowEmptyResultError = true)
+                }
+            }
+
+            onGuestParamFallback()
+            runCatching {
+                getJson("getReservations", baseParams + ("includeGuestsDetails" to "true"), allowEmptyResultError = true)
+            }.getOrElse { secondErr ->
+                if (secondErr.isNonRetryableCloudbedsError()) throw secondErr
+                getJson("getReservations", baseParams, allowEmptyResultError = true)
+            }
+        }
+    }
+
+    private fun Throwable.isNonRetryableCloudbedsError(): Boolean =
+        this is CloudbedsHttpException && (isTerminal || httpCode in setOf(401, 403, 429))
 
     suspend fun getReservation(
         reservationId: String,

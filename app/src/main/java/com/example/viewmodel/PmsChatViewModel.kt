@@ -15,6 +15,7 @@ import com.example.data.model.BookingDraft
 import com.example.data.model.KeywordCommandRule
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
+import com.example.data.model.ReservationSearchPage
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 import com.example.data.repository.CloudbedsRepository
@@ -993,22 +994,183 @@ class PmsChatViewModel(
         filter: ReservationSearchFilter,
         introText: String
     ) {
-        repository.searchReservations(filter).fold(
-            onSuccess = { reservations ->
-                cacheReservations(reservations)
-                val summary = if (reservations.isEmpty()) {
-                    "No reservations matched ${filter.describe()}."
-                } else {
-                    "Found ${reservations.size} reservation${if (reservations.size == 1) "" else "s"} matching ${filter.describe()}."
-                }
+        repository.searchReservationsPage(
+            filter = filter,
+            pageNumber = 1,
+            pageSize = ReservationSearchPage.DEFAULT_PAGE_SIZE
+        ).fold(
+            onSuccess = { page ->
+                val uniqueReservations = deduplicateReservations(page.reservations)
+                cacheReservations(uniqueReservations)
+                val summary = formatSearchSummary(
+                    reservations = uniqueReservations,
+                    filter = filter,
+                    page = page
+                )
                 appendAssistantMessage(
                     text = summary.ifBlank { introText },
                     toolBadge = "Cloudbeds · getReservations",
-                    attachment = ChatAttachment.ReservationsList(reservations, filter)
+                    attachment = ChatAttachment.ReservationsList(
+                        reservations = uniqueReservations,
+                        filter = filter,
+                        pageNumber = page.pageNumber,
+                        pageSize = page.pageSize,
+                        scannedCount = page.pageCount,
+                        totalCount = page.totalCount,
+                        hasMorePages = page.hasMorePages,
+                        isLoadingMore = false,
+                        isLocalFilterFallback = page.isLocalFilterFallback
+                    )
                 )
             },
             onFailure = { err -> appendApiError("getReservations", err) }
         )
+    }
+
+    fun loadMoreReservations(messageId: String) {
+        var targetAttachment: ChatAttachment.ReservationsList? = null
+        _uiState.update { state ->
+            val msg = state.messages.firstOrNull { it.id == messageId }
+            val listAttachment = msg?.attachment as? ChatAttachment.ReservationsList
+            if (listAttachment == null || listAttachment.isLoadingMore || !listAttachment.hasMorePages) {
+                state
+            } else {
+                targetAttachment = listAttachment
+                state.copy(
+                    messages = state.messages.map { item ->
+                        if (item.id == messageId) {
+                            item.copy(
+                                attachment = listAttachment.copy(
+                                    isLoadingMore = true,
+                                    loadMoreError = null
+                                )
+                            )
+                        } else {
+                            item
+                        }
+                    }
+                )
+            }
+        }
+        val current = targetAttachment ?: return
+        val nextPage = current.pageNumber + 1
+
+        viewModelScope.launch {
+            repository.searchReservationsPage(
+                filter = current.filter,
+                pageNumber = nextPage,
+                pageSize = current.pageSize
+            ).fold(
+                onSuccess = { page ->
+                    _uiState.update { state ->
+                        val latest = state.messages.firstOrNull { it.id == messageId }
+                            ?.attachment as? ChatAttachment.ReservationsList ?: return@update state
+                        // A later page may repeat a reservation whose balance was refreshed
+                        // while the page was loading. Keep the current card and cache for duplicates.
+                        val merged = mergeUniqueReservations(latest.reservations, page.reservations)
+                        val newlyLoaded = merged.drop(latest.reservations.size)
+                        val refreshedCache = (newlyLoaded + state.recentReservations)
+                            .distinctBy { it.reservationId }
+                            .take(25)
+                        state.copy(
+                            recentReservations = refreshedCache,
+                            messages = state.messages.map { item ->
+                                if (item.id != messageId) {
+                                    item
+                                } else {
+                                    val effectiveTotal = page.totalCount ?: latest.totalCount
+                                    val isFallback = latest.isLocalFilterFallback || page.isLocalFilterFallback
+                                    val newScanned = latest.scannedCount + page.pageCount
+                                    val hasMore = page.hasMorePages &&
+                                        (isFallback || effectiveTotal == null || merged.size < effectiveTotal)
+                                    item.copy(
+                                        attachment = latest.copy(
+                                            reservations = merged,
+                                            pageNumber = page.pageNumber,
+                                            scannedCount = newScanned,
+                                            totalCount = effectiveTotal,
+                                            hasMorePages = hasMore,
+                                            isLoadingMore = false,
+                                            isLocalFilterFallback = isFallback,
+                                            loadMoreError = null
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    val errMsg = "Unable to load more reservations. Please try again."
+                    _uiState.update { state ->
+                        state.copy(
+                            messages = state.messages.map { item ->
+                                if (item.id != messageId) {
+                                    item
+                                } else {
+                                    val latest = item.attachment as? ChatAttachment.ReservationsList ?: current
+                                    item.copy(
+                                        attachment = latest.copy(
+                                            isLoadingMore = false,
+                                            loadMoreError = errMsg
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    private fun deduplicateReservations(items: List<ReservationSummary>): List<ReservationSummary> {
+        val seen = HashSet<String>(items.size)
+        return items.filter { res ->
+            res.reservationId.isBlank() || seen.add(res.reservationId)
+        }
+    }
+
+    private fun mergeUniqueReservations(
+        existing: List<ReservationSummary>,
+        incoming: List<ReservationSummary>
+    ): List<ReservationSummary> {
+        val seen = HashSet<String>(existing.size + incoming.size)
+        existing.forEach { res ->
+            if (res.reservationId.isNotBlank()) seen.add(res.reservationId)
+        }
+        val appended = incoming.filter { res ->
+            res.reservationId.isBlank() || seen.add(res.reservationId)
+        }
+        return existing + appended
+    }
+
+    private fun formatSearchSummary(
+        reservations: List<ReservationSummary>,
+        filter: ReservationSearchFilter,
+        page: ReservationSearchPage
+    ): String {
+        val filterDesc = filter.describe()
+        return when {
+            reservations.isEmpty() && page.hasMorePages -> {
+                val scannedLabel = page.totalCount?.let { "${page.pageCount} of $it" } ?: "${page.pageCount}"
+                "No matches found in the first $scannedLabel reservations for $filterDesc. More pages exist — tap Load More to scan the next page or filter by date range."
+            }
+            reservations.isEmpty() -> {
+                "No reservations matched $filterDesc."
+            }
+            page.isLocalFilterFallback && page.hasMorePages -> {
+                val scannedLabel = page.totalCount?.let { "${page.pageCount} of $it" } ?: "${page.pageCount}"
+                "Found ${reservations.size} reservation${if (reservations.size == 1) "" else "s"} in the first $scannedLabel scanned for $filterDesc. More pages remain."
+            }
+            page.totalCount != null && !page.isLocalFilterFallback && page.totalCount > reservations.size -> {
+                "Showing ${reservations.size} of ${page.totalCount} reservations matching $filterDesc."
+            }
+            else -> {
+                "Found ${reservations.size} reservation${if (reservations.size == 1) "" else "s"} matching $filterDesc."
+            }
+        }
     }
 
     fun startGuidedBooking() {
