@@ -67,7 +67,6 @@ data class BedDeskActionPlan(
     val draftCheckInDate: String = "",
     val draftCheckOutDate: String = "",
     val draftAdults: Int? = null,
-    val draftChildren: Int? = null,
     val draftNights: Int? = null,
     val draftBedPreference: String = "",
     val draftRoomTypeName: String = "",
@@ -86,7 +85,6 @@ data class BedDeskActionPlan(
     val paymentDescription: String = "",
     val paymentIsDeposit: Boolean = false,
     val mcpToolName: String = "",
-    val mcpToolArgsJson: String = "",
     val sentiment: String = "neutral"
 )
 

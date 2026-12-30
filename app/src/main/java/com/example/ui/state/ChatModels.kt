@@ -8,6 +8,7 @@ import com.example.data.model.FolioTransaction
 import com.example.data.model.PaymentReceipt
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
+import com.example.data.model.ReservationSearchPage
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 
@@ -19,7 +20,15 @@ enum class MessageSender {
 sealed interface ChatAttachment {
     data class ReservationsList(
         val reservations: List<ReservationSummary>,
-        val filter: ReservationSearchFilter
+        val filter: ReservationSearchFilter,
+        val pageNumber: Int = 1,
+        val pageSize: Int = ReservationSearchPage.DEFAULT_PAGE_SIZE,
+        val scannedCount: Int = reservations.size,
+        val totalCount: Int? = null,
+        val hasMorePages: Boolean = false,
+        val isLoadingMore: Boolean = false,
+        val isLocalFilterFallback: Boolean = false,
+        val loadMoreError: String? = null
     ) : ChatAttachment
 
     data class ReservationDetail(

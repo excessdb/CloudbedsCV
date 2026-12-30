@@ -426,6 +426,23 @@ private class RecordingCloudbedsRepository(
         return Result.success(filtered)
     }
 
+    override suspend fun searchReservationsPage(
+        filter: ReservationSearchFilter,
+        pageNumber: Int,
+        pageSize: Int
+    ): Result<com.example.data.model.ReservationSearchPage> {
+        return searchReservations(filter).map { list ->
+            com.example.data.model.ReservationSearchPage(
+                reservations = list,
+                pageNumber = pageNumber,
+                pageSize = pageSize,
+                pageCount = list.size,
+                totalCount = list.size,
+                isLocalFilterFallback = false
+            )
+        }
+    }
+
     override suspend fun getRoomTypes(startDate: String?, endDate: String?): Result<List<RoomTypeInfo>> {
         if (failRoomTypesOnce) {
             failRoomTypesOnce = false
@@ -529,8 +546,7 @@ private class RecordingCloudbedsRepository(
                 currency = "USD",
                 paymentType = paymentType,
                 isDeposit = isDeposit,
-                note = description.orEmpty(),
-                statusMessage = "Posted"
+                note = description.orEmpty()
             )
         )
     }
