@@ -157,8 +157,7 @@ class AccessibleFormFieldsRobolectricTest {
         composeTestRule.onNodeWithTag("booking_last_name_input").performScrollTo().assert(hasErrorSemantics())
         composeTestRule.onNodeWithTag("booking_email_input").performScrollTo().assert(hasErrorSemantics())
         composeTestRule.onNodeWithTag("booking_phone_input").performScrollTo().assert(hasErrorSemantics())
-        composeTestRule.onNodeWithTag("booking_date_checkin_input").performScrollTo().assert(hasErrorSemantics())
-        composeTestRule.onNodeWithTag("booking_date_checkout_input").performScrollTo().assert(hasErrorSemantics())
+        composeTestRule.onNodeWithTag("booking_stay_dates_error").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("booking_room_type_error").performScrollTo().assertIsDisplayed()
 
         // Fill valid details using phone only (aligned with BookingDraft.isGuestComplete)
@@ -172,50 +171,39 @@ class AccessibleFormFieldsRobolectricTest {
         composeTestRule.onNodeWithTag("booking_email_input").assert(hasNoErrorSemantics())
         composeTestRule.onNodeWithTag("booking_phone_input").assert(hasNoErrorSemantics())
 
-        // Pick reversed dates via Material 3 calendar picker (day 25 -> day 22)
-        composeTestRule.onNodeWithTag("booking_date_checkin_picker_button").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText(" 25,", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("booking_date_checkout_picker_button").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText(" 22,", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
-
+        composeTestRule.onNodeWithTag("booking_stay_preset_tomorrow").performScrollTo().performClick()
         composeTestRule.onNodeWithText("Deluxe King").performScrollTo().performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("booking_stay_dates_error").assertDoesNotExist()
 
-        // Date ordering error blocks submission and exposes error semantics
-        assertEquals(null, submittedDraft)
-        composeTestRule.onNodeWithTag("booking_date_checkout_input").performScrollTo().assert(hasErrorSemantics())
-        createBtn.performScrollTo().assertIsNotEnabled()
-
-        // Fix check-out date via calendar picker (day 28) and submit
-        composeTestRule.onNodeWithTag("booking_date_checkout_picker_button").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText(" 28,", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("booking_date_checkout_input").assert(hasNoErrorSemantics())
-
-        createBtn.performScrollTo().assertIsEnabled().performClick()
+        createBtn.performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
         assertTrue(submittedDraft != null)
         assertEquals("Devon", submittedDraft?.guestFirstName)
         assertEquals("+1 555-0199", submittedDraft?.guestPhone)
+        assertTrue(submittedDraft!!.checkOutDate > submittedDraft!!.checkInDate)
     }
 
     @Test
     fun `process payment sheet validates blank and zero amounts on submit and clears errors on edit`() {
         var submitted = false
+        val reservation = ReservationSummary(
+            reservationId = "RES-101",
+            guestName = "Maria Lopez",
+            status = ReservationStatus.CONFIRMED,
+            checkInDate = "2026-11-16",
+            checkOutDate = "2026-11-19",
+            roomTypeName = "Deluxe King",
+            totalAmount = 540.0,
+            balanceDue = 0.0,
+            currency = "USD"
+        )
         composeTestRule.setContent {
             BedDeskTheme {
                 ProcessPaymentSheet(
                     reservation = null,
+                    recentReservations = listOf(reservation),
                     onDismiss = {},
                     onSubmitPayment = { _, _, _, _, _ -> submitted = true }
                 )
@@ -225,29 +213,24 @@ class AccessibleFormFieldsRobolectricTest {
 
         composeTestRule.onNodeWithTag("payment_required_legend").assertIsDisplayed()
         val submitBtn = composeTestRule.onNodeWithTag("submit_payment_button")
-        submitBtn.performScrollTo().assertIsEnabled().performClick()
-        composeTestRule.waitForIdle()
-
+        submitBtn.performScrollTo().assertIsNotEnabled()
         assertFalse(submitted)
-        composeTestRule.onNodeWithTag("payment_error_summary").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("payment_reservation_id_input").performScrollTo().assert(hasErrorSemantics())
-        composeTestRule.onNodeWithTag("payment_amount_input").performScrollTo().assert(hasErrorSemantics())
 
-        composeTestRule.onNodeWithTag("payment_reservation_id_input").performScrollTo().performTextInput("RES-101")
+        composeTestRule.onNodeWithTag("payment_reservation_option_RES-101").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("payment_selected_guest_banner").assertIsDisplayed()
+
         composeTestRule.onNodeWithTag("payment_amount_input").performScrollTo().performTextInput("0")
-        submitBtn.performScrollTo().performClick()
         composeTestRule.waitForIdle()
-
+        submitBtn.performScrollTo().assertIsNotEnabled()
         assertFalse(submitted)
-        composeTestRule.onNodeWithTag("payment_reservation_id_input").performScrollTo().assert(hasNoErrorSemantics())
-        composeTestRule.onNodeWithTag("payment_amount_input").performScrollTo().assert(hasErrorSemantics())
 
         composeTestRule.onNodeWithTag("payment_amount_input").performScrollTo().performTextClearance()
         composeTestRule.onNodeWithTag("payment_amount_input").performTextInput("140.00")
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("payment_amount_input").assert(hasNoErrorSemantics())
 
-        submitBtn.performScrollTo().performClick()
+        submitBtn.performScrollTo().assertIsEnabled().performClick()
         composeTestRule.waitForIdle()
         assertTrue(submitted)
     }
@@ -265,35 +248,14 @@ class AccessibleFormFieldsRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("search_date_from_picker_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText(" 25,", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("search_date_to_picker_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText(" 20,", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
-
-        assertEquals(null, lastFilter)
-        composeTestRule.onNodeWithTag("search_date_to_input").performScrollTo().assert(hasErrorSemantics())
-        composeTestRule.onNodeWithTag("execute_search_button").performScrollTo().assertIsNotEnabled()
-
-        composeTestRule.onNodeWithTag("search_date_to_picker_button").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText(" 25,", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("search_date_to_input").assert(hasNoErrorSemantics())
-        composeTestRule.onNodeWithTag("execute_search_button").performScrollTo().assertIsEnabled().performClick()
+        composeTestRule.onNodeWithTag("search_checkin_date_range_field").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("search_checkin_preset_tonight").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("execute_search_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
         assertTrue(lastFilter != null)
-        assertTrue(lastFilter!!.checkInFrom.endsWith("-25"))
-        assertEquals(lastFilter!!.checkInFrom, lastFilter!!.checkInTo)
+        assertTrue(lastFilter!!.checkInFrom.isNotBlank())
+        assertTrue(lastFilter!!.checkInTo >= lastFilter!!.checkInFrom)
     }
 
     @Test
@@ -307,7 +269,7 @@ class AccessibleFormFieldsRobolectricTest {
             guestEmail = "maria@example.com",
             status = ReservationStatus.CONFIRMED,
             checkInDate = "2026-11-16",
-            checkOutDate = "2026-11-19",
+            checkOutDate = "2026-11-16",
             roomTypeName = "Deluxe King"
         )
         composeTestRule.setContent {
@@ -321,23 +283,11 @@ class AccessibleFormFieldsRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("edit_date_checkout_picker_button").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("November 16, 2026", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
-
-        assertFalse(saved)
-        composeTestRule.onNodeWithTag("edit_date_checkout_input").performScrollTo().assert(hasErrorSemantics())
         composeTestRule.onNodeWithTag("save_reservation_edit_button").performScrollTo().assertIsNotEnabled()
+        assertFalse(saved)
 
-        composeTestRule.onNodeWithTag("edit_date_checkout_picker_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("edit_stay_preset_tomorrow").performScrollTo().performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("November 20, 2026", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("edit_date_checkout_input").assert(hasNoErrorSemantics())
         composeTestRule.onNodeWithTag("save_reservation_edit_button").performScrollTo().assertIsEnabled().performClick()
         composeTestRule.waitForIdle()
 

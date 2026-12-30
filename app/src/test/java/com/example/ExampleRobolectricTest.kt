@@ -33,6 +33,9 @@ import androidx.compose.ui.test.assertRangeInfoEquals
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -51,10 +54,12 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.example.ai.BedDeskActionPlan
 import com.example.ai.BedDeskAiOrchestrator
 import com.example.ai.PmsIntent
-import com.example.data.PmsDateUtils
 import com.example.data.model.AdminAutomationSettings
 import com.example.data.model.AdminSettingsStore
 import com.example.data.model.AssistantTone
@@ -71,13 +76,13 @@ import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomSubstitutionPolicy
 import com.example.data.model.RoomTypeInfo
+import com.example.data.remote.CloudbedsApiClient
 import com.example.data.repository.CloudbedsRepository
 import com.example.ui.components.BookingFieldRow
 import com.example.ui.components.EditReservationSheet
 import com.example.ui.components.GuidedBookingEditorSheet
 import com.example.ui.components.OperationsSummaryDashboard
 import com.example.ui.components.ReservationCard
-import com.example.ui.components.SearchReservationsSheet
 import com.example.ui.state.LocalRecompositionTracker
 import com.example.ui.screens.PmsChatScreen
 import com.example.ui.state.ActiveSheet
@@ -94,7 +99,14 @@ import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -221,7 +233,7 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("reservation_confirmation_dialog").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("payment_reservation_id_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("payment_selected_guest_banner").assertIsDisplayed()
         composeTestRule.onNodeWithTag("payment_amount_input").assertIsDisplayed()
         assertEquals(ReservationStatus.CHECKED_IN, fakeRepo.reservations.first { it.reservationId == "RES-102" }.status)
     }
@@ -313,6 +325,39 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithTag("reservation_confirmation_dialog").assertDoesNotExist()
         assertEquals(ReservationStatus.CANCELED, fakeRepo.reservations.first { it.reservationId == "RES-101" }.status)
+    }
+
+    @Test
+    fun `edit reservation sheet will not save a reversed or impossible stay range`() {
+        var reservation by mutableStateOf(
+            ReservationSummary(
+                reservationId = "RES-201",
+                guestName = "Maria Lopez",
+                guestFirstName = "Maria",
+                guestLastName = "Lopez",
+                checkInDate = "2026-11-19",
+                checkOutDate = "2026-11-16"
+            )
+        )
+        composeTestRule.setContent {
+            BedDeskTheme {
+                EditReservationSheet(
+                    reservation = reservation,
+                    onDismiss = {},
+                    onSave = { _, _, _, _, _, _, _, _ -> }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("save_reservation_edit_button").performScrollTo().assertIsNotEnabled()
+
+        reservation = reservation.copy(
+            reservationId = "RES-202",
+            checkInDate = "2026-02-30",
+            checkOutDate = "2026-03-02"
+        )
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("save_reservation_edit_button").performScrollTo().assertIsNotEnabled()
     }
 
     @Test
@@ -963,7 +1008,7 @@ class ExampleRobolectricTest {
             .assertHasNoClickAction()
 
         // Booking draft pill is displayed, clickable, and opens the booking editor sheet
-        composeTestRule.onNodeWithText("Booking Draft (1/4)")
+        composeTestRule.onNodeWithText("Booking Draft (0/3 required)")
             .performScrollTo()
             .assertIsDisplayed()
             .assertHasClickAction()
@@ -982,7 +1027,7 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithContentDescription(clearBookingCd).performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Booking Draft (1/4)").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Booking Draft (0/3 required)").assertDoesNotExist()
     }
 
     @Test
@@ -1102,6 +1147,47 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `CloudbedsApiClient getRoomTypes strips HTML tags and collapses whitespace`() = runBlocking {
+        val payload = """
+            {
+              "success": true,
+              "data": [
+                {
+                  "roomTypeID": "RT-HTML-1",
+                  "roomTypeName": "Oceanfront Suite",
+                  "roomTypeDescription": "<div><p>Bright   <b>King</b>   suite</p><br/><span>with\t\npanoramic   views.</span></div>",
+                  "maxGuests": 3,
+                  "roomsAvailable": 2,
+                  "roomRate": 325.0
+                }
+              ]
+            }
+        """.trimIndent()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(payload.toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_html_test_token" }
+        )
+
+        val result = apiClient.getRoomTypes(propertyId = "177810")
+        assertTrue(result.isSuccess)
+        val rooms = result.getOrThrow()
+        assertEquals(1, rooms.size)
+        assertEquals("Bright King suite with panoramic views.", rooms.first().description)
+    }
+
+    @Test
     fun `dashboard KPI tiles filter queues, display balance badges, open payment sheet, and trigger check-out`() {
         val fakeRepo = FakeCloudbedsRepository()
         val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
@@ -1144,7 +1230,11 @@ class ExampleRobolectricTest {
         // Tap Pay on unpaid departure opens ProcessPaymentSheet prefilled with reservation
         composeTestRule.onNodeWithTag("dashboard_pay_btn_RES-103").performScrollTo().performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("payment_reservation_id_input").assertTextContains("RES-103")
+        composeTestRule.onNodeWithTag("payment_selected_guest_banner").assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("#RES-103", substring = true) and hasAnyAncestor(hasTestTag("payment_selected_guest_banner")),
+            useUnmergedTree = true
+        ).assertIsDisplayed()
         composeTestRule.onNodeWithTag("payment_amount_input").assertTextContains("240.00")
 
         // Close sheet and tap Check Out on departing guest
@@ -1292,24 +1382,16 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithText("Last Name").assertIsDisplayed()
         composeTestRule.onNodeWithText("Guest Email").assertIsDisplayed()
         composeTestRule.onNodeWithText("Guest Phone").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Check-in").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Check-out").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Stay Dates").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("edit_stay_date_range_field").assertIsDisplayed()
         composeTestRule.onNodeWithText("First Name *").assertDoesNotExist()
-        composeTestRule.onNodeWithText("Check-in *").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Stay Dates *").assertDoesNotExist()
 
         composeTestRule.onNodeWithText("First Name").performTextReplacement("Elena")
         composeTestRule.onNodeWithText("Last Name").performTextReplacement("Vega")
         composeTestRule.onNodeWithText("Guest Email").performTextReplacement("elena@example.com")
         composeTestRule.onNodeWithText("Guest Phone").performTextReplacement("+1-555-0199")
-        composeTestRule.onNodeWithTag("edit_date_checkin_picker_button").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("November 18, 2026", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("edit_date_checkout_picker_button").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("November 22, 2026", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
+        composeTestRule.onNodeWithTag("edit_stay_preset_tomorrow").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("save_reservation_edit_button").performScrollTo().performClick()
@@ -1319,8 +1401,9 @@ class ExampleRobolectricTest {
         assertEquals("Vega", savedLastName)
         assertEquals("elena@example.com", savedEmail)
         assertEquals("+1-555-0199", savedPhone)
-        assertEquals("2026-11-18", savedStartDate)
-        assertEquals("2026-11-22", savedEndDate)
+        assertTrue(!savedStartDate.isNullOrBlank())
+        assertTrue(!savedEndDate.isNullOrBlank())
+        assertTrue(savedEndDate!! > savedStartDate!!)
 
         composeTestRule.onNodeWithContentDescription("Close panel").performScrollTo().performClick()
         composeTestRule.waitForIdle()
@@ -1369,27 +1452,19 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithText("New Reservation Details").assertIsDisplayed()
         composeTestRule.onNodeWithText("First Name *").assertIsDisplayed()
         composeTestRule.onNodeWithText("Last Name *").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Guest Contact * (Email or Phone required)").assertIsDisplayed()
         composeTestRule.onNodeWithText("Guest Email").assertIsDisplayed()
         composeTestRule.onNodeWithText("Guest Phone").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Check-in *").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Check-out *").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Check-in").assertDoesNotExist()
-        composeTestRule.onNodeWithText("Check-out").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Stay Dates *").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("booking_stay_date_range_field").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Check-in (YYYY-MM-DD)").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Check-out (YYYY-MM-DD)").assertDoesNotExist()
 
         composeTestRule.onNodeWithText("First Name *").performTextInput("Devon")
         composeTestRule.onNodeWithText("Last Name *").performTextInput("Brooks")
         composeTestRule.onNodeWithText("Guest Email").performTextInput("devon@example.com")
         composeTestRule.onNodeWithText("Guest Phone").performTextInput("+1-555-0144")
-        composeTestRule.onNodeWithTag("booking_date_checkin_picker_button").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText(" 22,", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("booking_date_checkout_picker_button").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText(" 25,", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("booking_stay_preset_tomorrow").performScrollTo().performClick()
         composeTestRule.onNodeWithText("Deluxe King").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
@@ -1399,10 +1474,9 @@ class ExampleRobolectricTest {
         assertEquals("Brooks", savedDraft?.guestLastName)
         assertEquals("devon@example.com", savedDraft?.guestEmail)
         assertEquals("+1-555-0144", savedDraft?.guestPhone)
-        assertTrue(PmsDateUtils.isValidIsoDate(savedDraft?.checkInDate.orEmpty()))
-        assertTrue(PmsDateUtils.isValidIsoDate(savedDraft?.checkOutDate.orEmpty()))
-        assertTrue(savedDraft?.checkInDate?.endsWith("-22") == true)
-        assertTrue(savedDraft?.checkOutDate?.endsWith("-25") == true)
+        assertTrue(!savedDraft?.checkInDate.isNullOrBlank())
+        assertTrue(!savedDraft?.checkOutDate.isNullOrBlank())
+        assertTrue(savedDraft!!.checkOutDate > savedDraft!!.checkInDate)
 
         composeTestRule.onNodeWithTag("sheet_create_booking_button").performScrollTo().assertIsEnabled()
         composeTestRule.onNodeWithTag("sheet_create_booking_button").performClick()
@@ -1791,220 +1865,6 @@ class ExampleRobolectricTest {
         assertEquals("Fallback assistant reply.", finalMessage.text)
         assertFalse(finalMessage.isStreaming)
         assertEquals(StreamingReplyState(), viewModel.streamingReplyState.value)
-    }
-
-    @Test
-    fun `search reservations sheet calendar picker populates dates clears filters and blocks reversed range`() {
-        var submittedFilter: ReservationSearchFilter? = null
-
-        composeTestRule.setContent {
-            BedDeskTheme {
-                SearchReservationsSheet(
-                    onDismiss = {},
-                    onSearch = { submittedFilter = it }
-                )
-            }
-        }
-        composeTestRule.waitForIdle()
-
-        // Blank bounds are valid
-        composeTestRule.onNodeWithTag("execute_search_button").assertIsEnabled()
-
-        // Open Check-in From calendar picker by tapping the field and pick day 20
-        composeTestRule.onNodeWithTag("search_date_from_input").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("pms_date_picker_dialog").assertIsDisplayed()
-        composeTestRule.onNodeWithText(" 20,", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
-
-        // Single-sided bound is allowed
-        composeTestRule.onNodeWithTag("search_date_from_input").assertTextContains("-20", substring = true)
-        composeTestRule.onNodeWithTag("execute_search_button").assertIsEnabled()
-
-        // Pick an earlier Check-in To date (day 15) via the CalendarMonth icon button
-        composeTestRule.onNodeWithTag("search_date_to_picker_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("pms_date_picker_dialog").assertIsDisplayed()
-        composeTestRule.onNodeWithText(" 15,", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
-
-        // Reversed search range shows inline error and disables search submission
-        composeTestRule.onNodeWithTag("search_date_error_text").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("execute_search_button").assertIsNotEnabled()
-
-        // Clear dates restores valid empty filter
-        composeTestRule.onNodeWithTag("search_clear_dates_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("search_date_error_text").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("execute_search_button").assertIsEnabled()
-
-        // Select a valid range (day 15 to day 20) and submit
-        composeTestRule.onNodeWithTag("search_date_from_picker_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText(" 15,", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("search_date_to_picker_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText(" 20,", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("execute_search_button").assertIsEnabled().performClick()
-        composeTestRule.waitForIdle()
-
-        val filter = submittedFilter
-        assertNotNull(filter)
-        assertTrue(PmsDateUtils.isValidIsoDate(filter!!.checkInFrom))
-        assertTrue(PmsDateUtils.isValidIsoDate(filter.checkInTo))
-        assertTrue(filter.checkInFrom.endsWith("-15"))
-        assertTrue(filter.checkInTo.endsWith("-20"))
-    }
-
-    @Test
-    fun `edit reservation sheet handles malformed dates safely and blocks reversed stay range`() {
-        var savedStart: String? = null
-        var savedEnd: String? = null
-        val reservation = ReservationSummary(
-            reservationId = "RES-201",
-            guestName = "Maria Lopez",
-            guestFirstName = "Maria",
-            guestLastName = "Lopez",
-            checkInDate = "2026-11-16",
-            checkOutDate = "2026-11-19"
-        )
-
-        composeTestRule.setContent {
-            BedDeskTheme {
-                EditReservationSheet(
-                    reservation = reservation,
-                    onDismiss = {},
-                    onSave = { _, _, _, _, _, start, end, _ ->
-                        savedStart = start
-                        savedEnd = end
-                    }
-                )
-            }
-        }
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("edit_date_checkin_input").assertTextContains("2026-11-16")
-        composeTestRule.onNodeWithTag("edit_date_checkout_input").assertTextContains("2026-11-19")
-        composeTestRule.onNodeWithTag("save_reservation_edit_button").performScrollTo().assertIsEnabled()
-
-        // Pick check-out before check-in (2026-11-15) -> shows error and disables Save
-        composeTestRule.onNodeWithTag("edit_date_checkout_picker_button").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("November 15, 2026", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("edit_date_checkout_input").assertTextContains("2026-11-15")
-        composeTestRule.onNodeWithTag("edit_date_error_text").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("save_reservation_edit_button").performScrollTo().assertIsNotEnabled()
-
-        // Pick valid check-out (2026-11-20) -> enables Save and passes ISO dates
-        composeTestRule.onNodeWithTag("edit_date_checkout_picker_button").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("November 20, 2026", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("save_reservation_edit_button").performScrollTo().assertIsEnabled().performClick()
-        composeTestRule.waitForIdle()
-
-        assertEquals("2026-11-16", savedStart)
-        assertEquals("2026-11-20", savedEnd)
-    }
-
-    @Test
-    fun `edit reservation sheet opens picker safely when stored date is malformed`() {
-        val malformedReservation = ReservationSummary(
-            reservationId = "RES-BAD",
-            guestName = "Sam Patel",
-            guestFirstName = "Sam",
-            guestLastName = "Patel",
-            checkInDate = "2026-02-30",
-            checkOutDate = "2026-03-02"
-        )
-
-        composeTestRule.setContent {
-            BedDeskTheme {
-                EditReservationSheet(
-                    reservation = malformedReservation,
-                    onDismiss = {},
-                    onSave = { _, _, _, _, _, _, _, _ -> }
-                )
-            }
-        }
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("edit_date_error_text").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("save_reservation_edit_button").performScrollTo().assertIsNotEnabled()
-
-        composeTestRule.onNodeWithTag("edit_date_checkin_picker_button").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("pms_date_picker_dialog").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("date_picker_cancel_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("pms_date_picker_dialog").assertDoesNotExist()
-    }
-
-    @Test
-    fun `guided booking editor sheet picks dates via calendar and blocks reversed ranges`() {
-        var submittedDraft: BookingDraft? = null
-        val draft = BookingDraft(
-            guestFirstName = "Devon",
-            guestLastName = "Brooks",
-            guestEmail = "devon@example.com",
-            checkInDate = "2026-11-20",
-            checkOutDate = "2026-11-23",
-            roomTypeId = "RT-KING",
-            roomTypeName = "Deluxe King"
-        )
-
-        composeTestRule.setContent {
-            BedDeskTheme {
-                GuidedBookingEditorSheet(
-                    initialDraft = draft,
-                    roomTypes = listOf(RoomTypeInfo("RT-KING", "Deluxe King", 2, 4, 189.0)),
-                    ratePlans = emptyList(),
-                    onDismiss = {},
-                    onSaveDraft = {},
-                    onSubmitBooking = { submittedDraft = it }
-                )
-            }
-        }
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("sheet_create_booking_button").performScrollTo().assertIsEnabled()
-
-        // Pick check-out earlier than check-in (2026-11-18)
-        composeTestRule.onNodeWithTag("booking_date_checkout_input").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("November 18, 2026", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("booking_date_error_text").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("sheet_create_booking_button").performScrollTo().assertIsNotEnabled()
-
-        // Pick valid check-out (2026-11-24) and submit
-        composeTestRule.onNodeWithTag("booking_date_checkout_picker_button").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("November 24, 2026", substring = true).performClick()
-        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("sheet_create_booking_button").performScrollTo().assertIsEnabled().performClick()
-        composeTestRule.waitForIdle()
-
-        assertNotNull(submittedDraft)
-        assertEquals("2026-11-20", submittedDraft!!.checkInDate)
-        assertEquals("2026-11-24", submittedDraft!!.checkOutDate)
     }
 
     @Test

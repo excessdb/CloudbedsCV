@@ -18,6 +18,9 @@ import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 import com.example.data.repository.CloudbedsRepository
+import com.example.ui.state.PendingActionStatus
+import com.example.ui.state.PendingPmsAction
+import com.example.ui.state.ErrorRecoveryAction
 import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.MessageSender
@@ -79,14 +82,13 @@ class PmsChatViewModelTest {
         val filter = ReservationSearchFilter(guestName = "Lopez")
         viewModel.searchReservations(filter)
 
-        // Synchronous pre-launch steps execute before coroutine body runs
-        assertNull(viewModel.uiState.value.activeSheet)
-        assertEquals(MessageSender.USER, viewModel.uiState.value.messages.last().sender)
-        assertEquals("Search reservations (${filter.describe()})", viewModel.uiState.value.messages.last().text)
+        // SearchReservationsSheet stays open while submitting and closes only on success
+        assertEquals(ActiveSheet.SearchReservations, viewModel.uiState.value.activeSheet)
 
-        // Start coroutine so isProcessing becomes true and suspends on searchGate
+        // Start coroutine so isProcessing and isSheetSubmitting become true and suspend on searchGate
         runCurrent()
         assertTrue(viewModel.uiState.value.isProcessing)
+        assertTrue(viewModel.uiState.value.isSheetSubmitting)
 
         // Overlapping direct actions must be ignored while isProcessing is true
         viewModel.openSheet(ActiveSheet.ConnectionStatus)
@@ -117,11 +119,17 @@ class PmsChatViewModelTest {
         assertEquals(0, repo.processPaymentCalls)
         assertEquals(0, repo.createReservationCalls)
 
-        // Complete search and verify isProcessing resets to false
+        // Complete search and verify isProcessing resets to false and sheet closes on success
         searchGate.complete(Result.success(listOf(repo.confirmedReservation)))
         advanceUntilIdle()
 
         assertFalse(viewModel.uiState.value.isProcessing)
+        assertFalse(viewModel.uiState.value.isSheetSubmitting)
+        // Finishing the search must not close a different sheet opened in the meantime
+        assertEquals(ActiveSheet.ConnectionStatus, viewModel.uiState.value.activeSheet)
+        assertTrue(viewModel.uiState.value.messages.any {
+            it.sender == MessageSender.USER && it.text == "Search reservations (${filter.describe()})"
+        })
         val lastMessage = viewModel.uiState.value.messages.last()
         assertEquals("Reservation Search", lastMessage.toolBadge)
         assertTrue(lastMessage.attachment is ChatAttachment.ReservationsList)
@@ -346,6 +354,103 @@ class PmsChatViewModelTest {
         val errNotice = viewModel.uiState.value.messages.last().attachment as ChatAttachment.ErrorNotice
         assertEquals("Could not load daily summary", errNotice.title)
         assertTrue(errNotice.technicalDetails.orEmpty().contains("getDashboard"))
+    }
+
+    @Test
+    fun `retrying a failed write asks for confirmation before sending it again`() = runTest(testDispatcher) {
+        val repo = TestCloudbedsRepository(
+            apiKeyConfigured = false,
+            processPaymentHandler = { Result.failure(IllegalStateException("Card declined")) }
+        )
+        repo.failCheckIn = true
+        val viewModel = PmsChatViewModel(repo, StubAiOrchestrator())
+        advanceUntilIdle()
+
+        fun lastError() = viewModel.uiState.value.messages.last().attachment as ChatAttachment.ErrorNotice
+
+        viewModel.processPayment("RES-101", 50.0, "cash", null, false)
+        advanceUntilIdle()
+        viewModel.retryErrorAction(lastError().retryAction!!)
+        advanceUntilIdle()
+        assertEquals(1, repo.processPaymentCalls)
+        val payment = viewModel.uiState.value.pendingAction as PendingPmsAction.ProcessPayment
+        viewModel.confirmPendingAction(payment.actionId)
+        advanceUntilIdle()
+        assertEquals(2, repo.processPaymentCalls)
+
+        viewModel.checkInReservation("RES-101")
+        advanceUntilIdle()
+        viewModel.retryErrorAction(lastError().retryAction!!)
+        advanceUntilIdle()
+        assertEquals(1, repo.checkInCalls)
+        assertTrue(viewModel.uiState.value.pendingAction is PendingPmsAction.CheckIn)
+    }
+
+    @Test
+    fun `payment with an unknown outcome offers a balance check instead of a resubmit`() = runTest(testDispatcher) {
+        val repo = TestCloudbedsRepository(
+            apiKeyConfigured = false,
+            processPaymentHandler = {
+                Result.failure(IllegalStateException("Cloudbeds postPayment failed (HTTP 504): timeout"))
+            }
+        )
+        val viewModel = PmsChatViewModel(repo, StubAiOrchestrator())
+        advanceUntilIdle()
+
+        viewModel.openSheet(ActiveSheet.ProcessPayment(repo.confirmedReservation))
+        viewModel.processPayment("RES-101", 50.0, "cash", null, false)
+        advanceUntilIdle()
+
+        // The sheet closes so its button cannot post the same charge again
+        assertNull(viewModel.uiState.value.activeSheet)
+        assertNull(viewModel.uiState.value.sheetError)
+        val notice = viewModel.uiState.value.messages.last().attachment as ChatAttachment.ErrorNotice
+        assertEquals("Payment status unknown", notice.title)
+        assertEquals(ErrorRecoveryAction.RetryGetReservation("RES-101"), notice.retryAction)
+        assertEquals("Check balance", notice.retryLabel)
+    }
+
+    @Test
+    fun `direct payment cancels the matching assistant card so it cannot post twice`() = runTest(testDispatcher) {
+        val repo = TestCloudbedsRepository(apiKeyConfigured = false)
+        val viewModel = PmsChatViewModel(repo, PaymentPlanOrchestrator())
+        advanceUntilIdle()
+
+        viewModel.sendUserMessage("Charge RES-101 50 dollars cash")
+        advanceUntilIdle()
+        val staged = viewModel.uiState.value.pendingAction as PendingPmsAction.ProcessPayment
+
+        viewModel.processPayment("RES-101", 50.0, "cash", null, false)
+        advanceUntilIdle()
+        viewModel.confirmPendingAction(staged.actionId)
+        advanceUntilIdle()
+
+        assertEquals(1, repo.processPaymentCalls)
+        assertNull(viewModel.uiState.value.pendingAction)
+        val card = viewModel.uiState.value.messages
+            .mapNotNull { it.attachment as? ChatAttachment.PendingActionConfirmationCard }
+            .single()
+        assertEquals(PendingActionStatus.CANCELED, card.status)
+    }
+
+    private class PaymentPlanOrchestrator : BedDeskAiOrchestrator() {
+        override suspend fun planManagerAction(
+            userMessage: String,
+            recentHistory: List<Pair<String, String>>,
+            property: PropertySummary?,
+            selectedRatePlan: RatePlan?,
+            activeDraft: BookingDraft?,
+            recentReservations: List<ReservationSummary>,
+            adminSettings: AdminAutomationSettings
+        ): Result<BedDeskActionPlan> = Result.success(
+            BedDeskActionPlan(
+                intent = PmsIntent.PROCESS_PAYMENT,
+                assistantMessage = "",
+                reservationId = "RES-101",
+                paymentAmount = 50.0,
+                paymentType = "cash"
+            )
+        )
     }
 
     private class StubAiOrchestrator : BedDeskAiOrchestrator() {

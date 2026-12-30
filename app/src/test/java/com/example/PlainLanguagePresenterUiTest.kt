@@ -7,6 +7,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.BedDeskActionPlan
@@ -21,6 +22,7 @@ import com.example.data.model.PaymentReceipt
 import com.example.data.model.PropertySummary
 import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSummary
+import com.example.data.model.ReservationSearchFilter
 import com.example.data.repository.CloudbedsRepository
 import com.example.ui.screens.PmsChatScreen
 import com.example.ui.theme.BedDeskTheme
@@ -106,14 +108,19 @@ class PlainLanguagePresenterUiTest {
         composeTestRule.waitForIdle()
 
         // Human-readable payment method chips
-        composeTestRule.onNodeWithText("Mastercard").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Credit Card").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Bank Transfer").assertIsDisplayed()
-        composeTestRule.onNodeWithText("American Express").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Mastercard").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Credit Card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Bank Transfer").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("American Express").performScrollTo().assertIsDisplayed()
 
-        composeTestRule.onNodeWithTag("payment_reservation_id_input").performTextInput("48219")
+        composeTestRule.onNodeWithTag("payment_reservation_search_input").performScrollTo().performTextInput("48219")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("payment_live_search_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("payment_reservation_option_48219").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("payment_amount_input").performScrollTo().performTextClearance()
         composeTestRule.onNodeWithTag("payment_amount_input").performTextInput("240.00")
-        composeTestRule.onNodeWithText("Mastercard").performClick()
+        composeTestRule.onNodeWithText("Mastercard").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("submit_payment_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
@@ -256,6 +263,11 @@ private class PresenterFakeRepository(
                 departuresCount = 2,
                 upcomingCheckIns = emptyList()
             )
+        )
+
+    override suspend fun searchReservations(filter: ReservationSearchFilter): Result<List<ReservationSummary>> =
+        Result.success(
+            listOf(ReservationSummary(reservationId = "48219", guestName = "Jordan Blake", balanceDue = 240.0))
         )
 
     override suspend fun processPayment(

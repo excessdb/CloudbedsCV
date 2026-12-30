@@ -229,6 +229,13 @@ data class BookingDraft(
             isRatePlanSelected
         ).count { it }
 
+    val requiredStepsCompletedCount: Int
+        get() = listOf(
+            isGuestComplete,
+            isDatesComplete,
+            isRoomTypeSelected
+        ).count { it }
+
     val isReadyToCreate: Boolean
         get() = isGuestComplete && isDatesComplete && isRoomTypeSelected
 

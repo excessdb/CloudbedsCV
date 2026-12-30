@@ -3,8 +3,7 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -22,21 +21,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -49,22 +48,23 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.error
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -83,31 +83,62 @@ import com.example.data.model.RoomTypeInfo
 import com.example.ui.presenter.HospitalityCopyPresenter
 import com.example.ui.state.FolioSheetState
 import com.example.ui.theme.BedDeskTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private const val PAYMENT_SEARCH_FAILED =
+    "Couldn't search Cloudbeds. Check your connection and try again."
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchReservationsSheet(
+    timezoneId: String? = null,
     onDismiss: () -> Unit,
     onSearch: (ReservationSearchFilter) -> Unit,
-    isProcessing: Boolean = false
+    isProcessing: Boolean = false,
+    errorMessage: String? = null,
+    errorDetails: String? = null,
+    onCheckConnection: () -> Unit = {}
 ) {
-    var guestName by remember { mutableStateOf("") }
-    var reservationId by remember { mutableStateOf("") }
-    var checkInFrom by remember { mutableStateOf("") }
-    var checkInTo by remember { mutableStateOf("") }
-    var checkInFromError by remember { mutableStateOf<String?>(null) }
-    var checkInToError by remember { mutableStateOf<String?>(null) }
-    var status by remember { mutableStateOf("") }
+    var guestName by rememberSaveable { mutableStateOf("") }
+    var reservationId by rememberSaveable { mutableStateOf("") }
+    var checkInFrom by rememberSaveable { mutableStateOf("") }
+    var checkInTo by rememberSaveable { mutableStateOf("") }
+    var checkOutFrom by rememberSaveable { mutableStateOf("") }
+    var checkOutTo by rememberSaveable { mutableStateOf("") }
+    var showCheckOutRange by rememberSaveable { mutableStateOf(false) }
+    var status by rememberSaveable { mutableStateOf("") }
+
+    // The range pickers only produce valid, ordered dates
+    val submitSearch = {
+        onSearch(
+            ReservationSearchFilter(
+                guestName = guestName.trim(),
+                reservationId = reservationId.trim(),
+                checkInFrom = checkInFrom.trim(),
+                checkInTo = checkInTo.trim(),
+                checkOutFrom = checkOutFrom.trim(),
+                checkOutTo = checkOutTo.trim(),
+                status = status
+            )
+        )
+    }
 
     PmsModalSheet(
         title = "Search Cloudbeds Reservations",
         onDismiss = onDismiss,
         verticalSpacing = 12.dp
     ) {
-        FormErrorSummary(
-            errors = listOfNotNull(checkInFromError, checkInToError),
-            modifier = Modifier.testTag("search_error_summary")
-        )
+        if (!errorMessage.isNullOrBlank()) {
+            SheetInlineErrorBanner(
+                title = "Could not search reservations",
+                message = "$errorMessage Your search filters are still here.",
+                technicalDetails = errorDetails,
+                isBusy = isProcessing,
+                onRetry = submitSearch,
+                onCheckConnection = onCheckConnection
+            )
+        }
 
         AccessibleOutlinedTextField(
             value = guestName,
@@ -127,75 +158,83 @@ fun SearchReservationsSheet(
                 .fillMaxWidth()
                 .testTag("search_reservation_id_input")
         )
-        val dateRangeError = PmsDateUtils.validateSearchDateRange(checkInFrom, checkInTo)
-        val isFromError = (checkInFrom.isNotBlank() && !PmsDateUtils.isValidIsoDate(checkInFrom)) ||
-            checkInFromError != null
-        val isToError = (checkInTo.isNotBlank() && !PmsDateUtils.isValidIsoDate(checkInTo)) ||
-            (dateRangeError != null && !isFromError) ||
-            checkInToError != null
+        StayDateRangeField(
+            label = "Check-in Date Range",
+            startDate = checkInFrom,
+            endDate = checkInTo,
+            onRangeSelected = { start, end ->
+                checkInFrom = start
+                checkInTo = end
+            },
+            placeholder = "Any check-in dates",
+            allowSameDay = true,
+            clearable = true,
+            showNights = false,
+            timezoneId = timezoneId,
+            fieldTestTag = "search_checkin_date_range_field",
+            presetTagPrefix = "search_checkin_preset"
+        )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            PmsDatePickerField(
-                value = checkInFrom,
-                onDateSelected = {
-                    checkInFrom = it
-                    if (checkInFromError != null) checkInFromError = null
-                    if (checkInToError != null &&
-                        FormValidation.validateIsoDate(checkInTo, "Check-in To") == null
-                    ) {
-                        checkInToError = null
-                    }
-                },
-                label = "Check-in From",
-                errorText = checkInFromError,
-                semanticError = checkInFromError ?: if (isFromError) dateRangeError else null,
-                isError = isFromError,
-                allowClear = true,
-                initialDisplayedMonthMillis = PmsDateUtils.parseIsoDateToUtcMillis(checkInTo),
-                fieldTestTag = "search_date_from_input",
-                pickerButtonTestTag = "search_date_from_picker_button",
-                modifier = Modifier.weight(1f)
-            )
-            PmsDatePickerField(
-                value = checkInTo,
-                onDateSelected = {
-                    checkInTo = it
-                    if (checkInToError != null) checkInToError = null
-                },
-                label = "Check-in To",
-                errorText = checkInToError,
-                semanticError = checkInToError ?: if (isToError) dateRangeError else null,
-                isError = isToError,
-                allowClear = true,
-                initialDisplayedMonthMillis = PmsDateUtils.parseIsoDateToUtcMillis(checkInFrom),
-                fieldTestTag = "search_date_to_input",
-                pickerButtonTestTag = "search_date_to_picker_button",
-                modifier = Modifier.weight(1f)
-            )
-        }
-        if (dateRangeError != null) {
-            Text(
-                text = dateRangeError,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.testTag("search_date_error_text")
-            )
-        }
-        if (checkInFrom.isNotBlank() || checkInTo.isNotBlank()) {
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { showCheckOutRange = !showCheckOutRange }
+                .testTag("toggle_checkout_date_range")
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(
-                    onClick = {
-                        checkInFrom = ""
-                        checkInTo = ""
-                    },
-                    modifier = Modifier.testTag("search_clear_dates_button")
-                ) {
-                    Text("Clear dates")
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Check-out Date Range (Optional)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    val summary = PmsDateUtils.formatDateRangeLabel(
+                        startIso = checkOutFrom,
+                        endIso = checkOutTo,
+                        showNights = false
+                    )
+                    if (summary.isNotBlank()) {
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
+                Icon(
+                    imageVector = if (showCheckOutRange) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (showCheckOutRange) "Collapse check-out dates" else "Expand check-out dates",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
+        }
+
+        AnimatedVisibility(visible = showCheckOutRange) {
+            StayDateRangeField(
+                label = "Check-out Date Range",
+                startDate = checkOutFrom,
+                endDate = checkOutTo,
+                onRangeSelected = { start, end ->
+                    checkOutFrom = start
+                    checkOutTo = end
+                },
+                placeholder = "Any check-out dates",
+                allowSameDay = true,
+                clearable = true,
+                showNights = false,
+                timezoneId = timezoneId,
+                fieldTestTag = "search_checkout_date_range_field",
+                presetTagPrefix = "search_checkout_preset"
+            )
         }
 
         Text(
@@ -206,59 +245,27 @@ fun SearchReservationsSheet(
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val options = listOf(
                 "" to "All",
-                "confirmed" to "Confirmed",
-                "checked_in" to "Checked In",
-                "checked_out" to "Checked Out",
-                "canceled" to "Canceled"
+                ReservationStatus.CONFIRMED.apiValue to ReservationStatus.CONFIRMED.displayLabel,
+                ReservationStatus.CHECKED_IN.apiValue to ReservationStatus.CHECKED_IN.displayLabel,
+                ReservationStatus.CHECKED_OUT.apiValue to ReservationStatus.CHECKED_OUT.displayLabel,
+                ReservationStatus.PENDING.apiValue to ReservationStatus.PENDING.displayLabel,
+                ReservationStatus.NO_SHOW.apiValue to ReservationStatus.NO_SHOW.displayLabel,
+                ReservationStatus.CANCELED.apiValue to ReservationStatus.CANCELED.displayLabel
             )
             options.forEach { (value, label) ->
                 FilterChip(
                     selected = status == value,
                     onClick = { status = value },
-                    label = { Text(label) }
+                    label = { Text(label) },
+                    modifier = Modifier.testTag("search_status_chip_${value.ifBlank { "all" }}")
                 )
             }
         }
 
         Spacer(modifier = Modifier.height(4.dp))
         Button(
-            onClick = {
-                val fromErr = FormValidation.validateIsoDate(
-                    value = checkInFrom,
-                    fieldName = "Check-in From",
-                    required = false
-                )
-                val toFormatErr = FormValidation.validateIsoDate(
-                    value = checkInTo,
-                    fieldName = "Check-in To",
-                    required = false
-                )
-                val rangeErr = if (fromErr == null && toFormatErr == null) {
-                    FormValidation.validateDateRange(
-                        startDate = checkInFrom,
-                        endDate = checkInTo,
-                        allowEqual = true,
-                        startLabel = "Check-in From",
-                        endLabel = "Check-in To"
-                    )
-                } else {
-                    null
-                }
-                checkInFromError = fromErr
-                checkInToError = toFormatErr ?: rangeErr
-                if (fromErr == null && checkInToError == null) {
-                    onSearch(
-                        ReservationSearchFilter(
-                            guestName = guestName.trim(),
-                            reservationId = reservationId.trim(),
-                            checkInFrom = checkInFrom.trim(),
-                            checkInTo = checkInTo.trim(),
-                            status = status
-                        )
-                    )
-                }
-            },
-            enabled = !isProcessing && dateRangeError == null,
+            onClick = submitSearch,
+            enabled = !isProcessing,
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
@@ -282,6 +289,7 @@ fun SearchReservationsSheet(
 @Composable
 fun EditReservationSheet(
     reservation: ReservationSummary,
+    timezoneId: String? = null,
     onDismiss: () -> Unit,
     onSave: (
         status: String?,
@@ -293,29 +301,79 @@ fun EditReservationSheet(
         endDate: String?,
         notes: String?
     ) -> Unit,
-    isProcessing: Boolean = false
+    isProcessing: Boolean = false,
+    errorMessage: String? = null,
+    errorDetails: String? = null,
+    onCheckConnection: () -> Unit = {}
 ) {
-    var firstName by remember { mutableStateOf(reservation.guestFirstName) }
-    var lastName by remember { mutableStateOf(reservation.guestLastName) }
-    var email by remember { mutableStateOf(reservation.guestEmail) }
-    var phone by remember { mutableStateOf(reservation.guestPhone) }
-    var startDate by remember { mutableStateOf(reservation.checkInDate) }
-    var endDate by remember { mutableStateOf(reservation.checkOutDate) }
+    var firstName by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.guestFirstName) }
+    var lastName by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.guestLastName) }
+    var email by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.guestEmail) }
+    var phone by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.guestPhone) }
+    var startDate by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.checkInDate) }
+    var endDate by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.checkOutDate) }
     var startDateError by remember { mutableStateOf<String?>(null) }
     var endDateError by remember { mutableStateOf<String?>(null) }
-    var status by remember { mutableStateOf(reservation.status.apiValue) }
-    var notes by remember { mutableStateOf(reservation.notes) }
+    var status by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.status.apiValue) }
+    var notes by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.notes) }
+
+    val submitEdit = {
+        val startErr = FormValidation.validateIsoDate(
+            value = startDate,
+            fieldName = "Check-in",
+            required = false
+        )
+        val endFormatErr = FormValidation.validateIsoDate(
+            value = endDate,
+            fieldName = "Check-out",
+            required = false
+        )
+        val rangeErr = if (startErr == null && endFormatErr == null) {
+            FormValidation.validateDateRange(
+                startDate = startDate,
+                endDate = endDate,
+                allowEqual = false,
+                startLabel = "Check-in",
+                endLabel = "Check-out"
+            )
+        } else {
+            null
+        }
+        startDateError = startErr
+        endDateError = endFormatErr ?: rangeErr
+        if (startErr == null && endDateError == null) {
+            onSave(
+                status.takeIf { it.isNotBlank() && it != ReservationStatus.UNKNOWN.apiValue },
+                firstName.trim().takeIf { it.isNotBlank() },
+                lastName.trim().takeIf { it.isNotBlank() },
+                email.trim().takeIf { it.isNotBlank() },
+                phone.trim().takeIf { it.isNotBlank() },
+                startDate.trim().takeIf { it.isNotBlank() },
+                endDate.trim().takeIf { it.isNotBlank() },
+                notes.trim().takeIf { it.isNotBlank() }
+            )
+        }
+    }
+
+    val datesValid = remember(startDate, endDate) {
+        (startDate.isBlank() && endDate.isBlank()) || PmsDateUtils.isValidStayRange(startDate, endDate)
+    }
 
     PmsModalSheet(
         title = "Edit Reservation #${reservation.reservationId}",
         onDismiss = onDismiss,
         verticalSpacing = 10.dp
     ) {
-        val dateRangeError = PmsDateUtils.validateStayDateRange(
-            checkInDate = startDate,
-            checkOutDate = endDate,
-            allowBothBlank = true
-        )
+        if (!errorMessage.isNullOrBlank()) {
+            SheetInlineErrorBanner(
+                title = "Could not save changes",
+                message = "$errorMessage Your edits are still here.",
+                technicalDetails = errorDetails,
+                isBusy = isProcessing,
+                onRetry = submitEdit,
+                onCheckConnection = onCheckConnection
+            )
+        }
 
         FormErrorSummary(
             errors = listOfNotNull(startDateError, endDateError),
@@ -332,30 +390,19 @@ fun EditReservationSheet(
             phone = phone,
             onPhoneChange = { phone = it },
             checkInDate = startDate,
-            onCheckInDateChange = {
-                startDate = it
-                if (startDateError != null) startDateError = null
-                if (endDateError != null &&
-                    FormValidation.validateIsoDate(endDate, "Check-out") == null
-                ) {
-                    endDateError = null
-                }
-            },
             checkOutDate = endDate,
-            onCheckOutDateChange = {
-                endDate = it
+            onDateRangeSelected = { start, end ->
+                startDate = start
+                endDate = end
+                if (startDateError != null) startDateError = null
                 if (endDateError != null) endDateError = null
             },
             requiredForBooking = false,
             testTagPrefix = "edit",
-            checkInError = startDateError,
-            checkOutError = endDateError,
-            dateRangeError = dateRangeError,
-            checkInFieldTestTag = "edit_date_checkin_input",
-            checkInPickerButtonTestTag = "edit_date_checkin_picker_button",
-            checkOutFieldTestTag = "edit_date_checkout_input",
-            checkOutPickerButtonTestTag = "edit_date_checkout_picker_button",
-            dateErrorTestTag = "edit_date_error_text"
+            timezoneId = timezoneId,
+            dateFieldTestTag = "edit_stay_date_range_field",
+            datePresetTagPrefix = "edit_stay_preset",
+            dateError = startDateError ?: endDateError
         )
 
         Text(
@@ -368,12 +415,15 @@ fun EditReservationSheet(
                 ReservationStatus.CONFIRMED,
                 ReservationStatus.CHECKED_IN,
                 ReservationStatus.CHECKED_OUT,
+                ReservationStatus.PENDING,
+                ReservationStatus.NO_SHOW,
                 ReservationStatus.CANCELED
             ).forEach { st ->
                 FilterChip(
                     selected = status == st.apiValue,
                     onClick = { status = st.apiValue },
-                    label = { Text(st.displayLabel) }
+                    label = { Text(st.displayLabel) },
+                    modifier = Modifier.testTag("edit_status_chip_${st.apiValue}")
                 )
             }
         }
@@ -389,44 +439,8 @@ fun EditReservationSheet(
         )
 
         Button(
-            onClick = {
-                val startErr = FormValidation.validateIsoDate(
-                    value = startDate,
-                    fieldName = "Check-in",
-                    required = false
-                )
-                val endFormatErr = FormValidation.validateIsoDate(
-                    value = endDate,
-                    fieldName = "Check-out",
-                    required = false
-                )
-                val rangeErr = if (startErr == null && endFormatErr == null) {
-                    FormValidation.validateDateRange(
-                        startDate = startDate,
-                        endDate = endDate,
-                        allowEqual = false,
-                        startLabel = "Check-in",
-                        endLabel = "Check-out"
-                    )
-                } else {
-                    null
-                }
-                startDateError = startErr
-                endDateError = endFormatErr ?: rangeErr
-                if (startErr == null && endDateError == null) {
-                    onSave(
-                        status.takeIf { it.isNotBlank() && it != ReservationStatus.UNKNOWN.apiValue },
-                        firstName.trim().takeIf { it.isNotBlank() },
-                        lastName.trim().takeIf { it.isNotBlank() },
-                        email.trim().takeIf { it.isNotBlank() },
-                        phone.trim().takeIf { it.isNotBlank() },
-                        startDate.trim().takeIf { it.isNotBlank() },
-                        endDate.trim().takeIf { it.isNotBlank() },
-                        notes.trim().takeIf { it.isNotBlank() }
-                    )
-                }
-            },
-            enabled = !isProcessing && dateRangeError == null,
+            onClick = submitEdit,
+            enabled = datesValid && !isProcessing,
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
@@ -451,24 +465,31 @@ fun GuidedBookingEditorSheet(
     initialDraft: BookingDraft,
     roomTypes: List<RoomTypeInfo>,
     ratePlans: List<RatePlan>,
+    isLoadingRoomTypes: Boolean = false,
+    roomTypesError: String? = null,
+    timezoneId: String? = null,
+    onFetchRoomTypes: (startDate: String?, endDate: String?) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     onSaveDraft: (BookingDraft) -> Unit,
     onSubmitBooking: (BookingDraft) -> Unit,
-    isProcessing: Boolean = false
+    isProcessing: Boolean = false,
+    errorMessage: String? = null,
+    errorDetails: String? = null,
+    onCheckConnection: () -> Unit = {}
 ) {
-    var firstName by remember { mutableStateOf(initialDraft.guestFirstName) }
-    var lastName by remember { mutableStateOf(initialDraft.guestLastName) }
-    var email by remember { mutableStateOf(initialDraft.guestEmail) }
-    var phone by remember { mutableStateOf(initialDraft.guestPhone) }
-    var checkIn by remember { mutableStateOf(initialDraft.checkInDate) }
-    var checkOut by remember { mutableStateOf(initialDraft.checkOutDate) }
-    var adultsText by remember { mutableStateOf(initialDraft.adults.toString()) }
-    var childrenText by remember { mutableStateOf(initialDraft.children.toString()) }
-    var selectedRoomId by remember { mutableStateOf(initialDraft.roomTypeId) }
-    var selectedRoomName by remember { mutableStateOf(initialDraft.roomTypeName) }
-    var selectedRateId by remember { mutableStateOf(initialDraft.ratePlanId) }
-    var selectedRateName by remember { mutableStateOf(initialDraft.ratePlanName) }
-    var notes by remember { mutableStateOf(initialDraft.notes) }
+    var firstName by rememberSaveable { mutableStateOf(initialDraft.guestFirstName) }
+    var lastName by rememberSaveable { mutableStateOf(initialDraft.guestLastName) }
+    var email by rememberSaveable { mutableStateOf(initialDraft.guestEmail) }
+    var phone by rememberSaveable { mutableStateOf(initialDraft.guestPhone) }
+    var checkIn by rememberSaveable { mutableStateOf(initialDraft.checkInDate) }
+    var checkOut by rememberSaveable { mutableStateOf(initialDraft.checkOutDate) }
+    var adultsText by rememberSaveable { mutableStateOf(initialDraft.adults.toString()) }
+    var childrenText by rememberSaveable { mutableStateOf(initialDraft.children.toString()) }
+    var selectedRoomId by rememberSaveable { mutableStateOf(initialDraft.roomTypeId) }
+    var selectedRoomName by rememberSaveable { mutableStateOf(initialDraft.roomTypeName) }
+    var selectedRateId by rememberSaveable { mutableStateOf(initialDraft.ratePlanId) }
+    var selectedRateName by rememberSaveable { mutableStateOf(initialDraft.ratePlanName) }
+    var notes by rememberSaveable { mutableStateOf(initialDraft.notes) }
 
     var firstNameError by remember { mutableStateOf<String?>(null) }
     var lastNameError by remember { mutableStateOf<String?>(null) }
@@ -476,6 +497,15 @@ fun GuidedBookingEditorSheet(
     var checkInError by remember { mutableStateOf<String?>(null) }
     var checkOutError by remember { mutableStateOf<String?>(null) }
     var roomTypeError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (roomTypes.isEmpty() && !isLoadingRoomTypes) {
+            onFetchRoomTypes(
+                checkIn.takeIf { it.isNotBlank() },
+                checkOut.takeIf { it.isNotBlank() }
+            )
+        }
+    }
 
     fun buildCurrentDraft(): BookingDraft = initialDraft.copy(
         guestFirstName = firstName.trim(),
@@ -493,16 +523,73 @@ fun GuidedBookingEditorSheet(
         notes = notes.trim()
     )
 
+    val hasValidStayDates = remember(checkIn, checkOut) {
+        PmsDateUtils.isValidStayRange(checkIn, checkOut)
+    }
+
     PmsModalSheet(
         title = "New Reservation Details",
         onDismiss = onDismiss,
         verticalSpacing = 10.dp
     ) {
-        val dateRangeError = PmsDateUtils.validateStayDateRange(
-            checkInDate = checkIn,
-            checkOutDate = checkOut,
-            allowBothBlank = true
-        )
+        val submitBooking = {
+            val nextFirstErr = FormValidation.validateRequiredText(firstName, "First name")
+            val nextLastErr = FormValidation.validateRequiredText(lastName, "Last name")
+            val nextContactErr = FormValidation.validateContactPresence(email, phone)
+            val nextCheckInErr = FormValidation.validateIsoDate(
+                value = checkIn,
+                fieldName = "Check-in date",
+                required = true
+            )
+            val nextCheckOutFormatErr = FormValidation.validateIsoDate(
+                value = checkOut,
+                fieldName = "Check-out date",
+                required = true
+            )
+            val nextDateRangeErr = if (nextCheckInErr == null && nextCheckOutFormatErr == null) {
+                FormValidation.validateDateRange(
+                    startDate = checkIn,
+                    endDate = checkOut,
+                    allowEqual = false,
+                    startLabel = "Check-in",
+                    endLabel = "Check-out"
+                )
+            } else {
+                null
+            }
+            val nextRoomErr = FormValidation.validateRequiredText(selectedRoomId, "Room type")
+
+            firstNameError = nextFirstErr
+            lastNameError = nextLastErr
+            contactError = nextContactErr
+            checkInError = nextCheckInErr
+            checkOutError = nextCheckOutFormatErr ?: nextDateRangeErr
+            roomTypeError = nextRoomErr
+
+            val hasErrors = listOf(
+                firstNameError,
+                lastNameError,
+                contactError,
+                checkInError,
+                checkOutError,
+                roomTypeError
+            ).any { it != null }
+
+            if (!hasErrors) {
+                onSubmitBooking(buildCurrentDraft())
+            }
+        }
+
+        if (!errorMessage.isNullOrBlank()) {
+            SheetInlineErrorBanner(
+                title = "Could not create booking",
+                message = "$errorMessage Your booking details are still here.",
+                technicalDetails = errorDetails,
+                isBusy = isProcessing,
+                onRetry = submitBooking,
+                onCheckConnection = onCheckConnection
+            )
+        }
 
         RequiredFieldsLegend(
             text = "Fields marked with * are required. Provide either guest email or phone.",
@@ -543,34 +630,24 @@ fun GuidedBookingEditorSheet(
                 if (contactError != null) contactError = null
             },
             checkInDate = checkIn,
-            onCheckInDateChange = {
-                checkIn = it
-                if (checkInError != null) checkInError = null
-                if (checkOutError != null &&
-                    FormValidation.validateIsoDate(checkOut, "Check-out", required = true) == null
-                ) {
-                    checkOutError = null
-                }
-            },
             checkOutDate = checkOut,
-            onCheckOutDateChange = {
-                checkOut = it
+            onDateRangeSelected = { start, end ->
+                checkIn = start
+                checkOut = end
+                if (checkInError != null) checkInError = null
                 if (checkOutError != null) checkOutError = null
             },
             requiredForBooking = true,
             testTagPrefix = "booking",
+            timezoneId = timezoneId,
+            dateFieldTestTag = "booking_stay_date_range_field",
+            datePresetTagPrefix = "booking_stay_preset",
             firstNameError = firstNameError,
             lastNameError = lastNameError,
             contactError = contactError,
-            checkInError = checkInError,
-            checkOutError = checkOutError,
-            dateRangeError = dateRangeError,
-            checkInFieldTestTag = "booking_date_checkin_input",
-            checkInPickerButtonTestTag = "booking_date_checkin_picker_button",
-            checkOutFieldTestTag = "booking_date_checkout_input",
-            checkOutPickerButtonTestTag = "booking_date_checkout_picker_button",
-            dateErrorTestTag = "booking_date_error_text"
+            dateError = checkInError ?: checkOutError
         )
+
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             AccessibleOutlinedTextField(
                 value = adultsText,
@@ -594,49 +671,126 @@ fun GuidedBookingEditorSheet(
             )
         }
 
-        if (roomTypes.isNotEmpty()) {
-            Text(
-                text = "Room Type *",
-                style = MaterialTheme.typography.labelMedium,
-                color = if (roomTypeError != null) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                }
-            )
-            HorizontalFilterChipRow(
-                items = roomTypes,
-                selected = { selectedRoomId == it.roomTypeId },
-                onSelect = { room ->
-                    selectedRoomId = room.roomTypeId
-                    selectedRoomName = room.roomTypeName
-                    if (roomTypeError != null) roomTypeError = null
-                },
-                labelText = { it.roomTypeName }
-            )
-            roomTypeError?.let { err ->
-                Text(
-                    text = err,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.testTag("booking_room_type_error")
-                )
+        Text(
+            text = "Room Type *",
+            style = MaterialTheme.typography.labelMedium,
+            color = if (roomTypeError != null) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
             }
-        } else {
-            AccessibleOutlinedTextField(
-                value = selectedRoomId,
-                onValueChange = {
-                    selectedRoomId = it
-                    selectedRoomName = "Room Type $it"
-                    if (roomTypeError != null) roomTypeError = null
-                },
-                label = "Room Type ID",
-                required = true,
-                errorText = roomTypeError,
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("booking_room_type_id_input")
+        )
+        when {
+            roomTypes.isNotEmpty() -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    roomTypes.forEach { room ->
+                        FilterChip(
+                            selected = selectedRoomId == room.roomTypeId,
+                            onClick = {
+                                selectedRoomId = room.roomTypeId
+                                selectedRoomName = room.roomTypeName
+                                if (roomTypeError != null) roomTypeError = null
+                            },
+                            label = { Text(room.roomTypeName) },
+                            modifier = Modifier.testTag("sheet_room_type_chip_${room.roomTypeId}")
+                        )
+                    }
+                }
+            }
+
+            isLoadingRoomTypes -> {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("booking_room_types_loading")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Text(
+                            text = "Loading available room types from Cloudbeds…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            else -> {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(
+                        1.dp,
+                        if (roomTypesError != null) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.outline
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("booking_room_types_empty_state")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = roomTypesError ?: "Room types haven't loaded yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (roomTypesError != null) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                onFetchRoomTypes(
+                                    checkIn.takeIf { it.isNotBlank() },
+                                    checkOut.takeIf { it.isNotBlank() }
+                                )
+                            },
+                            modifier = Modifier.testTag("retry_room_types_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Retry")
+                        }
+                    }
+                }
+            }
+        }
+        roomTypeError?.let { err ->
+            Text(
+                text = err,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("booking_room_type_error")
             )
         }
 
@@ -675,54 +829,8 @@ fun GuidedBookingEditorSheet(
                 Text("Update Draft")
             }
             Button(
-                onClick = {
-                    val nextFirstErr = FormValidation.validateRequiredText(firstName, "First name")
-                    val nextLastErr = FormValidation.validateRequiredText(lastName, "Last name")
-                    val nextContactErr = FormValidation.validateContactPresence(email, phone)
-                    val nextCheckInErr = FormValidation.validateIsoDate(
-                        value = checkIn,
-                        fieldName = "Check-in date",
-                        required = true
-                    )
-                    val nextCheckOutFormatErr = FormValidation.validateIsoDate(
-                        value = checkOut,
-                        fieldName = "Check-out date",
-                        required = true
-                    )
-                    val nextDateRangeErr = if (nextCheckInErr == null && nextCheckOutFormatErr == null) {
-                        FormValidation.validateDateRange(
-                            startDate = checkIn,
-                            endDate = checkOut,
-                            allowEqual = false,
-                            startLabel = "Check-in",
-                            endLabel = "Check-out"
-                        )
-                    } else {
-                        null
-                    }
-                    val nextRoomErr = FormValidation.validateRequiredText(selectedRoomId, "Room type")
-
-                    firstNameError = nextFirstErr
-                    lastNameError = nextLastErr
-                    contactError = nextContactErr
-                    checkInError = nextCheckInErr
-                    checkOutError = nextCheckOutFormatErr ?: nextDateRangeErr
-                    roomTypeError = nextRoomErr
-
-                    val hasErrors = listOf(
-                        firstNameError,
-                        lastNameError,
-                        contactError,
-                        checkInError,
-                        checkOutError,
-                        roomTypeError
-                    ).any { it != null }
-
-                    if (!hasErrors) {
-                        onSubmitBooking(currentDraft)
-                    }
-                },
-                enabled = !isProcessing && dateRangeError == null,
+                onClick = submitBooking,
+                enabled = !isProcessing,
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
@@ -747,6 +855,8 @@ fun GuidedBookingEditorSheet(
 @Composable
 fun ProcessPaymentSheet(
     reservation: ReservationSummary?,
+    recentReservations: List<ReservationSummary> = emptyList(),
+    onSearchReservations: suspend (String) -> Result<List<ReservationSummary>> = { Result.success(emptyList()) },
     onDismiss: () -> Unit,
     onSubmitPayment: (
         reservationId: String,
@@ -755,27 +865,156 @@ fun ProcessPaymentSheet(
         description: String?,
         isDeposit: Boolean
     ) -> Unit,
-    isProcessing: Boolean = false
+    isProcessing: Boolean = false,
+    errorMessage: String? = null,
+    errorDetails: String? = null,
+    onCheckConnection: () -> Unit = {}
 ) {
-    var reservationId by remember { mutableStateOf(reservation?.reservationId.orEmpty()) }
-    var amountText by remember {
+    val scope = rememberCoroutineScope()
+
+    // IDs are saveable so a rotation keeps the chosen guest along with the typed amount
+    var selectedReservationId by rememberSaveable(reservation?.reservationId) {
+        mutableStateOf(reservation?.reservationId)
+    }
+    var lastChosenId by rememberSaveable(reservation?.reservationId) {
+        mutableStateOf(reservation?.reservationId)
+    }
+    var pickedReservation by remember(reservation) { mutableStateOf(reservation) }
+    var searchQuery by rememberSaveable(reservation?.reservationId) { mutableStateOf("") }
+    var liveResults by remember { mutableStateOf<List<ReservationSummary>>(emptyList()) }
+    var isSearchingLive by remember { mutableStateOf(false) }
+    var liveSearchError by remember { mutableStateOf<String?>(null) }
+    val selectedReservation = pickedReservation?.takeIf { it.reservationId == selectedReservationId }
+        ?: recentReservations.firstOrNull { it.reservationId == selectedReservationId }
+
+    var amountText by rememberSaveable(reservation?.reservationId) {
         mutableStateOf(
             reservation?.balanceDue?.takeIf { it > 0.0 }?.let {
                 String.format(java.util.Locale.US, "%.2f", it)
             }.orEmpty()
         )
     }
-    var paymentType by remember { mutableStateOf("visa") }
-    var note by remember { mutableStateOf("") }
-    var isDeposit by remember { mutableStateOf(false) }
+    var paymentType by rememberSaveable(reservation?.reservationId) { mutableStateOf("visa") }
+    var note by rememberSaveable(reservation?.reservationId) { mutableStateOf("") }
+    var isDeposit by rememberSaveable(reservation?.reservationId) { mutableStateOf(false) }
     var reservationIdError by remember { mutableStateOf<String?>(null) }
     var amountError by remember { mutableStateOf<String?>(null) }
+
+    fun selectReservation(res: ReservationSummary) {
+        val switchedGuest = lastChosenId != null && lastChosenId != res.reservationId
+        if (res.balanceDue > 0.0) {
+            amountText = String.format(java.util.Locale.US, "%.2f", res.balanceDue)
+        } else if (switchedGuest) {
+            // Never carry one guest's amount over to another
+            amountText = ""
+        }
+        pickedReservation = res
+        selectedReservationId = res.reservationId
+        lastChosenId = res.reservationId
+    }
+
+    fun triggerLiveSearch(query: String) {
+        val cleaned = query.trim()
+        if (cleaned.length < 2) return
+        scope.launch {
+            isSearchingLive = true
+            liveSearchError = null
+            onSearchReservations(cleaned).fold(
+                onSuccess = { results ->
+                    liveResults = results
+                    isSearchingLive = false
+                },
+                onFailure = {
+                    liveSearchError = PAYMENT_SEARCH_FAILED
+                    isSearchingLive = false
+                }
+            )
+        }
+    }
+
+    val filteredLocal = remember(recentReservations, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isBlank()) {
+            recentReservations
+        } else {
+            recentReservations.filter { res ->
+                res.guestName.contains(q, ignoreCase = true) ||
+                    res.reservationId.contains(q, ignoreCase = true) ||
+                    res.roomTypeName.contains(q, ignoreCase = true) ||
+                    res.roomName.contains(q, ignoreCase = true)
+            }
+        }
+    }
+
+    LaunchedEffect(searchQuery, selectedReservation) {
+        val cleaned = searchQuery.trim()
+        isSearchingLive = false
+        if (selectedReservation != null || cleaned.length < 2) {
+            if (cleaned.isBlank()) {
+                liveResults = emptyList()
+                liveSearchError = null
+            }
+            return@LaunchedEffect
+        }
+        if (filteredLocal.isEmpty()) {
+            delay(250)
+            isSearchingLive = true
+            liveSearchError = null
+            onSearchReservations(cleaned).fold(
+                onSuccess = { results ->
+                    liveResults = results
+                    isSearchingLive = false
+                },
+                onFailure = {
+                    liveSearchError = PAYMENT_SEARCH_FAILED
+                    isSearchingLive = false
+                }
+            )
+        }
+    }
+
+    val displayedReservations = remember(filteredLocal, liveResults, searchQuery) {
+        if (searchQuery.isBlank()) {
+            recentReservations
+        } else {
+            (filteredLocal + liveResults).distinctBy { it.reservationId }
+        }
+    }
+
+    val submitPayment = {
+        val chosen = selectedReservation
+        val cleanedAmount = amountText.trim().removePrefix("$")
+        val nextResErr = if (chosen == null) "Select a reservation before posting payment." else null
+        val nextAmountErr = FormValidation.validatePositiveDecimal(cleanedAmount, "Amount")
+        reservationIdError = nextResErr
+        amountError = nextAmountErr
+        if (chosen != null && nextAmountErr == null) {
+            onSubmitPayment(
+                chosen.reservationId,
+                cleanedAmount.toDouble(),
+                paymentType,
+                note.trim().takeIf { it.isNotBlank() },
+                isDeposit
+            )
+        }
+    }
 
     PmsModalSheet(
         title = "Process Cloudbeds Payment",
         onDismiss = onDismiss,
-        verticalSpacing = 12.dp
+        verticalSpacing = 14.dp
     ) {
+        if (!errorMessage.isNullOrBlank()) {
+            SheetInlineErrorBanner(
+                title = "Could not post payment",
+                message = "$errorMessage Your payment details are still here.",
+                technicalDetails = errorDetails,
+                isBusy = isProcessing,
+                onRetry = submitPayment,
+                onCheckConnection = onCheckConnection
+            )
+        }
+
         RequiredFieldsLegend(
             modifier = Modifier.testTag("payment_required_legend")
         )
@@ -785,20 +1024,282 @@ fun ProcessPaymentSheet(
             modifier = Modifier.testTag("payment_error_summary")
         )
 
-        AccessibleOutlinedTextField(
-            value = reservationId,
-            onValueChange = {
-                reservationId = it
-                if (reservationIdError != null) reservationIdError = null
-            },
-            label = "Reservation ID",
-            required = true,
-            errorText = reservationIdError,
-            singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("payment_reservation_id_input")
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Select Reservation *",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = {
+                    searchQuery = it
+                    // Results from an earlier query must not sit under the new one
+                    liveResults = emptyList()
+                    liveSearchError = null
+                    if (selectedReservation != null && it.isNotBlank()) {
+                        selectedReservationId = null
+                    }
+                    if (reservationIdError != null) reservationIdError = null
+                },
+                placeholder = { Text("Search guest name or room...") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotBlank()) {
+                        IconButton(onClick = {
+                            searchQuery = ""
+                            liveResults = emptyList()
+                            liveSearchError = null
+                        }) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Clear search"
+                            )
+                        }
+                    }
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = { triggerLiveSearch(searchQuery) }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("payment_reservation_search_input")
+            )
+
+            val activeReservation = selectedReservation
+            if (activeReservation != null) {
+                val staySummary = buildString {
+                    if (activeReservation.roomTypeName.isNotBlank()) {
+                        append(activeReservation.roomTypeName)
+                    }
+                    val datesText = PmsDateUtils.formatDateRangeLabel(
+                        startIso = activeReservation.checkInDate,
+                        endIso = activeReservation.checkOutDate,
+                        showNights = true
+                    )
+                    if (datesText.isNotBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append(datesText)
+                    }
+                }
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("payment_selected_guest_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = activeReservation.guestName.ifBlank { "Guest" },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer
+                            ) {
+                                Text(
+                                    text = "#${activeReservation.reservationId}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        if (staySummary.isNotBlank()) {
+                            Text(
+                                text = staySummary,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Balance Due: ${PmsDateUtils.formatCurrency(activeReservation.balanceDue, activeReservation.currency)}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            TextButton(
+                                onClick = { selectedReservationId = null },
+                                modifier = Modifier.testTag("payment_change_reservation_button")
+                            ) {
+                                Text(
+                                    text = "Change",
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                if (isSearchingLive) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Text(
+                            text = "Searching Cloudbeds reservations…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                liveSearchError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                if (displayedReservations.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        displayedReservations.take(6).forEach { res ->
+                            val resDates = PmsDateUtils.formatDateRangeLabel(
+                                startIso = res.checkInDate,
+                                endIso = res.checkOutDate,
+                                showNights = true
+                            )
+                            val subtitle = listOf(res.roomTypeName, resDates)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" · ")
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectReservation(res)
+                                        if (reservationIdError != null) reservationIdError = null
+                                        if (amountError != null) amountError = null
+                                    }
+                                    .testTag("payment_reservation_option_${res.reservationId}")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = res.guestName.ifBlank { "Guest #${res.reservationId}" },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = "#${res.reservationId}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (subtitle.isNotBlank()) {
+                                        Text(
+                                            text = subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = "Balance Due: ${PmsDateUtils.formatCurrency(res.balanceDue, res.currency)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (res.balanceDue > 0.0) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.tertiary
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else if (!isSearchingLive && liveSearchError == null) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (searchQuery.isBlank()) {
+                                "Choose a recent guest or search by name, room, or reservation ID."
+                            } else {
+                                "No reservations matched \"${searchQuery.trim()}\"."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
+                if (searchQuery.trim().length >= 2 && !isSearchingLive) {
+                    OutlinedButton(
+                        onClick = { triggerLiveSearch(searchQuery) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("payment_live_search_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Search Cloudbeds for \"${searchQuery.trim()}\"")
+                    }
+                }
+            }
+        }
+
         AccessibleOutlinedTextField(
             value = amountText,
             onValueChange = {
@@ -842,36 +1343,18 @@ fun ProcessPaymentSheet(
             value = note,
             onValueChange = { note = it },
             label = "Reconciliation Note / Reference",
+            placeholder = "Optional note for shift audit...",
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("payment_note_input")
         )
 
+        val parsedAmount = amountText.trim().removePrefix("$").toDoubleOrNull()
+        val chosenRes = selectedReservation
         Button(
-            onClick = {
-                val nextResIdErr = FormValidation.validateRequiredText(
-                    reservationId,
-                    "Reservation ID"
-                )
-                val nextAmountErr = FormValidation.validatePositiveDecimal(
-                    amountText,
-                    "Amount"
-                )
-                reservationIdError = nextResIdErr
-                amountError = nextAmountErr
-                if (nextResIdErr == null && nextAmountErr == null) {
-                    val parsedAmount = amountText.trim().toDouble()
-                    onSubmitPayment(
-                        reservationId.trim(),
-                        parsedAmount,
-                        paymentType,
-                        note.trim().takeIf { it.isNotBlank() },
-                        isDeposit
-                    )
-                }
-            },
-            enabled = !isProcessing,
+            onClick = submitPayment,
+            enabled = !isProcessing && chosenRes != null && parsedAmount != null && parsedAmount > 0.0,
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
@@ -891,6 +1374,253 @@ fun ProcessPaymentSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun EditRatePlanSheet(
+    ratePlan: RatePlan,
+    timezoneId: String? = null,
+    onDismiss: () -> Unit,
+    onSubmitRateUpdate: (
+        rateId: String,
+        startDate: String,
+        endDate: String,
+        rateAmount: Double?,
+        minLos: Int?,
+        maxLos: Int?,
+        stopSell: Boolean?
+    ) -> Unit,
+    isProcessing: Boolean = false,
+    errorMessage: String? = null,
+    errorDetails: String? = null,
+    onCheckConnection: () -> Unit = {}
+) {
+    val defaultStart = remember(timezoneId) { PmsDateUtils.todayIso(timezoneId) }
+    val defaultEnd = remember(defaultStart) { PmsDateUtils.addDaysIso(defaultStart, 1) }
+
+    // Fields start blank: only what the manager enters is sent, so other dates keep their values
+    var startDate by rememberSaveable(ratePlan.rateId) { mutableStateOf(defaultStart) }
+    var endDate by rememberSaveable(ratePlan.rateId) { mutableStateOf(defaultEnd) }
+    var rateAmountText by rememberSaveable(ratePlan.rateId) { mutableStateOf("") }
+    var minLosText by rememberSaveable(ratePlan.rateId) { mutableStateOf("") }
+    var maxLosText by rememberSaveable(ratePlan.rateId) { mutableStateOf("") }
+    var stopSell by rememberSaveable(ratePlan.rateId) { mutableStateOf<Boolean?>(null) }
+
+    val parsedRate = rateAmountText.trim().takeIf { it.isNotBlank() }?.toDoubleOrNull()
+    val parsedMinLos = minLosText.trim().takeIf { it.isNotBlank() }?.toIntOrNull()
+    val parsedMaxLos = maxLosText.trim().takeIf { it.isNotBlank() }?.toIntOrNull()
+
+    val rateInvalid = rateAmountText.isNotBlank() && (parsedRate == null || parsedRate <= 0.0)
+    val minLosInvalid = minLosText.isNotBlank() && (parsedMinLos == null || parsedMinLos < 1)
+    val maxLosInvalid = maxLosText.isNotBlank() && (parsedMaxLos == null || parsedMaxLos < 1)
+    val losOrderInvalid = parsedMinLos != null && parsedMaxLos != null && parsedMaxLos < parsedMinLos
+    val hasValidRange = remember(startDate, endDate) {
+        val s = PmsDateUtils.isoToUtcMillis(startDate)
+        val e = PmsDateUtils.isoToUtcMillis(endDate)
+        s != null && e != null && e >= s
+    }
+    val hasAnyUpdate = parsedRate != null || parsedMinLos != null || parsedMaxLos != null || stopSell != null
+    val canSubmit = hasValidRange && hasAnyUpdate && !rateInvalid && !minLosInvalid && !maxLosInvalid && !losOrderInvalid
+
+    val submitRateUpdate = {
+        if (canSubmit) {
+            // The picker reads as check-in to check-out, but Cloudbeds rate end dates are inclusive
+            val lastNight = if (endDate > startDate) PmsDateUtils.addDaysIso(endDate, -1) else startDate
+            onSubmitRateUpdate(
+                ratePlan.rateId,
+                startDate.trim(),
+                lastNight.trim(),
+                parsedRate,
+                parsedMinLos,
+                parsedMaxLos,
+                stopSell
+            )
+        }
+    }
+
+    PmsModalSheet(
+        title = "Edit Rate Plan",
+        onDismiss = onDismiss,
+        verticalSpacing = 12.dp
+    ) {
+        if (!errorMessage.isNullOrBlank()) {
+            SheetInlineErrorBanner(
+                title = "Could not update rate plan",
+                message = "$errorMessage Your changes are still here.",
+                technicalDetails = errorDetails,
+                isBusy = isProcessing,
+                onRetry = submitRateUpdate,
+                onCheckConnection = onCheckConnection
+            )
+        }
+
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("edit_rate_plan_context_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = ratePlan.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = "ID ${ratePlan.rateId}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                val meta = buildList {
+                    if (ratePlan.roomTypeName.isNotBlank()) add(ratePlan.roomTypeName)
+                    ratePlan.baseRate?.let {
+                        add("Current: ${PmsDateUtils.formatCurrency(it, ratePlan.currency)}/night")
+                    }
+                    ratePlan.minLos?.let { add("Min LOS: ${it}n") }
+                    ratePlan.maxLos?.let { add("Max LOS: ${it}n") }
+                }
+                if (meta.isNotEmpty()) {
+                    Text(
+                        text = meta.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        StayDateRangeField(
+            label = "Effective Date Range *",
+            startDate = startDate,
+            endDate = endDate,
+            onRangeSelected = { start, end ->
+                startDate = start
+                endDate = end
+            },
+            placeholder = "Select effective dates",
+            allowSameDay = true,
+            clearable = false,
+            showNights = true,
+            timezoneId = timezoneId,
+            fieldTestTag = "edit_rate_date_range_field",
+            presetTagPrefix = "edit_rate_preset"
+        )
+
+        Text(
+            text = "Applies to the nights shown, so the last date works like a check-out day. " +
+                "Leave a field blank to keep its current value.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        OutlinedTextField(
+            value = rateAmountText,
+            onValueChange = { rateAmountText = it },
+            label = { Text("Nightly Rate (${ratePlan.currency})") },
+            placeholder = { Text("Unchanged") },
+            isError = rateInvalid,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("edit_rate_amount_input")
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(
+                value = minLosText,
+                onValueChange = { minLosText = it },
+                label = { Text("Min LOS (nights)") },
+                placeholder = { Text("Unchanged") },
+                isError = minLosInvalid || losOrderInvalid,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("edit_rate_min_los_input")
+            )
+            OutlinedTextField(
+                value = maxLosText,
+                onValueChange = { maxLosText = it },
+                label = { Text("Max LOS (nights)") },
+                placeholder = { Text("Unchanged") },
+                isError = maxLosInvalid || losOrderInvalid,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("edit_rate_max_los_input")
+            )
+        }
+
+        if (losOrderInvalid) {
+            Text(
+                text = "Max LOS must be greater than or equal to Min LOS.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+
+        Text(
+            text = "Stop Sell",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                Triple(null, "No change", "edit_rate_stop_sell_keep"),
+                Triple(true, "Stop new bookings", "edit_rate_stop_sell_on"),
+                Triple(false, "Reopen bookings", "edit_rate_stop_sell_off")
+            ).forEach { (value, label, tag) ->
+                FilterChip(
+                    selected = stopSell == value,
+                    onClick = { stopSell = value },
+                    label = { Text(label) },
+                    modifier = Modifier.testTag(tag)
+                )
+            }
+        }
+
+        Button(
+            onClick = submitRateUpdate,
+            enabled = canSubmit && !isProcessing,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("submit_rate_plan_update_button")
+        ) {
+            if (isProcessing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Updating…")
+            } else {
+                Text("Update Rate Plan")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FolioDetailSheet(
     folioState: FolioSheetState,
@@ -1226,9 +1956,13 @@ fun ConnectionStatusSheet(
     status: CloudbedsConnectionStatus,
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
-    onApplyPropertyId: (String) -> Unit = {}
+    onApplyPropertyId: (String) -> Unit = {},
+    isRefreshing: Boolean = false,
+    refreshError: String? = null
 ) {
-    var propertyIdInput by remember(status.overridePropertyId) { mutableStateOf(status.overridePropertyId) }
+    var propertyIdInput by rememberSaveable(status.overridePropertyId) {
+        mutableStateOf(status.overridePropertyId)
+    }
     var showTechnicalDetails by remember { mutableStateOf(false) }
     var propertyIdError by remember(status.overridePropertyId) { mutableStateOf<String?>(null) }
 
@@ -1237,6 +1971,19 @@ fun ConnectionStatusSheet(
         onDismiss = onDismiss,
         verticalSpacing = 12.dp
     ) {
+        if (!refreshError.isNullOrBlank()) {
+            SheetInlineErrorBanner(
+                title = "Connection sync failed",
+                message = refreshError,
+                retryLabel = "Retry Sync",
+                isBusy = isRefreshing,
+                onRetry = onRefresh,
+                onCheckConnection = null,
+                bannerTestTag = "connection_sync_error_banner",
+                retryTestTag = "connection_retry_sync_button"
+            )
+        }
+
         Surface(
             shape = MaterialTheme.shapes.small,
             color = if (status.apiKeyConfigured) {
@@ -1366,14 +2113,24 @@ fun ConnectionStatusSheet(
             }
             OutlinedButton(
                 onClick = onRefresh,
+                enabled = !isRefreshing,
                 modifier = Modifier.testTag("refresh_mcp_button")
             ) {
-                Icon(
-                    imageVector = Icons.Default.Refresh,
-                    contentDescription = null
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Refresh")
+                if (isRefreshing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Refreshing…")
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Refresh")
+                }
             }
         }
 
@@ -1488,30 +2245,20 @@ private fun GuestAndStayDateFields(
     phone: String,
     onPhoneChange: (String) -> Unit,
     checkInDate: String,
-    onCheckInDateChange: (String) -> Unit,
     checkOutDate: String,
-    onCheckOutDateChange: (String) -> Unit,
+    onDateRangeSelected: (start: String, end: String) -> Unit,
     requiredForBooking: Boolean,
     testTagPrefix: String,
+    timezoneId: String? = null,
+    dateFieldTestTag: String? = null,
+    datePresetTagPrefix: String? = null,
     firstNameError: String? = null,
     lastNameError: String? = null,
     contactError: String? = null,
-    checkInError: String? = null,
-    checkOutError: String? = null,
-    dateRangeError: String? = null,
-    checkInFieldTestTag: String? = "${testTagPrefix}_date_checkin_input",
-    checkInPickerButtonTestTag: String? = "${testTagPrefix}_date_checkin_picker_button",
-    checkOutFieldTestTag: String? = "${testTagPrefix}_date_checkout_input",
-    checkOutPickerButtonTestTag: String? = "${testTagPrefix}_date_checkout_picker_button",
-    dateErrorTestTag: String? = "${testTagPrefix}_date_error_text"
+    dateError: String? = null
 ) {
-    val isCheckInError = (checkInDate.isNotBlank() && !PmsDateUtils.isValidIsoDate(checkInDate)) ||
-        (checkInDate.isBlank() && checkOutDate.isNotBlank()) ||
-        checkInError != null
-    val isCheckOutError = (checkOutDate.isNotBlank() && !PmsDateUtils.isValidIsoDate(checkOutDate)) ||
-        (checkOutDate.isBlank() && checkInDate.isNotBlank()) ||
-        (dateRangeError != null && !isCheckInError) ||
-        checkOutError != null
+    val hasContactInfo = email.isNotBlank() || phone.isNotBlank()
+
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         AccessibleOutlinedTextField(
             value = firstName,
@@ -1536,6 +2283,19 @@ private fun GuestAndStayDateFields(
                 .testTag("${testTagPrefix}_last_name_input")
         )
     }
+
+    if (requiredForBooking) {
+        Text(
+            text = "Guest Contact * (Email or Phone required)",
+            style = MaterialTheme.typography.labelMedium,
+            color = when {
+                contactError != null -> MaterialTheme.colorScheme.error
+                hasContactInfo -> MaterialTheme.colorScheme.onSurfaceVariant
+                else -> MaterialTheme.colorScheme.primary
+            },
+            modifier = Modifier.testTag("booking_contact_group_label")
+        )
+    }
     AccessibleOutlinedTextField(
         value = email,
         onValueChange = onEmailChange,
@@ -1553,193 +2313,124 @@ private fun GuestAndStayDateFields(
         label = "Guest Phone",
         helperText = if (requiredForBooking) "Required if guest email is blank" else null,
         errorText = contactError,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
         singleLine = true,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("${testTagPrefix}_phone_input")
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        PmsDatePickerField(
-            value = checkInDate,
-            onDateSelected = onCheckInDateChange,
-            label = "Check-in",
-            required = requiredForBooking,
-            errorText = checkInError,
-            semanticError = checkInError ?: if (isCheckInError) dateRangeError else null,
-            isError = isCheckInError,
-            initialDisplayedMonthMillis = PmsDateUtils.parseIsoDateToUtcMillis(checkOutDate),
-            fieldTestTag = checkInFieldTestTag,
-            pickerButtonTestTag = checkInPickerButtonTestTag,
-            modifier = Modifier.weight(1f)
-        )
-        PmsDatePickerField(
-            value = checkOutDate,
-            onDateSelected = onCheckOutDateChange,
-            label = "Check-out",
-            required = requiredForBooking,
-            errorText = checkOutError,
-            semanticError = checkOutError ?: if (isCheckOutError) dateRangeError else null,
-            isError = isCheckOutError,
-            initialDisplayedMonthMillis = PmsDateUtils.parseIsoDateToUtcMillis(checkInDate),
-            fieldTestTag = checkOutFieldTestTag,
-            pickerButtonTestTag = checkOutPickerButtonTestTag,
-            modifier = Modifier.weight(1f)
-        )
-    }
-    if (dateRangeError != null) {
+
+    StayDateRangeField(
+        label = if (requiredForBooking) "Stay Dates *" else "Stay Dates",
+        startDate = checkInDate,
+        endDate = checkOutDate,
+        onRangeSelected = onDateRangeSelected,
+        placeholder = "Select check-in & check-out",
+        allowSameDay = false,
+        clearable = false,
+        showNights = true,
+        timezoneId = timezoneId,
+        fieldTestTag = dateFieldTestTag,
+        presetTagPrefix = datePresetTagPrefix
+    )
+    dateError?.let { err ->
         Text(
-            text = dateRangeError,
+            text = err,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
-            modifier = if (dateErrorTestTag != null) {
-                Modifier.testTag(dateErrorTestTag)
-            } else {
-                Modifier
-            }
+            modifier = Modifier.testTag("${testTagPrefix}_stay_dates_error")
         )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PmsDatePickerField(
-    value: String,
-    onDateSelected: (String) -> Unit,
-    label: String,
-    modifier: Modifier = Modifier,
-    required: Boolean = false,
-    placeholder: String = "YYYY-MM-DD",
-    helperText: String? = null,
-    errorText: String? = null,
-    semanticError: String? = errorText,
-    isError: Boolean = errorText != null,
-    allowClear: Boolean = false,
-    initialDisplayedMonthMillis: Long? = null,
-    fieldTestTag: String? = null,
-    pickerButtonTestTag: String? = null
+private fun SheetInlineErrorBanner(
+    title: String,
+    message: String,
+    isBusy: Boolean,
+    onRetry: () -> Unit,
+    onCheckConnection: (() -> Unit)?,
+    technicalDetails: String? = null,
+    retryLabel: String = "Retry",
+    bannerTestTag: String = "sheet_inline_error_banner",
+    retryTestTag: String = "sheet_error_retry_button",
+    connectionTestTag: String = "sheet_error_connection_button"
 ) {
-    var showDatePicker by remember { mutableStateOf(false) }
-    val interactionSource = remember { MutableInteractionSource() }
-    val displayLabel = if (required) "$label *" else label
-    val supportingMessage = errorText ?: helperText?.takeIf { it.isNotBlank() }
-    val effectiveIsError = isError || errorText != null
-
-    LaunchedEffect(interactionSource) {
-        interactionSource.interactions.collect { interaction ->
-            if (interaction is PressInteraction.Release) {
-                showDatePicker = true
-            }
-        }
-    }
-
-    OutlinedTextField(
-        value = value,
-        onValueChange = {},
-        readOnly = true,
-        label = {
-            Text(
-                text = displayLabel,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        },
-        placeholder = { Text(placeholder) },
-        supportingText = supportingMessage?.let { message ->
-            {
-                Text(
-                    text = message,
-                    color = if (errorText != null) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                )
-            }
-        },
-        singleLine = true,
-        isError = effectiveIsError,
-        interactionSource = interactionSource,
-        trailingIcon = {
-            IconButton(
-                onClick = { showDatePicker = true },
-                modifier = if (pickerButtonTestTag != null) {
-                    Modifier.testTag(pickerButtonTestTag)
-                } else {
-                    Modifier
-                }
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.errorContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(bannerTestTag)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top
             ) {
                 Icon(
-                    imageVector = Icons.Default.CalendarMonth,
-                    contentDescription = stringResource(R.string.cd_select_date)
+                    imageVector = Icons.Default.ErrorOutline,
+                    contentDescription = "Error",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(20.dp)
                 )
-            }
-        },
-        modifier = modifier
-            .let { if (fieldTestTag != null) it.testTag(fieldTestTag) else it }
-            .semantics {
-                if (semanticError != null) {
-                    error(semanticError)
-                }
-            }
-    )
-
-    if (showDatePicker) {
-        val initialSelectedMillis = remember(value) {
-            PmsDateUtils.parseIsoDateToUtcMillis(value)
-        }
-        val datePickerState = rememberDatePickerState(
-            initialSelectedDateMillis = initialSelectedMillis,
-            initialDisplayedMonthMillis = initialSelectedMillis ?: initialDisplayedMonthMillis
-        )
-        DatePickerDialog(
-            onDismissRequest = { showDatePicker = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        datePickerState.selectedDateMillis?.let { millis ->
-                            onDateSelected(PmsDateUtils.formatUtcMillisToIsoDate(millis))
-                        }
-                        showDatePicker = false
-                    },
-                    enabled = datePickerState.selectedDateMillis != null,
-                    modifier = Modifier.testTag("date_picker_confirm_button")
-                ) {
-                    Text("OK")
-                }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (allowClear && value.isNotBlank()) {
-                        TextButton(
-                            onClick = {
-                                onDateSelected("")
-                                showDatePicker = false
-                            },
-                            modifier = Modifier.testTag("date_picker_clear_button")
-                        ) {
-                            Text("Clear")
-                        }
-                    }
-                    TextButton(
-                        onClick = { showDatePicker = false },
-                        modifier = Modifier.testTag("date_picker_cancel_button")
-                    ) {
-                        Text("Cancel")
-                    }
-                }
-            },
-            modifier = Modifier.testTag("pms_date_picker_dialog")
-        ) {
-            DatePicker(
-                state = datePickerState,
-                title = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(start = 24.dp, end = 12.dp, top = 16.dp)
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer
                     )
                 }
-            )
+            }
+            if (!technicalDetails.isNullOrBlank()) {
+                TechnicalDetailsDisclosure(
+                    details = technicalDetails,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    testTagPrefix = "sheet_"
+                )
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onRetry,
+                    enabled = !isBusy,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    ),
+                    modifier = Modifier.testTag(retryTestTag)
+                ) {
+                    Text(retryLabel)
+                }
+                if (onCheckConnection != null) {
+                    OutlinedButton(
+                        onClick = onCheckConnection,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer
+                        ),
+                        modifier = Modifier.testTag(connectionTestTag)
+                    ) {
+                        Text("Check Connection")
+                    }
+                }
+            }
         }
     }
 }

@@ -11,7 +11,6 @@
     <string name="cd_clear_rate_plan">Clear selected rate plan</string>
     <string name="cd_clear_booking_draft">Clear booking draft</string>
     <string name="cd_close_sheet">Close panel</string>
-    <string name="cd_select_date">Select date</string>
     <string name="label_chat_input">Message BedDesk</string>
     <string name="hint_chat_input">Ask BedDesk to search, book, check in, or bill…</string>
     <string name="secrets_missing_banner">Property connection not set up yet. Contact your administrator to connect BedDesk to your live property.</string>
