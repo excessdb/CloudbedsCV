@@ -130,7 +130,8 @@ fun AccessibleRadioRow(
     titleStyle: TextStyle = MaterialTheme.typography.bodyMedium,
     titleFontWeight: FontWeight? = FontWeight.Medium,
     subtitleStyle: TextStyle = MaterialTheme.typography.bodySmall,
-    contentPadding: PaddingValues = PaddingValues(vertical = 4.dp)
+    contentPadding: PaddingValues = PaddingValues(vertical = 4.dp),
+    controlAtEnd: Boolean = false
 ) {
     val contentAlpha = if (enabled) 1f else 0.38f
     Row(
@@ -147,12 +148,14 @@ fun AccessibleRadioRow(
             .padding(contentPadding),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        RadioButton(
-            selected = selected,
-            onClick = null,
-            enabled = enabled
-        )
-        Spacer(modifier = Modifier.width(10.dp))
+        if (!controlAtEnd) {
+            RadioButton(
+                selected = selected,
+                onClick = null,
+                enabled = enabled
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
@@ -167,6 +170,14 @@ fun AccessibleRadioRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha)
                 )
             }
+        }
+        if (controlAtEnd) {
+            Spacer(modifier = Modifier.width(8.dp))
+            RadioButton(
+                selected = selected,
+                onClick = null,
+                enabled = enabled
+            )
         }
     }
 }

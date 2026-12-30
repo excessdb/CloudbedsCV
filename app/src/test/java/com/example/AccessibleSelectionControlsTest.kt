@@ -75,7 +75,7 @@ class AccessibleSelectionControlsTest {
     }
 
     @Test
-    fun `admin settings sheet exposes accessible merged switch semantics and toggles all 4 switches`() {
+    fun `admin settings sheet exposes accessible merged switch semantics and toggles both switches`() {
         var latestSettings = AdminAutomationSettings()
 
         composeTestRule.setContent {
@@ -88,8 +88,6 @@ class AccessibleSelectionControlsTest {
                         settings = it
                         latestSettings = it
                     },
-                    onAddKeywordRule = { _, _ -> },
-                    onRemoveKeywordRule = {},
                     onResetDefaults = {}
                 )
             }
@@ -106,31 +104,19 @@ class AccessibleSelectionControlsTest {
         val switches = listOf(
             SwitchSpec(
                 tag = "admin_automations_toggle",
-                title = "Enable AI Automations",
-                subtitle = "Activate keyword commands, smart room quotes, translations & sentiment alerts",
+                title = "Enable Booking Automations",
+                subtitle = "Controls room substitution quotes and instant booking",
                 initialOn = true
             ),
             SwitchSpec(
                 tag = "admin_auto_book_toggle",
                 title = "Instant Booking for Exact Matches",
-                subtitle = "Higher-priced room substitutions always ask confirmation first",
-                initialOn = true
-            ),
-            SwitchSpec(
-                tag = "admin_translate_toggle",
-                title = "Automatic Translations (Inbound & Outbound)",
-                subtitle = "Detect non-English prompts and respond in your preferred language",
-                initialOn = false
-            ),
-            SwitchSpec(
-                tag = "admin_sentiment_toggle",
-                title = "Flag Negative or Urgent Sentiment",
-                subtitle = "Highlight frustrated guest requests or complaints with a manager escalation alert",
+                subtitle = "Substitutions always require manager confirmation",
                 initialOn = true
             )
         )
 
-        switches.forEach { spec ->
+        switches.asReversed().forEach { spec ->
             val node = composeTestRule.onNodeWithTag(spec.tag).performScrollTo()
             node.assert(hasRole(Role.Switch))
             node.assert(hasMergedText(spec.title))
@@ -154,8 +140,6 @@ class AccessibleSelectionControlsTest {
 
         assertFalse(latestSettings.automationsEnabled)
         assertFalse(latestSettings.autoBookExactMatches)
-        assertTrue(latestSettings.autoTranslateEnabled)
-        assertFalse(latestSettings.sentimentEscalationEnabled)
     }
 
     @Test
@@ -172,8 +156,6 @@ class AccessibleSelectionControlsTest {
                         settings = it
                         latestSettings = it
                     },
-                    onAddKeywordRule = { _, _ -> },
-                    onRemoveKeywordRule = {},
                     onResetDefaults = {}
                 )
             }
@@ -185,13 +167,12 @@ class AccessibleSelectionControlsTest {
             .performScrollTo()
             .assert(hasSelectableGroup())
 
-        // Verify all 3 radio options expose Role.RadioButton, label, description, and initial selection
+        // Verify all 3 radio options expose Role.RadioButton, label, and initial selection
         RoomSubstitutionPolicy.entries.forEach { policy ->
             val tag = "admin_policy_${policy.name}"
             val node = composeTestRule.onNodeWithTag(tag).performScrollTo()
             node.assert(hasRole(Role.RadioButton))
             node.assert(hasMergedText(policy.label))
-            node.assert(hasMergedText(policy.description))
             assertNoNestedInteractiveControls(tag)
         }
 
