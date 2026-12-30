@@ -132,7 +132,7 @@ class DarkModeThemeRobolectricTest {
         // Unified currency formatting across ReservationCard, PaymentReceipt, RatePlans, and Booking Quote
         composeTestRule.onNodeWithText("Total $420.00 • Paid $0.00").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("Balance Due: $150.00").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("$150.00 via VISA").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("$150.00 via Visa").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("Room: Deluxe King • Base: $150.00").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("$300.00").performScrollTo().assertIsDisplayed()
 

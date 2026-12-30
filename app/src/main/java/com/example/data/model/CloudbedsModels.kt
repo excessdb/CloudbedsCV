@@ -160,7 +160,7 @@ data class ReservationSearchFilter(
             val to = checkOutTo.ifBlank { "…" }
             parts += "Check-out: $from to $to"
         }
-        if (status.isNotBlank()) parts += "Status: $status"
+        if (status.isNotBlank()) parts += "Status: ${ReservationStatus.fromApi(status).displayLabel}"
         return if (parts.isEmpty()) "Recent reservations" else parts.joinToString(" • ")
     }
 }

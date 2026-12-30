@@ -73,6 +73,7 @@ import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomSubstitutionPolicy
 import com.example.data.model.RoomTypeInfo
+import com.example.data.remote.CloudbedsApiClient
 import com.example.data.repository.CloudbedsRepository
 import com.example.ui.components.BookingFieldRow
 import com.example.ui.components.EditReservationSheet
@@ -95,7 +96,14 @@ import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1103,6 +1111,47 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `CloudbedsApiClient getRoomTypes strips HTML tags and collapses whitespace`() = runBlocking {
+        val payload = """
+            {
+              "success": true,
+              "data": [
+                {
+                  "roomTypeID": "RT-HTML-1",
+                  "roomTypeName": "Oceanfront Suite",
+                  "roomTypeDescription": "<div><p>Bright   <b>King</b>   suite</p><br/><span>with\t\npanoramic   views.</span></div>",
+                  "maxGuests": 3,
+                  "roomsAvailable": 2,
+                  "roomRate": 325.0
+                }
+              ]
+            }
+        """.trimIndent()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(payload.toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_html_test_token" }
+        )
+
+        val result = apiClient.getRoomTypes(propertyId = "177810")
+        assertTrue(result.isSuccess)
+        val rooms = result.getOrThrow()
+        assertEquals(1, rooms.size)
+        assertEquals("Bright King suite with panoramic views.", rooms.first().description)
+    }
+
+    @Test
     fun `dashboard KPI tiles filter queues, display balance badges, open payment sheet, and trigger check-out`() {
         val fakeRepo = FakeCloudbedsRepository()
         val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
@@ -1802,12 +1851,7 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule
-            .onNodeWithText("API Ready", useUnmergedTree = true)
-            .assertIsDisplayed()
-            .assertNoTextOverflow()
-
-        composeTestRule
-            .onNodeWithText("• Grand Harbor Hotel • MCP Live", useUnmergedTree = true)
+            .onNodeWithText("Grand Harbor Hotel · Connected", useUnmergedTree = true)
             .assertIsDisplayed()
             .assertNoTextOverflow()
 
@@ -2052,8 +2096,8 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithTag("connection_status_button")
             .assertIsDisplayed()
-            .assertTextContains("API Ready", substring = true)
-            .assertContentDescriptionEquals("Connection status: Grand Harbor Hotel, API Ready, MCP Live")
+            .assertTextContains("Connected", substring = true)
+            .assertContentDescriptionEquals("Connection status: Grand Harbor Hotel, Connected")
     }
 
     @Test
@@ -2070,8 +2114,8 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithTag("connection_status_button")
             .assertIsDisplayed()
-            .assertTextContains("API Key Missing", substring = true)
-            .assertContentDescriptionEquals("Connection status: Grand Harbor Hotel, API Key Missing, Cloudbeds API")
+            .assertTextContains("Connection needed", substring = true)
+            .assertContentDescriptionEquals("Connection status: Grand Harbor Hotel, Connection needed")
     }
 
     @Test
