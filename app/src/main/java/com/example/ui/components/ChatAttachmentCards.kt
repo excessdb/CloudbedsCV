@@ -5,7 +5,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -32,6 +34,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Hotel
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
@@ -59,6 +63,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -78,6 +83,7 @@ import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
+import com.example.ui.presenter.HospitalityCopyPresenter
 import com.example.ui.state.PendingActionStatus
 import com.example.ui.state.PendingPmsAction
 import com.example.ui.theme.AmberStatus
@@ -1253,7 +1259,7 @@ fun PaymentReceiptAttachmentCard(
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "${CurrencyFormatter.format(receipt.amount, receipt.currency)} via ${receipt.paymentType.uppercase(Locale.US)}",
+                text = "${CurrencyFormatter.format(receipt.amount, receipt.currency)} via ${HospitalityCopyPresenter.paymentMethodLabel(receipt.paymentType)}",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onTertiaryContainer
             )
@@ -1560,6 +1566,7 @@ fun SimpleInfoAttachmentCard(
     title: String,
     body: String,
     isError: Boolean = false,
+    technicalDetails: String? = null,
     isBusy: Boolean = false,
     retryLabel: String = "Retry",
     onRetry: (() -> Unit)? = null,
@@ -1572,7 +1579,7 @@ fun SimpleInfoAttachmentCard(
         MaterialTheme.colorScheme.surfaceContainerLow
     }
     val border: Color = if (isError) {
-        MaterialTheme.colorScheme.error
+        MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
     } else {
         MaterialTheme.colorScheme.outlineVariant
     }
@@ -1587,6 +1594,7 @@ fun SimpleInfoAttachmentCard(
         MaterialTheme.colorScheme.onSurface
     }
     val hasActions = onRetry != null || onEditDraft != null || onCheckConnection != null
+    val cleanDetails = technicalDetails?.trim().takeIf { !it.isNullOrBlank() }
 
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -1597,10 +1605,7 @@ fun SimpleInfoAttachmentCard(
             .statusLiveRegion(isError = isError, mergeDescendants = true)
             .testTag(if (isError) "error_info_card" else "info_card")
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Column(modifier = Modifier.padding(12.dp)) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.Top
@@ -1614,7 +1619,7 @@ fun SimpleInfoAttachmentCard(
                     )
                 }
                 SelectionContainer {
-                    Column {
+                    Column(modifier = Modifier.weight(1f, fill = false)) {
                         SectionHeading(
                             text = title,
                             style = MaterialTheme.typography.titleSmall,
@@ -1630,19 +1635,36 @@ fun SimpleInfoAttachmentCard(
                 }
             }
 
+            if (cleanDetails != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                TechnicalDetailsDisclosure(
+                    details = cleanDetails,
+                    contentColor = if (isError) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+
             if (hasActions) {
                 val actionBorderColor = if (isError) {
                     MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
                 } else {
                     MaterialTheme.colorScheme.outline
                 }
-                val actionContentColor = if (isError) {
-                    MaterialTheme.colorScheme.onErrorContainer
-                } else {
-                    MaterialTheme.colorScheme.primary
-                }
+                val actionColors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = if (isError) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                )
                 FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -1651,10 +1673,7 @@ fun SimpleInfoAttachmentCard(
                             onClick = onRetry,
                             enabled = !isBusy,
                             border = BorderStroke(1.dp, actionBorderColor),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = MaterialTheme.colorScheme.surface,
-                                contentColor = actionContentColor
-                            ),
+                            colors = actionColors,
                             modifier = Modifier.testTag("error_card_retry_button")
                         ) {
                             Text(retryLabel)
@@ -1665,10 +1684,7 @@ fun SimpleInfoAttachmentCard(
                             onClick = onEditDraft,
                             enabled = !isBusy,
                             border = BorderStroke(1.dp, actionBorderColor),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = MaterialTheme.colorScheme.surface,
-                                contentColor = actionContentColor
-                            ),
+                            colors = actionColors,
                             modifier = Modifier.testTag("error_card_edit_draft_button")
                         ) {
                             Text("Edit Draft")
@@ -1678,15 +1694,66 @@ fun SimpleInfoAttachmentCard(
                         OutlinedButton(
                             onClick = onCheckConnection,
                             border = BorderStroke(1.dp, actionBorderColor),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = MaterialTheme.colorScheme.surface,
-                                contentColor = actionContentColor
-                            ),
+                            colors = actionColors,
                             modifier = Modifier.testTag("error_card_connection_button")
                         ) {
                             Text("Check Connection")
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/** Keeps the raw reason behind a toggle so error text can stay in plain language. */
+@Composable
+internal fun TechnicalDetailsDisclosure(
+    details: String,
+    contentColor: Color,
+    testTagPrefix: String = ""
+) {
+    var expanded by rememberSaveable(details) { mutableStateOf(false) }
+    Column {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { expanded = !expanded }
+                .padding(vertical = 4.dp, horizontal = 2.dp)
+                .testTag("${testTagPrefix}technical_details_toggle")
+        ) {
+            Text(
+                text = if (expanded) "Hide technical details" else "Show technical details",
+                style = MaterialTheme.typography.labelMedium,
+                color = contentColor
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .testTag("${testTagPrefix}technical_details_content")
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = details,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
                 }
             }
         }

@@ -117,6 +117,7 @@ import com.example.ui.components.SimpleInfoAttachmentCard
 import com.example.ui.components.chatMessageBubbleSemantics
 import com.example.ui.components.formatAssistantReplyAnnouncement
 import com.example.ui.components.politeLiveRegion
+import com.example.ui.presenter.HospitalityCopyPresenter
 import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
@@ -227,9 +228,7 @@ private fun PmsChatScreenContent(
     val onRetryError = remember(viewModel) {
         { action: ErrorRecoveryAction -> viewModel.retryErrorAction(action) }
     }
-    val onOpenConnectionSheet = remember(viewModel) {
-        { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
-    }
+    val onOpenConnectionSheet = remember(viewModel) { { viewModel.openSheet(ActiveSheet.ConnectionStatus) } }
 
     val lastMessage = uiState.messages.lastOrNull()
     val lastMessageTextLength = if (lastMessage != null && lastMessage.id == streamingReplyState.messageId) {
@@ -283,7 +282,7 @@ private fun PmsChatScreenContent(
                 // Top Operations Header
                 TopOperationsBar(
                     propertyName = uiState.connectionStatus.property?.propertyName
-                        ?: "Cloudbeds PMS",
+                        ?: "Your Property",
                     apiConfigured = uiState.connectionStatus.apiKeyConfigured,
                     mcpReachable = uiState.connectionStatus.mcpReachable,
                     isProcessing = uiState.isProcessing,
@@ -463,8 +462,8 @@ private fun PmsChatScreenContent(
                 isProcessing = uiState.isProcessing,
                 onDismiss = { viewModel.closeSheet() },
                 onSearch = { filter -> viewModel.searchReservations(filter) },
-                isSubmitting = uiState.isSheetSubmitting,
-                errorMessage = uiState.sheetError,
+                errorMessage = uiState.sheetError?.guidance,
+                errorDetails = uiState.sheetError?.technicalDetails,
                 onCheckConnection = { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
             )
         }
@@ -502,8 +501,8 @@ private fun PmsChatScreenContent(
                         )
                     }
                 },
-                isSubmitting = uiState.isSheetSubmitting,
-                errorMessage = uiState.sheetError,
+                errorMessage = uiState.sheetError?.guidance,
+                errorDetails = uiState.sheetError?.technicalDetails,
                 onCheckConnection = { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
             )
         }
@@ -527,8 +526,8 @@ private fun PmsChatScreenContent(
                     viewModel.updateBookingDraft(updated)
                     viewModel.submitBookingDraft()
                 },
-                isSubmitting = uiState.isSheetSubmitting,
-                errorMessage = uiState.sheetError,
+                errorMessage = uiState.sheetError?.guidance,
+                errorDetails = uiState.sheetError?.technicalDetails,
                 onCheckConnection = { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
             )
         }
@@ -541,8 +540,8 @@ private fun PmsChatScreenContent(
                 onSubmitPayment = { resId, amount, method, note, isDeposit ->
                     viewModel.processPayment(resId, amount, method, note, isDeposit)
                 },
-                isSubmitting = uiState.isSheetSubmitting,
-                errorMessage = uiState.sheetError,
+                errorMessage = uiState.sheetError?.guidance,
+                errorDetails = uiState.sheetError?.technicalDetails,
                 onCheckConnection = { viewModel.openSheet(ActiveSheet.ConnectionStatus) }
             )
         }
@@ -996,14 +995,14 @@ private fun TopOperationsBar(
                     val apiStatusLabel = stringResource(
                         if (apiConfigured) R.string.api_status_ready else R.string.api_status_missing
                     )
-                    val connectionModeLabel = stringResource(
-                        if (mcpReachable) R.string.connection_mode_mcp_live else R.string.connection_mode_cloudbeds_api
+                    val connectionSubtitleText = HospitalityCopyPresenter.connectionSubtitle(
+                        propertyName = propertyName,
+                        isConnected = apiConfigured
                     )
                     val connectionStatusDescription = stringResource(
                         R.string.cd_connection_status_summary,
                         propertyName,
-                        apiStatusLabel,
-                        connectionModeLabel
+                        apiStatusLabel
                     )
                     AccessibleActionSurface(
                         actionLabel = "Open connection status",
@@ -1033,16 +1032,9 @@ private fun TopOperationsBar(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = apiStatusLabel,
+                                text = connectionSubtitleText,
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Text(
-                                text = "• $propertyName • $connectionModeLabel",
-                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
@@ -1117,7 +1109,7 @@ private fun ConciergeHeroBanner(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Manage reservations, check-in/out, rate plans, and folio payments via Cloudbeds API & MCP.",
+                        text = "Manage reservations, check-in/out, rate plans, and guest payments from one front-desk workspace.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1310,8 +1302,8 @@ internal fun ChatMessageRow(
     onOpenBookingEditor: () -> Unit,
     onConfirmCreateBooking: () -> Unit,
     onSelectRatePlan: (com.example.data.model.RatePlan) -> Unit,
-    onConfirmPendingAction: (String) -> Unit = {},
-    onCancelPendingAction: (String) -> Unit = {},
+    onConfirmPendingAction: (String) -> Unit,
+    onCancelPendingAction: (String) -> Unit,
     onRetryError: (ErrorRecoveryAction) -> Unit = {},
     onOpenConnectionSheet: () -> Unit = {}
 ) {
@@ -1348,7 +1340,7 @@ internal fun ChatMessageRow(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = message.toolBadge.uppercase(),
+                            text = HospitalityCopyPresenter.formatBadge(message.toolBadge).uppercase(),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.secondary
                         )
@@ -1494,8 +1486,9 @@ internal fun ChatMessageRow(
 
                 is ChatAttachment.McpOutputCard -> {
                     SimpleInfoAttachmentCard(
-                        title = "Cloudbeds MCP · ${attachment.toolName}",
-                        body = attachment.output
+                        title = "Property Tool Result",
+                        body = attachment.output,
+                        technicalDetails = attachment.toolName.takeIf { it.isNotBlank() }?.let { "Tool: $it" }
                     )
                 }
 
@@ -1514,6 +1507,7 @@ internal fun ChatMessageRow(
                         title = attachment.title,
                         body = attachment.message,
                         isError = true,
+                        technicalDetails = attachment.technicalDetails,
                         isBusy = isProcessing,
                         retryLabel = attachment.retryLabel,
                         onRetry = attachment.retryAction?.let { action ->

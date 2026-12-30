@@ -82,7 +82,9 @@ class ErrorRecoveryRobolectricTest {
         // Sheet remains open with inline error banner and preserved notes
         assertTrue(viewModel.uiState.value.activeSheet is ActiveSheet.EditReservation)
         composeTestRule.onNodeWithTag("sheet_inline_error_banner").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("sheet_technical_details_toggle").performScrollTo().performClick()
         composeTestRule.onNodeWithText("Cloudbeds timed out while updating check-out dates.", substring = true)
+            .performScrollTo()
             .assertIsDisplayed()
         composeTestRule.onNodeWithTag("sheet_error_retry_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("sheet_error_connection_button").assertIsDisplayed()
@@ -309,11 +311,16 @@ class ErrorRecoveryRobolectricTest {
         composeTestRule.onNodeWithTag("error_card_edit_draft_button").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("error_card_connection_button").performScrollTo().assertIsDisplayed()
 
-        // Retry recovers cleanly
+        // Retrying a write only asks for confirmation
         fakeRepo.failNextCreateReservation = null
         composeTestRule.onNodeWithTag("error_card_retry_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
+        assertEquals(1, fakeRepo.createAttempts)
 
+        composeTestRule.onNodeWithTag("pending_action_confirm_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(2, fakeRepo.createAttempts)
         composeTestRule.onNodeWithTag("reservation_card_RES-999").performScrollTo().assertIsDisplayed()
     }
 
@@ -335,7 +342,10 @@ class ErrorRecoveryRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("connection_sync_error_banner").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("MCP endpoint unreachable (503)").assertIsDisplayed()
+        composeTestRule.onNodeWithText(
+            "Could not check the property connection. Check your internet connection and try again.",
+            substring = true
+        ).assertIsDisplayed()
         composeTestRule.onNodeWithTag("connection_retry_sync_button").assertIsDisplayed()
 
         // Retry Sync clears error once connection succeeds
@@ -344,7 +354,10 @@ class ErrorRecoveryRobolectricTest {
         composeTestRule.waitForIdle()
 
         assertNull(viewModel.uiState.value.connectionRefreshError)
-        composeTestRule.onNodeWithText("Connected (2 MCP tools discovered)").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("connection_technical_details_toggle").performScrollTo().performClick()
+        composeTestRule.onNodeWithText("Connected (2 MCP tools discovered)", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
     }
 
     @Test
@@ -367,9 +380,12 @@ class ErrorRecoveryRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("error_info_card").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("Response Stream Interrupted").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Network dropped mid-stream").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("error_card_retry_button").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Reply interrupted").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("technical_details_toggle").performScrollTo().performClick()
+        composeTestRule.onNodeWithText("Network dropped mid-stream", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("error_card_retry_button").performScrollTo().assertIsDisplayed()
 
         // Retry stream recovers and renders completed reply
         fakeAi.failNextStream = null
@@ -400,10 +416,13 @@ class ErrorRecoveryRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("error_info_card").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("Room & Rate Lookup Warning").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Room types endpoint timed out", substring = true).assertIsDisplayed()
-        composeTestRule.onNodeWithTag("error_card_retry_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("error_card_edit_draft_button").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Rooms or rates not loaded").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("technical_details_toggle").performScrollTo().performClick()
+        composeTestRule.onNodeWithText("Room types endpoint timed out", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("error_card_retry_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("error_card_edit_draft_button").performScrollTo().assertIsDisplayed()
 
         // Retry catalog lookup succeeds
         fakeRepo.failNextRoomTypes = null
@@ -459,6 +478,7 @@ private class RecoverableFakeRepository : CloudbedsRepository() {
     var failNextRatePlans: String? = null
     var paymentGate: CompletableDeferred<Unit>? = null
     var paymentAttempts: Int = 0
+    var createAttempts: Int = 0
 
     val reservations = mutableListOf(
         ReservationSummary(
@@ -577,6 +597,7 @@ private class RecoverableFakeRepository : CloudbedsRepository() {
     }
 
     override suspend fun createReservation(draft: BookingDraft): Result<ReservationSummary> {
+        createAttempts += 1
         failNextCreateReservation?.let { return Result.failure(IllegalStateException(it)) }
         val created = ReservationSummary(
             reservationId = "RES-999",

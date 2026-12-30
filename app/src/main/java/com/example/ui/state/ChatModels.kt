@@ -13,13 +13,13 @@ import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationSearchPage
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
+import com.example.ui.presenter.PresentedError
 
 enum class MessageSender {
     USER,
     ASSISTANT
 }
 
-@Immutable
 sealed interface ErrorRecoveryAction {
     data class RetryUserMessage(val prompt: String) : ErrorRecoveryAction
     data class RetryReservationSearch(val filter: ReservationSearchFilter) : ErrorRecoveryAction
@@ -229,6 +229,7 @@ sealed interface ChatAttachment {
     data class ErrorNotice(
         val title: String,
         val message: String,
+        val technicalDetails: String? = null,
         val retryAction: ErrorRecoveryAction? = null,
         val retryLabel: String = "Retry",
         val canEditDraft: Boolean = false,
@@ -312,7 +313,7 @@ data class PmsChatUiState(
     val pendingAction: PendingPmsAction? = null,
     val activeSheet: ActiveSheet? = null,
     val isSheetSubmitting: Boolean = false,
-    val sheetError: String? = null,
+    val sheetError: PresentedError? = null,
     val pendingConfirmation: PendingReservationAction? = null,
     val folioState: FolioSheetState? = null
 )

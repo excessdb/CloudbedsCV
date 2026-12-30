@@ -18,6 +18,9 @@ import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 import com.example.data.repository.CloudbedsRepository
+import com.example.ui.state.PendingActionStatus
+import com.example.ui.state.PendingPmsAction
+import com.example.ui.state.ErrorRecoveryAction
 import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.MessageSender
@@ -122,12 +125,13 @@ class PmsChatViewModelTest {
 
         assertFalse(viewModel.uiState.value.isProcessing)
         assertFalse(viewModel.uiState.value.isSheetSubmitting)
-        assertNull(viewModel.uiState.value.activeSheet)
+        // Finishing the search must not close a different sheet opened in the meantime
+        assertEquals(ActiveSheet.ConnectionStatus, viewModel.uiState.value.activeSheet)
         assertTrue(viewModel.uiState.value.messages.any {
             it.sender == MessageSender.USER && it.text == "Search reservations (${filter.describe()})"
         })
         val lastMessage = viewModel.uiState.value.messages.last()
-        assertEquals("Cloudbeds · getReservations", lastMessage.toolBadge)
+        assertEquals("Reservation Search", lastMessage.toolBadge)
         assertTrue(lastMessage.attachment is ChatAttachment.ReservationsList)
     }
 
@@ -146,8 +150,9 @@ class PmsChatViewModelTest {
 
         assertFalse(viewModel.uiState.value.isProcessing)
         val errorAttachment = viewModel.uiState.value.messages.last().attachment as ChatAttachment.ErrorNotice
-        assertEquals("getReservations Failed", errorAttachment.title)
-        assertEquals("Search timed out", errorAttachment.message)
+        assertEquals("Could not search reservations", errorAttachment.title)
+        assertTrue(errorAttachment.technicalDetails.orEmpty().contains("Search timed out"))
+        assertTrue(errorAttachment.technicalDetails.orEmpty().contains("getReservations"))
 
         // CancellationException inside block still resets isProcessing in finally
         viewModel.processPayment("RES-101", 100.0, "credit", "Deposit", true)
@@ -173,7 +178,7 @@ class PmsChatViewModelTest {
         })
         val checkInMsg = viewModel.uiState.value.messages.last()
         assertEquals("Checked in reservation #RES-101 (Maria Lopez).", checkInMsg.text)
-        assertEquals("Cloudbeds · putReservation", checkInMsg.toolBadge)
+        assertEquals("Guest Check-In", checkInMsg.toolBadge)
         assertTrue(checkInMsg.attachment is ChatAttachment.ReservationDetail)
 
         viewModel.checkOutReservation("RES-102")
@@ -187,7 +192,7 @@ class PmsChatViewModelTest {
         })
         val checkOutMsg = viewModel.uiState.value.messages.last()
         assertEquals("Checked out reservation #RES-102 (Liam Carter).", checkOutMsg.text)
-        assertEquals("Cloudbeds · putReservation", checkOutMsg.toolBadge)
+        assertEquals("Guest Check-Out", checkOutMsg.toolBadge)
         assertTrue(checkOutMsg.attachment is ChatAttachment.ReservationDetail)
 
         // Verify error labels for both transitions
@@ -195,13 +200,15 @@ class PmsChatViewModelTest {
         viewModel.checkInReservation("RES-101")
         advanceUntilIdle()
         val checkInErr = viewModel.uiState.value.messages.last().attachment as ChatAttachment.ErrorNotice
-        assertEquals("putReservation (Check-In) Failed", checkInErr.title)
+        assertEquals("Could not check in guest", checkInErr.title)
+        assertTrue(checkInErr.technicalDetails.orEmpty().contains("putReservation (Check-In)"))
 
         repo.failCheckOut = true
         viewModel.checkOutReservation("RES-102")
         advanceUntilIdle()
         val checkOutErr = viewModel.uiState.value.messages.last().attachment as ChatAttachment.ErrorNotice
-        assertEquals("putReservation (Check-Out) Failed", checkOutErr.title)
+        assertEquals("Could not check out guest", checkOutErr.title)
+        assertTrue(checkOutErr.technicalDetails.orEmpty().contains("putReservation (Check-Out)"))
     }
 
     @Test
@@ -302,7 +309,7 @@ class PmsChatViewModelTest {
         assertEquals(cachedProp, viewModel.uiState.value.connectionStatus.property)
         assertTrue(viewModel.uiState.value.recentReservations.any { it.reservationId == "RES-101" })
         val msg = viewModel.uiState.value.messages.last()
-        assertEquals("Cloudbeds · Dashboard", msg.toolBadge)
+        assertEquals("Daily Summary", msg.toolBadge)
         assertTrue(msg.text.contains("with 4 arrivals today."))
         assertTrue(msg.attachment is ChatAttachment.DashboardSummaryCard)
     }
@@ -331,7 +338,7 @@ class PmsChatViewModelTest {
         assertNull(viewModel.uiState.value.connectionStatus.property)
         assertNotNull(viewModel.uiState.value.dashboardSummary)
         val msg = viewModel.uiState.value.messages.last()
-        assertEquals("Cloudbeds · Dashboard", msg.toolBadge)
+        assertEquals("Daily Summary", msg.toolBadge)
         assertTrue(msg.text.contains("with 1 check-in(s) scheduled today."))
         assertTrue(msg.attachment is ChatAttachment.DashboardSummaryCard)
 
@@ -345,7 +352,105 @@ class PmsChatViewModelTest {
         assertTrue(viewModel.uiState.value.isDashboardExpanded)
         assertEquals("Dashboard unavailable", viewModel.uiState.value.dashboardError)
         val errNotice = viewModel.uiState.value.messages.last().attachment as ChatAttachment.ErrorNotice
-        assertEquals("getDashboard Failed", errNotice.title)
+        assertEquals("Could not load daily summary", errNotice.title)
+        assertTrue(errNotice.technicalDetails.orEmpty().contains("getDashboard"))
+    }
+
+    @Test
+    fun `retrying a failed write asks for confirmation before sending it again`() = runTest(testDispatcher) {
+        val repo = TestCloudbedsRepository(
+            apiKeyConfigured = false,
+            processPaymentHandler = { Result.failure(IllegalStateException("Card declined")) }
+        )
+        repo.failCheckIn = true
+        val viewModel = PmsChatViewModel(repo, StubAiOrchestrator())
+        advanceUntilIdle()
+
+        fun lastError() = viewModel.uiState.value.messages.last().attachment as ChatAttachment.ErrorNotice
+
+        viewModel.processPayment("RES-101", 50.0, "cash", null, false)
+        advanceUntilIdle()
+        viewModel.retryErrorAction(lastError().retryAction!!)
+        advanceUntilIdle()
+        assertEquals(1, repo.processPaymentCalls)
+        val payment = viewModel.uiState.value.pendingAction as PendingPmsAction.ProcessPayment
+        viewModel.confirmPendingAction(payment.actionId)
+        advanceUntilIdle()
+        assertEquals(2, repo.processPaymentCalls)
+
+        viewModel.checkInReservation("RES-101")
+        advanceUntilIdle()
+        viewModel.retryErrorAction(lastError().retryAction!!)
+        advanceUntilIdle()
+        assertEquals(1, repo.checkInCalls)
+        assertTrue(viewModel.uiState.value.pendingAction is PendingPmsAction.CheckIn)
+    }
+
+    @Test
+    fun `payment with an unknown outcome offers a balance check instead of a resubmit`() = runTest(testDispatcher) {
+        val repo = TestCloudbedsRepository(
+            apiKeyConfigured = false,
+            processPaymentHandler = {
+                Result.failure(IllegalStateException("Cloudbeds postPayment failed (HTTP 504): timeout"))
+            }
+        )
+        val viewModel = PmsChatViewModel(repo, StubAiOrchestrator())
+        advanceUntilIdle()
+
+        viewModel.openSheet(ActiveSheet.ProcessPayment(repo.confirmedReservation))
+        viewModel.processPayment("RES-101", 50.0, "cash", null, false)
+        advanceUntilIdle()
+
+        // The sheet closes so its button cannot post the same charge again
+        assertNull(viewModel.uiState.value.activeSheet)
+        assertNull(viewModel.uiState.value.sheetError)
+        val notice = viewModel.uiState.value.messages.last().attachment as ChatAttachment.ErrorNotice
+        assertEquals("Payment status unknown", notice.title)
+        assertEquals(ErrorRecoveryAction.RetryGetReservation("RES-101"), notice.retryAction)
+        assertEquals("Check balance", notice.retryLabel)
+    }
+
+    @Test
+    fun `direct payment cancels the matching assistant card so it cannot post twice`() = runTest(testDispatcher) {
+        val repo = TestCloudbedsRepository(apiKeyConfigured = false)
+        val viewModel = PmsChatViewModel(repo, PaymentPlanOrchestrator())
+        advanceUntilIdle()
+
+        viewModel.sendUserMessage("Charge RES-101 50 dollars cash")
+        advanceUntilIdle()
+        val staged = viewModel.uiState.value.pendingAction as PendingPmsAction.ProcessPayment
+
+        viewModel.processPayment("RES-101", 50.0, "cash", null, false)
+        advanceUntilIdle()
+        viewModel.confirmPendingAction(staged.actionId)
+        advanceUntilIdle()
+
+        assertEquals(1, repo.processPaymentCalls)
+        assertNull(viewModel.uiState.value.pendingAction)
+        val card = viewModel.uiState.value.messages
+            .mapNotNull { it.attachment as? ChatAttachment.PendingActionConfirmationCard }
+            .single()
+        assertEquals(PendingActionStatus.CANCELED, card.status)
+    }
+
+    private class PaymentPlanOrchestrator : BedDeskAiOrchestrator() {
+        override suspend fun planManagerAction(
+            userMessage: String,
+            recentHistory: List<Pair<String, String>>,
+            property: PropertySummary?,
+            selectedRatePlan: RatePlan?,
+            activeDraft: BookingDraft?,
+            recentReservations: List<ReservationSummary>,
+            adminSettings: AdminAutomationSettings
+        ): Result<BedDeskActionPlan> = Result.success(
+            BedDeskActionPlan(
+                intent = PmsIntent.PROCESS_PAYMENT,
+                assistantMessage = "",
+                reservationId = "RES-101",
+                paymentAmount = 50.0,
+                paymentType = "cash"
+            )
+        )
     }
 
     private class StubAiOrchestrator : BedDeskAiOrchestrator() {

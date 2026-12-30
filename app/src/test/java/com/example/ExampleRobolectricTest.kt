@@ -1793,12 +1793,7 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule
-            .onNodeWithText("API Ready", useUnmergedTree = true)
-            .assertIsDisplayed()
-            .assertNoTextOverflow()
-
-        composeTestRule
-            .onNodeWithText("• Grand Harbor Hotel • MCP Live", useUnmergedTree = true)
+            .onNodeWithText("Grand Harbor Hotel · Connected", useUnmergedTree = true)
             .assertIsDisplayed()
             .assertNoTextOverflow()
 
@@ -2043,8 +2038,8 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithTag("connection_status_button")
             .assertIsDisplayed()
-            .assertTextContains("API Ready", substring = true)
-            .assertContentDescriptionEquals("Connection status: Grand Harbor Hotel, API Ready, MCP Live")
+            .assertTextContains("Connected", substring = true)
+            .assertContentDescriptionEquals("Connection status: Grand Harbor Hotel, Connected")
     }
 
     @Test
@@ -2061,8 +2056,8 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithTag("connection_status_button")
             .assertIsDisplayed()
-            .assertTextContains("API Key Missing", substring = true)
-            .assertContentDescriptionEquals("Connection status: Grand Harbor Hotel, API Key Missing, Cloudbeds API")
+            .assertTextContains("Connection needed", substring = true)
+            .assertContentDescriptionEquals("Connection status: Grand Harbor Hotel, Connection needed")
     }
 
     @Test
