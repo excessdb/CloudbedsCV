@@ -73,7 +73,10 @@ data class AdminAutomationSettings(
 }
 
 class AdminSettingsStore(context: Context?) {
-    private val prefs = context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context?.applicationContext
+    private val prefs by lazy {
+        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     fun load(): AdminAutomationSettings {
         val raw = prefs?.getString(KEY_SETTINGS_JSON, null) ?: return AdminAutomationSettings()
