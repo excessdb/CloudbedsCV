@@ -33,7 +33,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -70,6 +69,8 @@ fun AdminSettingsSheet(
     }
     var newTrigger by remember { mutableStateOf("") }
     var newReply by remember { mutableStateOf("") }
+    var triggerError by remember { mutableStateOf<String?>(null) }
+    var replyError by remember { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = {
@@ -282,13 +283,12 @@ fun AdminSettingsSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            OutlinedTextField(
+            AccessibleOutlinedTextField(
                 value = knowledgeDraft,
                 onValueChange = { knowledgeDraft = it },
-                label = { Text("Content Source / Property Policies") },
-                placeholder = {
-                    Text("e.g. TripAdvisor URL, check-in 3 PM, late checkout $40, pet policy…")
-                },
+                label = "Content Source / Property Policies",
+                placeholder = "e.g. TripAdvisor URL, check-in 3 PM, late checkout $40, pet policy…",
+                placeholderMaxLines = 2,
                 minLines = 2,
                 maxLines = 4,
                 modifier = Modifier
@@ -361,23 +361,46 @@ fun AdminSettingsSheet(
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    RequiredFieldsLegend(
+                        modifier = Modifier.testTag("admin_keyword_required_legend")
+                    )
+                    val keywordErrors = listOfNotNull(triggerError, replyError)
+                    if (keywordErrors.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        FormErrorSummary(
+                            errors = keywordErrors,
+                            modifier = Modifier.testTag("admin_keyword_error_summary")
+                        )
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
+                    AccessibleOutlinedTextField(
                         value = newTrigger,
-                        onValueChange = { newTrigger = it },
-                        label = { Text("Trigger phrase or /command") },
-                        placeholder = { Text("e.g. late checkout or /wifi") },
+                        onValueChange = {
+                            newTrigger = it
+                            if (triggerError != null) triggerError = null
+                        },
+                        label = "Trigger phrase or /command",
+                        required = true,
+                        errorText = triggerError,
+                        placeholder = "e.g. late checkout or /wifi",
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("admin_keyword_trigger_input")
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
+                    AccessibleOutlinedTextField(
                         value = newReply,
-                        onValueChange = { newReply = it },
-                        label = { Text("Automated reply") },
-                        placeholder = { Text("e.g. Late checkout until 1 PM is $40 subject to availability.") },
+                        onValueChange = {
+                            newReply = it
+                            if (replyError != null) replyError = null
+                        },
+                        label = "Automated reply",
+                        required = true,
+                        errorText = replyError,
+                        placeholder = "e.g. Late checkout until 1 PM is $40 subject to availability.",
+                        placeholderMaxLines = 2,
                         minLines = 2,
                         maxLines = 3,
                         modifier = Modifier
@@ -387,13 +410,22 @@ fun AdminSettingsSheet(
                     Spacer(modifier = Modifier.height(8.dp))
                     Button(
                         onClick = {
-                            if (newTrigger.isNotBlank() && newReply.isNotBlank()) {
+                            val nextTriggerError = FormValidation.validateRequiredText(
+                                newTrigger,
+                                "Trigger phrase or /command"
+                            )
+                            val nextReplyError = FormValidation.validateRequiredText(
+                                newReply,
+                                "Automated reply"
+                            )
+                            triggerError = nextTriggerError
+                            replyError = nextReplyError
+                            if (nextTriggerError == null && nextReplyError == null) {
                                 onAddKeywordRule(newTrigger.trim(), newReply.trim())
                                 newTrigger = ""
                                 newReply = ""
                             }
                         },
-                        enabled = newTrigger.isNotBlank() && newReply.isNotBlank(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("admin_add_keyword_button")
