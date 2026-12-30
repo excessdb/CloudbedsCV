@@ -31,6 +31,9 @@ interface ProxyAuthProvider {
     fun isSignedIn(): Boolean
     fun currentUserEmail(): String?
     suspend fun getAuthTokens(forceRefresh: Boolean = false): ProxyAuthTokens
+    suspend fun signInWithEmailAndPassword(email: String, password: String): Result<String> =
+        Result.failure(UnsupportedOperationException("Staff sign-in is not supported by this auth provider."))
+    fun signOut() {}
 }
 
 /**
@@ -49,6 +52,33 @@ class FirebaseProxyAuthProvider(
     override fun isSignedIn(): Boolean = firebaseAuthProvider()?.currentUser != null
 
     override fun currentUserEmail(): String? = firebaseAuthProvider()?.currentUser?.email
+
+    override suspend fun signInWithEmailAndPassword(email: String, password: String): Result<String> {
+        val trimmedEmail = email.trim()
+        if (trimmedEmail.isBlank() || password.isEmpty()) {
+            return Result.failure(
+                IllegalArgumentException("Enter both your staff email and password to sign in.")
+            )
+        }
+        val auth = firebaseAuthProvider()
+            ?: return Result.failure(
+                IllegalStateException("Firebase Auth is not initialized on this device.")
+            )
+        return runCatching {
+            val result = auth.signInWithEmailAndPassword(trimmedEmail, password).awaitTask()
+            val signedInEmail = result.user?.email?.takeIf { it.isNotBlank() } ?: trimmedEmail
+            signedInEmail
+        }.recoverCatching { err ->
+            val cleanMessage = err.localizedMessage
+                ?.takeIf { it.isNotBlank() && !it.contains(password) }
+                ?: "Unable to sign in. Check your staff credentials and Firebase Auth configuration."
+            throw IllegalStateException(cleanMessage)
+        }
+    }
+
+    override fun signOut() {
+        runCatching { firebaseAuthProvider()?.signOut() }
+    }
 
     override suspend fun getAuthTokens(forceRefresh: Boolean): ProxyAuthTokens {
         val user = firebaseAuthProvider()?.currentUser

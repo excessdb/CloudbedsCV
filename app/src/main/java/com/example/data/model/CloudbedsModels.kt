@@ -46,7 +46,6 @@ data class ReservationSummary(
     val roomTypeName: String = "",
     val roomName: String = "",
     val ratePlanName: String = "",
-    val sourceName: String = "",
     val adults: Int = 1,
     val children: Int = 0,
     val totalAmount: Double = 0.0,
@@ -98,7 +97,6 @@ data class PaymentReceipt(
     val paymentType: String,
     val isDeposit: Boolean,
     val note: String,
-    val statusMessage: String,
     val guestName: String? = null,
     val propertyName: String? = null,
     val remainingBalance: Double? = null,
@@ -257,7 +255,12 @@ data class CloudbedsConnectionStatus(
     val mcpStatusMessage: String = "Not checked",
     val mcpTools: List<McpToolInfo> = emptyList(),
     val proxyBaseUrl: String = "",
-    val mcpEndpointUrl: String = ""
+    val mcpEndpointUrl: String = "",
+    val proxyConfigured: Boolean = apiKeyConfigured,
+    val staffSignedIn: Boolean = apiKeyConfigured,
+    val staffEmail: String? = null,
+    val isSigningIn: Boolean = false,
+    val authErrorMessage: String? = null
 )
 
 data class DailyDashboardSummary(
