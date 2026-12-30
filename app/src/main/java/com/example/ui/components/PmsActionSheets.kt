@@ -38,7 +38,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -854,18 +853,13 @@ fun ProcessPaymentSheet(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Mark as Booking Deposit", style = MaterialTheme.typography.bodyMedium)
-            Switch(
-                checked = isDeposit,
-                onCheckedChange = { isDeposit = it },
-                modifier = Modifier.testTag("payment_deposit_switch")
-            )
-        }
+        AccessibleToggleRow(
+            title = "Mark as Booking Deposit",
+            checked = isDeposit,
+            onCheckedChange = { isDeposit = it },
+            titleFontWeight = null,
+            testTag = "payment_booking_deposit_toggle"
+        )
 
         AccessibleOutlinedTextField(
             value = note,

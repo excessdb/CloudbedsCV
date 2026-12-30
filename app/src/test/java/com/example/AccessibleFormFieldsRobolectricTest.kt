@@ -13,7 +13,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
-import com.example.data.model.AdminAutomationSettings
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
 import com.example.data.model.ReservationSearchFilter
@@ -21,7 +20,6 @@ import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 import com.example.ui.components.AccessibleOutlinedTextField
-import com.example.ui.components.AdminSettingsSheet
 import com.example.ui.components.ConnectionStatusSheet
 import com.example.ui.components.EditReservationSheet
 import com.example.ui.components.GuidedBookingEditorSheet
@@ -238,43 +236,6 @@ class AccessibleFormFieldsRobolectricTest {
         submitBtn.performScrollTo().performClick()
         composeTestRule.waitForIdle()
         assertTrue(submitted)
-    }
-
-    @Test
-    fun `admin settings keyword form validates blank fields on submit and clears errors on edit`() {
-        var addedTrigger: String? = null
-        composeTestRule.setContent {
-            BedDeskTheme {
-                AdminSettingsSheet(
-                    settings = AdminAutomationSettings(),
-                    onDismiss = {},
-                    onUpdateSettings = {},
-                    onAddKeywordRule = { trigger, _ -> addedTrigger = trigger },
-                    onRemoveKeywordRule = {},
-                    onResetDefaults = {}
-                )
-            }
-        }
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("admin_keyword_required_legend").performScrollTo().assertIsDisplayed()
-        val addBtn = composeTestRule.onNodeWithTag("admin_add_keyword_button")
-        addBtn.performScrollTo().assertIsEnabled().performClick()
-        composeTestRule.waitForIdle()
-
-        assertEquals(null, addedTrigger)
-        composeTestRule.onNodeWithTag("admin_keyword_error_summary").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("admin_keyword_trigger_input").performScrollTo().assert(hasErrorSemantics())
-        composeTestRule.onNodeWithTag("admin_keyword_reply_input").performScrollTo().assert(hasErrorSemantics())
-
-        composeTestRule.onNodeWithTag("admin_keyword_trigger_input").performScrollTo().performTextInput("/parking")
-        composeTestRule.onNodeWithTag("admin_keyword_trigger_input").assert(hasNoErrorSemantics())
-        composeTestRule.onNodeWithTag("admin_keyword_reply_input").performScrollTo().performTextInput("Parking is $25/night.")
-        composeTestRule.onNodeWithTag("admin_keyword_reply_input").assert(hasNoErrorSemantics())
-
-        addBtn.performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        assertEquals("/parking", addedTrigger)
     }
 
     @Test

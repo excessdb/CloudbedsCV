@@ -203,14 +203,8 @@ open class BedDeskAiOrchestrator {
                 appendLine("Today: $todayLabel")
                 appendLine("Tomorrow: $tomorrowIso")
                 appendLine("Tone preference: ${adminSettings.assistantTone.label} — ${adminSettings.assistantTone.guidance}")
-                if (adminSettings.automationsEnabled && adminSettings.autoTranslateEnabled) {
-                    appendLine("Translation enabled: Understand any input language and write assistantMessage in ${adminSettings.preferredLanguage}.")
-                }
                 if (adminSettings.propertyKnowledgeSource.isNotBlank()) {
-                    appendLine("Property knowledge & policies: ${adminSettings.propertyKnowledgeSource.take(500)}")
-                }
-                if (adminSettings.automationsEnabled && adminSettings.sentimentEscalationEnabled) {
-                    appendLine("Sentiment check enabled: set sentiment='negative' or 'urgent' if the message reports an angry guest, complaint, safety/billing issue, or escalation.")
+                    appendLine("Property knowledge & policies: ${adminSettings.propertyKnowledgeSource.take(AdminAutomationSettings.MAX_POLICY_NOTES_LENGTH)}")
                 }
                 property?.let {
                     appendLine("Property: ${it.propertyName} (ID=${it.propertyId}, ${it.currencyCode}, tz=${it.timezone.ifBlank { "default" }})")

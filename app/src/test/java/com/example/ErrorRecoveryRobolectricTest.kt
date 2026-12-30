@@ -260,8 +260,6 @@ class ErrorRecoveryRobolectricTest {
                     settings = AdminAutomationSettings(),
                     onDismiss = {},
                     onUpdateSettings = {},
-                    onAddKeywordRule = { _, _ -> },
-                    onRemoveKeywordRule = {},
                     onResetDefaults = {}
                 )
             }
@@ -269,16 +267,12 @@ class ErrorRecoveryRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("admin_knowledge_input").performScrollTo().performTextInput("Pool open 7am-10pm")
-        composeTestRule.onNodeWithTag("admin_keyword_trigger_input").performScrollTo().performTextInput("/pool")
-        composeTestRule.onNodeWithTag("admin_keyword_reply_input").performScrollTo().performTextInput("Open until 10 PM")
         composeTestRule.waitForIdle()
 
         restorationTester.emulateSavedInstanceStateRestore()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("admin_knowledge_input").performScrollTo().assertTextContains("Pool open 7am-10pm")
-        composeTestRule.onNodeWithTag("admin_keyword_trigger_input").performScrollTo().assertTextContains("/pool")
-        composeTestRule.onNodeWithTag("admin_keyword_reply_input").performScrollTo().assertTextContains("Open until 10 PM")
     }
 
     @Test
