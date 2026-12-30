@@ -66,8 +66,6 @@ import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 import com.example.ui.state.FolioSheetState
-import com.example.ui.theme.SageEmerald
-import com.example.ui.theme.TerracottaRed
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -597,7 +595,7 @@ internal fun FolioDetailSheetContent(
     Surface(
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("folio_summary_card")
@@ -616,12 +614,16 @@ internal fun FolioDetailSheetContent(
             FolioSummaryMetric(
                 label = "Paid",
                 value = PaymentReceiptFormatter.formatMoney(reservation.paidAmount, reservation.currency),
-                valueColor = SageEmerald
+                valueColor = MaterialTheme.colorScheme.tertiary
             )
             FolioSummaryMetric(
                 label = "Balance Due",
                 value = PaymentReceiptFormatter.formatMoney(reservation.balanceDue, reservation.currency),
-                valueColor = if (reservation.balanceDue > 0.0) TerracottaRed else SageEmerald
+                valueColor = if (reservation.balanceDue > 0.0) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.tertiary
+                }
             )
         }
     }
@@ -669,7 +671,7 @@ internal fun FolioDetailSheetContent(
                         Icon(
                             imageVector = Icons.Default.ErrorOutline,
                             contentDescription = "Folio error",
-                            tint = MaterialTheme.colorScheme.error,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
@@ -736,7 +738,7 @@ internal fun FolioDetailSheetContent(
                 folioState.transactions.forEachIndexed { index, txn ->
                     FolioTransactionRow(transaction = txn)
                     if (index < folioState.transactions.lastIndex) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                 }
             }
@@ -858,7 +860,11 @@ private fun FolioTransactionRow(transaction: FolioTransaction) {
             text = "$prefix${PaymentReceiptFormatter.formatMoney(transaction.amount, transaction.currency)}",
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
-            color = if (transaction.isDebit) MaterialTheme.colorScheme.onSurface else SageEmerald
+            color = if (transaction.isDebit) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.tertiary
+            }
         )
     }
 }
@@ -904,11 +910,7 @@ fun ConnectionStatusSheet(
                 Text(
                     text = if (status.apiKeyConfigured) "Cloudbeds API Key Active" else "Cloudbeds API Key Needed",
                     style = MaterialTheme.typography.titleSmall,
-                    color = if (status.apiKeyConfigured) {
-                        MaterialTheme.colorScheme.tertiary
-                    } else {
-                        MaterialTheme.colorScheme.error
-                    }
+                    color = fgColor
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
@@ -963,7 +965,7 @@ fun ConnectionStatusSheet(
             Surface(
                 shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
@@ -977,7 +979,7 @@ fun ConnectionStatusSheet(
             }
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -994,7 +996,11 @@ fun ConnectionStatusSheet(
                 Text(
                     text = status.mcpStatusMessage,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (status.mcpReachable) SageEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (status.mcpReachable) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                 )
             }
             OutlinedButton(
