@@ -2,7 +2,6 @@ package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -433,28 +432,17 @@ fun GuidedBookingEditorSheet(
             }
 
             if (roomTypes.isNotEmpty()) {
-                Text(
-                    text = "Room Type *",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                HorizontalFilterChipRow(
+                    items = roomTypes,
+                    selected = { selectedRoomId == it.roomTypeId },
+                    onSelect = { room ->
+                        selectedRoomId = room.roomTypeId
+                        selectedRoomName = room.roomTypeName
+                    },
+                    labelText = { it.roomTypeName },
+                    sectionLabel = "Room Type *",
+                    labelSpacing = 10.dp
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    roomTypes.forEach { room ->
-                        FilterChip(
-                            selected = selectedRoomId == room.roomTypeId,
-                            onClick = {
-                                selectedRoomId = room.roomTypeId
-                                selectedRoomName = room.roomTypeName
-                            },
-                            label = { Text(room.roomTypeName) }
-                        )
-                    }
-                }
             } else {
                 OutlinedTextField(
                     value = selectedRoomId,
@@ -469,28 +457,17 @@ fun GuidedBookingEditorSheet(
             }
 
             if (ratePlans.isNotEmpty()) {
-                Text(
-                    text = "Rate Plan",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                HorizontalFilterChipRow(
+                    items = ratePlans,
+                    selected = { selectedRateId == it.rateId },
+                    onSelect = { plan ->
+                        selectedRateId = plan.rateId
+                        selectedRateName = plan.name
+                    },
+                    labelText = { it.name },
+                    sectionLabel = "Rate Plan",
+                    labelSpacing = 10.dp
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ratePlans.forEach { plan ->
-                        FilterChip(
-                            selected = selectedRateId == plan.rateId,
-                            onClick = {
-                                selectedRateId = plan.rateId
-                                selectedRateName = plan.name
-                            },
-                            label = { Text(plan.name) }
-                        )
-                    }
-                }
             }
 
             OutlinedTextField(

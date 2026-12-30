@@ -1,19 +1,26 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.BedDeskActionPlan
 import com.example.ai.BedDeskAiOrchestrator
 import com.example.ai.PmsIntent
 import com.example.data.model.AdminAutomationSettings
+import com.example.data.model.AssistantTone
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
 import com.example.data.model.DailyDashboardSummary
@@ -27,6 +34,7 @@ import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 import com.example.data.repository.CloudbedsRepository
 import com.example.ui.screens.PmsChatScreen
+import com.example.ui.state.ActiveSheet
 import com.example.ui.theme.BedDeskTheme
 import com.example.viewmodel.PmsChatViewModel
 import kotlinx.coroutines.flow.Flow
@@ -301,6 +309,91 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithText("Late checkout until 1 PM is $40.").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `admin settings sheet selects tone and preferred language chips`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("topbar_admin_settings_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("admin_tone_EXECUTIVE_CONCISE").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_tone_EXECUTIVE_CONCISE").assertIsSelected()
+        assertEquals(AssistantTone.EXECUTIVE_CONCISE, viewModel.uiState.value.adminSettings.assistantTone)
+
+        composeTestRule.onNodeWithTag("admin_translate_toggle").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        // Scroll the vertical sheet column so the horizontal language chip row is fully visible
+        composeTestRule.onNodeWithTag("admin_knowledge_input").performScrollTo()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("admin_lang_Spanish").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_lang_Spanish").assertIsSelected()
+        assertEquals("Spanish", viewModel.uiState.value.adminSettings.preferredLanguage)
+    }
+
+    @Test
+    fun `active context ribbon renders rate plan and booking draft pills with expected click and dismiss behavior`() {
+        val fakeRepo = FakeCloudbedsRepository()
+        val viewModel = PmsChatViewModel(fakeRepo, FakeAiOrchestrator())
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val clearContextCd = context.getString(R.string.cd_clear_context)
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Activate rate plan context pill
+        composeTestRule.onNodeWithTag("quick_rate_plans_chip").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("select_rate_plan_button_RP-BAR").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        // Activate booking draft context pill
+        composeTestRule.onNodeWithTag("quick_new_booking_chip").performClick()
+        composeTestRule.waitForIdle()
+
+        // Rate plan pill is displayed and non-clickable
+        composeTestRule.onNodeWithText("Rate Plan: Best Available Rate")
+            .assertIsDisplayed()
+            .assertHasNoClickAction()
+
+        // Booking draft pill is displayed, clickable, and opens the booking editor sheet
+        composeTestRule.onNodeWithText("Booking Draft (1/4)")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertHasClickAction()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeTestRule.waitForIdle()
+        assertEquals(ActiveSheet.GuidedBookingEditor, viewModel.uiState.value.activeSheet)
+        composeTestRule.onNodeWithText("New Reservation Details").performScrollTo().assertIsDisplayed()
+
+        // Dismiss the booking editor sheet and clear both context pills via their close buttons
+        viewModel.closeSheet()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onAllNodesWithContentDescription(clearContextCd)[0].performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Rate Plan: Best Available Rate").assertDoesNotExist()
+
+        composeTestRule.onAllNodesWithContentDescription(clearContextCd)[0].performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Booking Draft (1/4)").assertDoesNotExist()
     }
 }
 

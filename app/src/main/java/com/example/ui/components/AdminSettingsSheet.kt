@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,7 +24,6 @@ import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -227,27 +225,15 @@ fun AdminSettingsSheet(
             )
             Spacer(modifier = Modifier.height(8.dp))
 
-            Text(
-                text = "Assistant Tone",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            HorizontalFilterChipRow(
+                items = AssistantTone.entries,
+                selected = { settings.assistantTone == it },
+                onSelect = { tone -> onUpdateSettings(settings.copy(assistantTone = tone)) },
+                labelText = { it.label },
+                sectionLabel = "Assistant Tone",
+                labelSpacing = 6.dp,
+                itemTestTag = { "admin_tone_${it.name}" }
             )
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                AssistantTone.entries.forEach { tone ->
-                    FilterChip(
-                        selected = settings.assistantTone == tone,
-                        onClick = { onUpdateSettings(settings.copy(assistantTone = tone)) },
-                        label = { Text(tone.label) },
-                        modifier = Modifier.testTag("admin_tone_${tone.name}")
-                    )
-                }
-            }
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -261,21 +247,13 @@ fun AdminSettingsSheet(
 
             if (settings.autoTranslateEnabled) {
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AdminAutomationSettings.supportedLanguages.forEach { lang ->
-                        FilterChip(
-                            selected = settings.preferredLanguage.equals(lang, ignoreCase = true),
-                            onClick = { onUpdateSettings(settings.copy(preferredLanguage = lang)) },
-                            label = { Text(lang) },
-                            modifier = Modifier.testTag("admin_lang_$lang")
-                        )
-                    }
-                }
+                HorizontalFilterChipRow(
+                    items = AdminAutomationSettings.supportedLanguages,
+                    selected = { settings.preferredLanguage.equals(it, ignoreCase = true) },
+                    onSelect = { lang -> onUpdateSettings(settings.copy(preferredLanguage = lang)) },
+                    labelText = { it },
+                    itemTestTag = { "admin_lang_$it" }
+                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
