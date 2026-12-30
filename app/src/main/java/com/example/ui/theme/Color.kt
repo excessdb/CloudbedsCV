@@ -39,3 +39,35 @@ val NightOutline = Color(0xFF76899E)
 val NightHairline = Color(0xFF2B394A)
 val NightPrimary = Color(0xFF8BB8E8)
 val NightPrimaryContainer = Color(0xFF1F3E5E)
+
+// Semantic extended status palette (WCAG 2.2 AA verified >= 4.5:1)
+val LightPositive = Color(0xFF166F50)
+val LightOnPositive = CrispWhite
+val LightPositiveContainer = SageEmeraldContainer
+val LightOnPositiveContainer = Color(0xFF0E4A35)
+
+val LightWarning = Color(0xFF945408)
+val LightOnWarning = CrispWhite
+val LightWarningContainer = Color(0xFFFDF0D5)
+val LightOnWarningContainer = Color(0xFF5C3504)
+
+val LightNegative = Color(0xFFB3352B)
+val LightOnNegative = CrispWhite
+val LightNegativeContainer = TerracottaContainer
+val LightOnNegativeContainer = Color(0xFF5C1611)
+
+val DarkPositive = Color(0xFF56C99E)
+val DarkOnPositive = ObsidianInk
+val DarkPositiveContainer = Color(0xFF134433)
+val DarkOnPositiveContainer = SageEmeraldContainer
+
+val DarkWarning = Color(0xFFF2B84B)
+val DarkOnWarning = ObsidianInk
+val DarkWarningContainer = Color(0xFF473310)
+val DarkOnWarningContainer = Color(0xFFFDE7B8)
+
+val DarkNegative = Color(0xFFF28B82)
+val DarkOnNegative = ObsidianInk
+val DarkNegativeContainer = Color(0xFF5C1D18)
+val DarkOnNegativeContainer = Color(0xFFFFDAD6)
+
