@@ -335,29 +335,20 @@ class AccessibilitySemanticsTest {
                     settings = AdminAutomationSettings(),
                     onDismiss = {},
                     onUpdateSettings = {},
-                    onAddKeywordRule = { _, _ -> },
-                    onRemoveKeywordRule = {},
                     onResetDefaults = {}
                 )
             }
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithText("Advanced Admin Settings")
+        composeTestRule.onNodeWithText("Admin Settings")
             .assertIsDisplayed()
             .assert(isHeading())
-        composeTestRule.onNodeWithText("Booking & Room Substitution Policy")
-            .performScrollTo()
-            .assert(isHeading())
-        composeTestRule.onNodeWithText("Tone, Translations & Content Source")
-            .performScrollTo()
-            .assert(isHeading())
-        composeTestRule.onNodeWithText("Sentiment & Escalation Actions")
-            .performScrollTo()
-            .assert(isHeading())
-        composeTestRule.onNodeWithText("Keywords & Quick Commands")
-            .performScrollTo()
-            .assert(isHeading())
+        listOf("Booking & Room Substitution Policy", "Assistant Tone", "Quick Slash Commands").forEach { title ->
+            composeTestRule.onNodeWithText(title)
+                .performScrollTo()
+                .assert(isHeading())
+        }
     }
 
     @Test
