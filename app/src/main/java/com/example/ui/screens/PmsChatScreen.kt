@@ -123,6 +123,7 @@ private fun PmsChatScreenContent(
     viewModel: PmsChatViewModel
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val streamingReplyState by viewModel.streamingReplyState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val latestAssistantMessage = remember(uiState.messages) {
         uiState.messages.lastOrNull {
@@ -145,7 +146,11 @@ private fun PmsChatScreenContent(
     }
 
     val lastMessage = uiState.messages.lastOrNull()
-    val lastMessageTextLength = lastMessage?.text?.length ?: 0
+    val lastMessageTextLength = if (lastMessage != null && lastMessage.id == streamingReplyState.messageId) {
+        streamingReplyState.text.length
+    } else {
+        lastMessage?.text?.length ?: 0
+    }
     val isLastMessageStreaming = lastMessage?.isStreaming == true
     var previousMessageCount by remember { mutableIntStateOf(uiState.messages.size) }
     var previousIsProcessing by remember { mutableStateOf(uiState.isProcessing) }
@@ -284,8 +289,13 @@ private fun PmsChatScreenContent(
                     }
 
                     items(uiState.messages, key = { it.id }) { message ->
+                        val displayMessage = if (message.id == streamingReplyState.messageId) {
+                            message.copy(text = streamingReplyState.text)
+                        } else {
+                            message
+                        }
                         ChatMessageRow(
-                            message = message,
+                            message = displayMessage,
                             isProcessing = uiState.isProcessing,
                             onCheckIn = { res -> viewModel.checkInReservation(res.reservationId) },
                             onCheckOut = { res -> viewModel.checkOutReservation(res.reservationId) },
