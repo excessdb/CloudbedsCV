@@ -128,6 +128,7 @@ import com.example.ui.theme.TerracottaContainer
 import com.example.ui.theme.TerracottaRed
 import com.example.viewmodel.PmsChatViewModel
 import java.util.Locale
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun PmsChatScreen(
@@ -745,7 +746,20 @@ private fun ChatComposerBar(
     viewModel: PmsChatViewModel,
     isProcessing: Boolean
 ) {
-    val inputText by viewModel.inputText.collectAsStateWithLifecycle()
+    val onInputTextChange = remember(viewModel) { { text: String -> viewModel.updateInputText(text) } }
+    val onSendClick = remember(viewModel) { { viewModel.sendUserMessage() } }
+    val onSearchClick = remember(viewModel) {
+        { viewModel.openSheet(ActiveSheet.SearchReservations) }
+    }
+    val onNewBookingClick = remember(viewModel) { { viewModel.startGuidedBooking() } }
+    val onRatePlansClick = remember(viewModel) { { viewModel.loadRatePlans() } }
+    val onPaymentClick = remember(viewModel) {
+        {
+            viewModel.openSheet(
+                ActiveSheet.ProcessPayment(viewModel.uiState.value.recentReservations.firstOrNull())
+            )
+        }
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -757,106 +771,137 @@ private fun ChatComposerBar(
             .imePadding()
     ) {
         Column(modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)) {
-            val quickActions = listOf(
-                QuickActionChipItem(
-                    label = "Search",
-                    icon = Icons.Default.Search,
-                    testTag = "quick_search_chip",
-                    onClick = { viewModel.openSheet(ActiveSheet.SearchReservations) }
-                ),
-                QuickActionChipItem(
-                    label = "New Booking",
-                    icon = Icons.Default.AddCircleOutline,
-                    testTag = "quick_new_booking_chip",
-                    onClick = { viewModel.startGuidedBooking() }
-                ),
-                QuickActionChipItem(
-                    label = "Rate Plans",
-                    icon = Icons.Default.PriceChange,
-                    testTag = "quick_rate_plans_chip",
-                    onClick = { viewModel.loadRatePlans() }
-                ),
-                QuickActionChipItem(
-                    label = "Payment",
-                    icon = Icons.Default.Payments,
-                    testTag = "quick_payment_chip",
-                    onClick = {
-                        viewModel.openSheet(
-                            ActiveSheet.ProcessPayment(
-                                viewModel.uiState.value.recentReservations.firstOrNull()
-                            )
-                        )
-                    }
-                )
+            QuickActionChipsRow(
+                onSearchClick = onSearchClick,
+                onNewBookingClick = onNewBookingClick,
+                onRatePlansClick = onRatePlansClick,
+                onPaymentClick = onPaymentClick
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                quickActions.forEach { action ->
-                    AssistChip(
-                        onClick = action.onClick,
-                        label = { Text(action.label) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = action.icon,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        modifier = Modifier.testTag(action.testTag)
-                    )
-                }
-            }
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                AccessibleOutlinedTextField(
-                    value = inputText,
-                    onValueChange = { viewModel.updateInputText(it) },
-                    label = stringResource(R.string.label_chat_input),
-                    placeholder = stringResource(R.string.hint_chat_input),
-                    placeholderMaxLines = 1,
-                    maxLines = 4,
-                    shape = RoundedCornerShape(24.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outline
-                    ),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(
-                        onSend = { viewModel.sendUserMessage() }
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("chat_input_field")
-                )
-                FilledIconButton(
-                    onClick = { viewModel.sendUserMessage() },
-                    enabled = inputText.isNotBlank() && !isProcessing,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primary
-                    ),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("send_message_button")
-                ) {
+            ChatComposer(
+                inputTextFlow = viewModel.inputText,
+                isProcessing = isProcessing,
+                onInputTextChange = onInputTextChange,
+                onSendClick = onSendClick
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatComposer(
+    inputTextFlow: StateFlow<String>,
+    isProcessing: Boolean,
+    onInputTextChange: (String) -> Unit,
+    onSendClick: () -> Unit
+) {
+    LocalRecompositionTracker.current?.let { track ->
+        SideEffect { track("ChatComposer") }
+    }
+    val inputText by inputTextFlow.collectAsStateWithLifecycle()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        AccessibleOutlinedTextField(
+            value = inputText,
+            onValueChange = onInputTextChange,
+            label = stringResource(R.string.label_chat_input),
+            placeholder = stringResource(R.string.hint_chat_input),
+            placeholderMaxLines = 1,
+            maxLines = 4,
+            shape = RoundedCornerShape(24.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = MaterialTheme.colorScheme.outline
+            ),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(
+                onSend = { onSendClick() }
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .testTag("chat_input_field")
+        )
+        FilledIconButton(
+            onClick = onSendClick,
+            enabled = inputText.isNotBlank() && !isProcessing,
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.primary
+            ),
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("send_message_button")
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.Send,
+                contentDescription = stringResource(R.string.cd_send_message)
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickActionChipsRow(
+    onSearchClick: () -> Unit,
+    onNewBookingClick: () -> Unit,
+    onRatePlansClick: () -> Unit,
+    onPaymentClick: () -> Unit
+) {
+    LocalRecompositionTracker.current?.let { track ->
+        SideEffect { track("QuickActionChipsRow") }
+    }
+    val quickActions = listOf(
+        QuickActionChipItem(
+            label = "Search",
+            icon = Icons.Default.Search,
+            testTag = "quick_search_chip",
+            onClick = onSearchClick
+        ),
+        QuickActionChipItem(
+            label = "New Booking",
+            icon = Icons.Default.AddCircleOutline,
+            testTag = "quick_new_booking_chip",
+            onClick = onNewBookingClick
+        ),
+        QuickActionChipItem(
+            label = "Rate Plans",
+            icon = Icons.Default.PriceChange,
+            testTag = "quick_rate_plans_chip",
+            onClick = onRatePlansClick
+        ),
+        QuickActionChipItem(
+            label = "Payment",
+            icon = Icons.Default.Payments,
+            testTag = "quick_payment_chip",
+            onClick = onPaymentClick
+        )
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        quickActions.forEach { action ->
+            AssistChip(
+                onClick = action.onClick,
+                label = { Text(action.label) },
+                leadingIcon = {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Send,
-                        contentDescription = stringResource(R.string.cd_send_message)
+                        imageVector = action.icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
                     )
-                }
-            }
+                },
+                modifier = Modifier.testTag(action.testTag)
+            )
         }
     }
 }
@@ -869,6 +914,9 @@ private fun TopOperationsBar(
     onConnectionClick: () -> Unit,
     onAdminSettingsClick: () -> Unit
 ) {
+    LocalRecompositionTracker.current?.let { track ->
+        SideEffect { track("TopOperationsBar") }
+    }
     Surface(
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 2.dp
@@ -1079,6 +1127,9 @@ private fun ActiveContextRibbon(
     onOpenBookingEditor: () -> Unit,
     onClearBooking: () -> Unit
 ) {
+    LocalRecompositionTracker.current?.let { track ->
+        SideEffect { track("ActiveContextRibbon") }
+    }
     Surface(
         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
         modifier = Modifier.fillMaxWidth()

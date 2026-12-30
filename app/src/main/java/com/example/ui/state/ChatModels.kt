@@ -1,5 +1,6 @@
 package com.example.ui.state
 
+import androidx.compose.runtime.Immutable
 import com.example.data.model.AdminAutomationSettings
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
@@ -107,7 +108,9 @@ sealed interface PendingPmsAction {
     ) : PendingPmsAction
 }
 
+@Immutable
 sealed interface ChatAttachment {
+    @Immutable
     data class ReservationsList(
         val reservations: List<ReservationSummary>,
         val filter: ReservationSearchFilter,
@@ -121,10 +124,12 @@ sealed interface ChatAttachment {
         val loadMoreError: String? = null
     ) : ChatAttachment
 
+    @Immutable
     data class ReservationDetail(
         val reservation: ReservationSummary
     ) : ChatAttachment
 
+    @Immutable
     data class GuidedBookingCard(
         val draft: BookingDraft,
         val availableRoomTypes: List<RoomTypeInfo>,
@@ -132,40 +137,48 @@ sealed interface ChatAttachment {
         val isSubmitting: Boolean = false
     ) : ChatAttachment
 
+    @Immutable
     data class RatePlansList(
         val ratePlans: List<RatePlan>,
         val selectedRateId: String?
     ) : ChatAttachment
 
+    @Immutable
     data class PaymentReceiptCard(
         val receipt: PaymentReceipt
     ) : ChatAttachment
 
+    @Immutable
     data class DashboardSummaryCard(
         val summary: DailyDashboardSummary
     ) : ChatAttachment
 
+    @Immutable
     data class RateUpdateConfirmation(
         val rateId: String,
         val summary: String
     ) : ChatAttachment
 
+    @Immutable
     data class McpOutputCard(
         val toolName: String,
         val output: String
     ) : ChatAttachment
 
+    @Immutable
     data class PendingActionConfirmationCard(
         val action: PendingPmsAction,
         val status: PendingActionStatus = PendingActionStatus.PENDING
     ) : ChatAttachment
 
+    @Immutable
     data class ErrorNotice(
         val title: String,
         val message: String
     ) : ChatAttachment
 }
 
+@Immutable
 data class ChatMessage(
     val id: String,
     val sender: MessageSender,
