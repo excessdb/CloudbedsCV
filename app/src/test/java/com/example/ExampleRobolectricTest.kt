@@ -14,9 +14,12 @@ import com.example.ai.BedDeskActionPlan
 import com.example.ai.BedDeskAiOrchestrator
 import com.example.ai.PmsIntent
 import com.example.data.model.AdminAutomationSettings
+import com.example.data.model.AdminSettingsStore
+import com.example.data.model.AssistantTone
 import com.example.data.model.BookingDraft
 import com.example.data.model.CloudbedsConnectionStatus
 import com.example.data.model.DailyDashboardSummary
+import com.example.data.model.KeywordCommandRule
 import com.example.data.model.McpToolInfo
 import com.example.data.model.PaymentReceipt
 import com.example.data.model.PropertySummary
@@ -24,6 +27,7 @@ import com.example.data.model.RatePlan
 import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
+import com.example.data.model.RoomSubstitutionPolicy
 import com.example.data.model.RoomTypeInfo
 import com.example.data.repository.CloudbedsRepository
 import com.example.ui.screens.PmsChatScreen
@@ -301,6 +305,76 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithText("Late checkout until 1 PM is $40.").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `admin settings store persists and reloads settings round-trip`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = AdminSettingsStore(context)
+        val customSettings = AdminAutomationSettings(
+            automationsEnabled = false,
+            roomSubstitutionPolicy = RoomSubstitutionPolicy.QUOTE_LOWEST_AVAILABLE,
+            autoBookExactMatches = false,
+            assistantTone = AssistantTone.EXECUTIVE_CONCISE,
+            autoTranslateEnabled = true,
+            preferredLanguage = "Spanish",
+            propertyKnowledgeSource = "Pool closes at 10 PM.",
+            sentimentEscalationEnabled = false,
+            keywordRules = AdminAutomationSettings.defaultKeywordRules() + KeywordCommandRule(
+                trigger = "parking",
+                replyOrAction = "Valet parking is $35/night.",
+                isBuiltIn = false
+            )
+        )
+
+        store.save(customSettings)
+
+        val reloaded = AdminSettingsStore(context).load()
+        assertEquals(customSettings, reloaded)
+    }
+
+    @Test
+    fun `admin settings store handles null context safely and returns defaults`() {
+        val store = AdminSettingsStore(null)
+        val customSettings = AdminAutomationSettings(
+            automationsEnabled = false,
+            preferredLanguage = "French"
+        )
+
+        store.save(customSettings)
+
+        assertEquals(AdminAutomationSettings(), store.load())
+    }
+
+    @Test
+    fun `pms chat screen creates default viewModel using KTX factory and loads persisted admin settings`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = AdminSettingsStore(context)
+        store.save(
+            AdminAutomationSettings(
+                keywordRules = AdminAutomationSettings.defaultKeywordRules() + KeywordCommandRule(
+                    trigger = "wifi",
+                    replyOrAction = "Guest Wi-Fi network is BedDesk-Guest.",
+                    isBuiltIn = false
+                )
+            )
+        )
+
+        composeTestRule.setContent {
+            BedDeskTheme {
+                PmsChatScreen()
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("chat_input_field").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chat_input_field").performTextInput("What is the wifi password?")
+        composeTestRule.onNodeWithTag("send_message_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Guest Wi-Fi network is BedDesk-Guest.")
+            .performScrollTo()
+            .assertIsDisplayed()
     }
 }
 
