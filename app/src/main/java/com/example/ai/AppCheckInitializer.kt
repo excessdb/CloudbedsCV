@@ -32,7 +32,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     "$DEBUG_STORE_PREFIX$persistenceKey",
                     Context.MODE_PRIVATE
                 )
-                prefs.edit(commit = true) {
+                prefs.edit {
                     putString(DEBUG_SECRET_KEY, debugToken)
                 }
                 Log.d(TAG, "App Check debug secret configured successfully.")

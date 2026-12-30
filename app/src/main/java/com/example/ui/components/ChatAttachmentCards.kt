@@ -1,5 +1,10 @@
 package com.example.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -19,18 +24,25 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Hotel
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PriceCheck
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -39,14 +51,22 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.PaymentReceiptFormatter
 import com.example.data.PmsDateUtils
+import kotlinx.coroutines.delay
 import com.example.data.model.BookingDraft
 import com.example.data.model.PaymentReceipt
 import com.example.data.model.RatePlan
@@ -54,8 +74,6 @@ import com.example.data.model.ReservationSearchFilter
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
-import com.example.ui.theme.SageEmerald
-import com.example.ui.theme.TerracottaRed
 import java.util.Locale
 
 @Composable
@@ -66,12 +84,32 @@ fun ReservationsListAttachmentCard(
     onCheckOut: (ReservationSummary) -> Unit,
     onEdit: (ReservationSummary) -> Unit,
     onPay: (ReservationSummary) -> Unit,
-    onRefineSearch: () -> Unit
+    onViewFolio: (ReservationSummary) -> Unit = {},
+    onRefineSearch: () -> Unit,
+    totalCount: Int? = null,
+    scannedCount: Int = reservations.size,
+    pageNumber: Int = 1,
+    hasMorePages: Boolean = false,
+    isLoadingMore: Boolean = false,
+    isLocalFilterFallback: Boolean = false,
+    loadMoreError: String? = null,
+    onLoadMore: () -> Unit = {}
 ) {
+    val headerLabel = when {
+        isLocalFilterFallback && totalCount != null ->
+            "RESERVATION RESULTS (${reservations.size} MATCHED · $scannedCount OF $totalCount SCANNED)"
+        isLocalFilterFallback && hasMorePages ->
+            "RESERVATION RESULTS (${reservations.size} MATCHED · $scannedCount SCANNED)"
+        totalCount != null && totalCount > reservations.size ->
+            "RESERVATION RESULTS (${reservations.size} OF $totalCount)"
+        else ->
+            "RESERVATION RESULTS (${reservations.size})"
+    }
+
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 1.dp,
         modifier = Modifier
             .fillMaxWidth()
@@ -85,9 +123,10 @@ fun ReservationsListAttachmentCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "RESERVATION RESULTS (${reservations.size})",
+                        text = headerLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.testTag("reservations_count_label")
                     )
                     Text(
                         text = filter.describe(),
@@ -105,13 +144,62 @@ fun ReservationsListAttachmentCard(
                 }
             }
 
+            if (hasMorePages && reservations.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("reservations_truncation_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ErrorOutline,
+                            contentDescription = "More pages available",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        val bannerText = if (isLocalFilterFallback) {
+                            val scannedText = totalCount?.let { "$scannedCount of $it" } ?: "$scannedCount"
+                            "Local scan checked $scannedText reservations (page $pageNumber). More pages exist — tap Load More or filter by dates."
+                        } else {
+                            val loadedText = totalCount?.let { "${reservations.size} of $it" } ?: "${reservations.size}"
+                            "Showing $loadedText reservations (page $pageNumber). More pages are available."
+                        }
+                        Text(
+                            text = bannerText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
 
             if (reservations.isEmpty()) {
+                val isPartialScan = hasMorePages
                 Surface(
                     shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
+                    color = if (isPartialScan) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(
+                            if (isPartialScan) {
+                                "reservations_partial_scan_warning"
+                            } else {
+                                "reservations_empty_state"
+                            }
+                        )
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),
@@ -119,14 +207,32 @@ fun ReservationsListAttachmentCard(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.SearchOff,
-                            contentDescription = "No matching reservations",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            imageVector = if (isPartialScan) Icons.Default.ErrorOutline else Icons.Default.SearchOff,
+                            contentDescription = if (isPartialScan) {
+                                "More pages remain to scan"
+                            } else {
+                                "No matching reservations"
+                            },
+                            tint = if (isPartialScan) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         )
+                        val emptyText = if (isPartialScan) {
+                            val scannedText = totalCount?.let { "$scannedCount of $it" } ?: "$scannedCount"
+                            "No matches found in the first $scannedText reservations (page $pageNumber). More pages exist — tap Load More to scan the next page or filter by date range."
+                        } else {
+                            "No Cloudbeds reservations matched these criteria. Try broadening the date range or guest name."
+                        }
                         Text(
-                            text = "No Cloudbeds reservations matched these criteria. Try broadening the date range or guest name.",
+                            text = emptyText,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (isPartialScan) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         )
                     }
                 }
@@ -138,8 +244,46 @@ fun ReservationsListAttachmentCard(
                             onCheckIn = { onCheckIn(reservation) },
                             onCheckOut = { onCheckOut(reservation) },
                             onEdit = { onEdit(reservation) },
-                            onPay = { onPay(reservation) }
+                            onPay = { onPay(reservation) },
+                            onViewFolio = { onViewFolio(reservation) }
                         )
+                    }
+                }
+            }
+
+            if (!loadMoreError.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = loadMoreError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("load_more_error_text")
+                )
+            }
+
+            if (hasMorePages) {
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onLoadMore,
+                    enabled = !isLoadingMore,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("load_more_reservations_button")
+                ) {
+                    if (isLoadingMore) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Loading page ${pageNumber + 1}…")
+                    } else {
+                        val buttonText = when {
+                            isLocalFilterFallback -> "Load More (Scan Page ${pageNumber + 1})"
+                            totalCount != null -> "Load More (${reservations.size} of $totalCount)"
+                            else -> "Load More"
+                        }
+                        Text(buttonText)
                     }
                 }
             }
@@ -154,12 +298,13 @@ fun ReservationCard(
     onCheckIn: () -> Unit,
     onCheckOut: () -> Unit,
     onEdit: () -> Unit,
-    onPay: () -> Unit
+    onPay: () -> Unit,
+    onViewFolio: () -> Unit = {}
 ) {
     Surface(
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("reservation_card_${reservation.reservationId}")
@@ -269,7 +414,7 @@ fun ReservationCard(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             Spacer(modifier = Modifier.height(8.dp))
 
             Row(
@@ -277,16 +422,20 @@ fun ReservationCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Total ${formatMoney(reservation.totalAmount, reservation.currency)}",
+                        text = "Total ${formatMoney(reservation.totalAmount, reservation.currency)} • Paid ${formatMoney(reservation.paidAmount, reservation.currency)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
                         text = "Balance Due: ${formatMoney(reservation.balanceDue, reservation.currency)}",
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (reservation.balanceDue > 0.0) TerracottaRed else SageEmerald
+                        color = if (reservation.balanceDue > 0.0) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.tertiary
+                        }
                     )
                 }
             }
@@ -302,7 +451,10 @@ fun ReservationCard(
                 ) {
                     Button(
                         onClick = onCheckIn,
-                        colors = ButtonDefaults.buttonColors(containerColor = SageEmerald),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.tertiary,
+                            contentColor = MaterialTheme.colorScheme.onTertiary
+                        ),
                         modifier = Modifier.testTag("checkin_button_${reservation.reservationId}")
                     ) {
                         Icon(
@@ -342,6 +494,18 @@ fun ReservationCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Edit")
+                }
+                OutlinedButton(
+                    onClick = onViewFolio,
+                    modifier = Modifier.testTag("folio_res_button_${reservation.reservationId}")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Folio")
                 }
                 OutlinedButton(
                     onClick = onPay,
@@ -699,9 +863,9 @@ private fun BookingFieldRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Icon(
-            imageVector = Icons.Default.CheckCircle,
+            imageVector = if (complete) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
             contentDescription = if (complete) "$label complete" else "$label pending",
-            tint = if (complete) SageEmerald else MaterialTheme.colorScheme.outline,
+            tint = if (complete) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline,
             modifier = Modifier.size(16.dp)
         )
         Text(
@@ -730,7 +894,7 @@ fun RatePlansListAttachmentCard(
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 1.dp,
         modifier = Modifier
             .fillMaxWidth()
@@ -766,7 +930,7 @@ fun RatePlansListAttachmentCard(
                                 color = if (isSelected) {
                                     MaterialTheme.colorScheme.secondary
                                 } else {
-                                    MaterialTheme.colorScheme.outline
+                                    MaterialTheme.colorScheme.outlineVariant
                                 }
                             ),
                             modifier = Modifier
@@ -842,7 +1006,16 @@ fun RatePlansListAttachmentCard(
                                     Button(
                                         onClick = { onSelectRatePlan(plan) },
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (isSelected) SageEmerald else MaterialTheme.colorScheme.primary
+                                            containerColor = if (isSelected) {
+                                                MaterialTheme.colorScheme.tertiary
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            },
+                                            contentColor = if (isSelected) {
+                                                MaterialTheme.colorScheme.onTertiary
+                                            } else {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            }
                                         ),
                                         modifier = Modifier.testTag("select_rate_plan_button_${plan.rateId}")
                                     ) {
@@ -864,14 +1037,31 @@ fun RatePlansListAttachmentCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PaymentReceiptAttachmentCard(receipt: PaymentReceipt) {
+fun PaymentReceiptAttachmentCard(
+    receipt: PaymentReceipt,
+    onRetryRefreshBalance: ((PaymentReceipt) -> Unit)? = null,
+    onShareReceipt: ((String) -> Unit)? = null,
+    onCopyReceipt: ((String) -> Unit)? = null
+) {
+    val context = LocalContext.current
+    var copied by remember(receipt.transactionId) { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(2000L)
+            copied = false
+        }
+    }
+
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.tertiaryContainer,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f)),
         modifier = Modifier
             .fillMaxWidth()
+            .politeLiveRegion(mergeDescendants = true)
             .testTag("payment_receipt_card")
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -882,32 +1072,156 @@ fun PaymentReceiptAttachmentCard(receipt: PaymentReceipt) {
                 Icon(
                     imageVector = Icons.Default.AttachMoney,
                     contentDescription = "Payment recorded",
-                    tint = MaterialTheme.colorScheme.tertiary
+                    tint = MaterialTheme.colorScheme.onTertiaryContainer
                 )
                 Text(
-                    text = "PAYMENT POSTED",
+                    text = if (!receipt.propertyName.isNullOrBlank()) {
+                        "PAYMENT POSTED • ${receipt.propertyName.uppercase(Locale.US)}"
+                    } else {
+                        "PAYMENT POSTED"
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.tertiary
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "${formatMoney(receipt.amount, receipt.currency)} via ${receipt.paymentType.uppercase()}",
+                text = "${formatMoney(receipt.amount, receipt.currency)} via ${receipt.paymentType.uppercase(Locale.US)}",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onTertiaryContainer
             )
+            if (!receipt.guestName.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Guest: ${receipt.guestName}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                )
+            }
             Text(
                 text = "Reservation #${receipt.reservationId} • Txn ${receipt.transactionId}${if (receipt.isDeposit) " • Deposit" else ""}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
             )
-            if (receipt.note.isNotBlank()) {
+            when {
+                receipt.remainingBalance != null -> {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Remaining Balance: ${formatMoney(receipt.remainingBalance, receipt.currency)}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (receipt.remainingBalance > 0.0) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        }
+                    )
+                }
+                receipt.isBalanceRefreshFailed -> {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Remaining Balance: Unverified (refresh failed)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+            val cleanNote = PaymentReceiptFormatter.sanitizeUserText(receipt.note)
+            if (cleanNote.isNotBlank()) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Note: ${receipt.note}",
+                    text = "Note: $cleanNote",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onTertiaryContainer
                 )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val plainText = PaymentReceiptFormatter.formatPlainText(receipt)
+                        if (onShareReceipt != null) {
+                            onShareReceipt(plainText)
+                        } else {
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(
+                                    Intent.EXTRA_SUBJECT,
+                                    PaymentReceiptFormatter.formatShareSubject(receipt)
+                                )
+                                putExtra(Intent.EXTRA_TEXT, plainText)
+                            }
+                            runCatching {
+                                context.startActivity(
+                                    Intent.createChooser(sendIntent, "Share Payment Receipt")
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("share_receipt_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Share")
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val plainText = PaymentReceiptFormatter.formatPlainText(receipt)
+                        if (onCopyReceipt != null) {
+                            onCopyReceipt(plainText)
+                        } else {
+                            runCatching {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                clipboard?.setPrimaryClip(
+                                    ClipData.newPlainText("Payment Receipt", plainText)
+                                )
+                            }
+                            runCatching {
+                                Toast.makeText(
+                                    context,
+                                    "Receipt copied to clipboard",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                        copied = true
+                    },
+                    modifier = Modifier.testTag("copy_receipt_button")
+                ) {
+                    Icon(
+                        imageVector = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (copied) "Copied" else "Copy")
+                }
+
+                if (receipt.isBalanceRefreshFailed && onRetryRefreshBalance != null) {
+                    OutlinedButton(
+                        onClick = { onRetryRefreshBalance(receipt) },
+                        modifier = Modifier.testTag("retry_refresh_receipt_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Retry Refresh")
+                    }
+                }
             }
         }
     }
@@ -927,10 +1241,10 @@ fun SimpleInfoAttachmentCard(
     val border: Color = if (isError) {
         MaterialTheme.colorScheme.error
     } else {
-        MaterialTheme.colorScheme.outline
+        MaterialTheme.colorScheme.outlineVariant
     }
     val titleColor: Color = if (isError) {
-        MaterialTheme.colorScheme.error
+        MaterialTheme.colorScheme.onErrorContainer
     } else {
         MaterialTheme.colorScheme.primary
     }
@@ -945,6 +1259,7 @@ fun SimpleInfoAttachmentCard(
         border = BorderStroke(1.dp, border),
         modifier = Modifier
             .fillMaxWidth()
+            .statusLiveRegion(isError = isError, mergeDescendants = true)
             .testTag(if (isError) "error_info_card" else "info_card")
     ) {
         Row(
