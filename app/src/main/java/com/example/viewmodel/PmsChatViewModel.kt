@@ -24,6 +24,8 @@ import com.example.ui.state.ErrorRecoveryAction
 import com.example.ui.state.MessageSender
 import com.example.ui.state.PmsChatUiState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -408,7 +410,8 @@ class PmsChatViewModel(
                     roomEndDate = null,
                     rateStartDate = today,
                     rateEndDate = tomorrow,
-                    forceRefresh = true
+                    refreshRoomTypes = true,
+                    refreshRatePlans = true
                 )
                 val draft = _uiState.value.activeBookingDraft ?: BookingDraft()
                 _uiState.update {
@@ -418,6 +421,11 @@ class PmsChatViewModel(
                         cachedRatePlans = catalog.ratePlans
                     )
                 }
+                emitBookingCatalogWarningIfNeeded(
+                    catalog = catalog,
+                    startDate = today,
+                    endDate = tomorrow
+                )
                 appendAssistantMessage(
                     text = "Tell me what you'd like to book in plain language — for example: \"Book a room for 2 people in one bed for tomorrow for 2 nights\" — and I'll match availability and quote the rate.",
                     toolBadge = "Command · /book",
@@ -426,11 +434,6 @@ class PmsChatViewModel(
                         availableRoomTypes = catalog.roomTypes,
                         availableRatePlans = catalog.ratePlans
                     )
-                )
-                emitBookingCatalogWarningIfNeeded(
-                    catalog = catalog,
-                    startDate = today,
-                    endDate = tomorrow
                 )
             }
             else -> {
@@ -839,12 +842,15 @@ class PmsChatViewModel(
             nextPropertyDate(effectiveRateStart)
         }
 
+        val refreshRoomTypes = datesChanged || currentState.cachedRoomTypes.isEmpty()
+        val refreshRatePlans = datesChanged || currentState.cachedRatePlans.isEmpty()
         val catalog = fetchBookingCatalog(
             roomStartDate = resolvedCheckIn.takeIf { it.isNotBlank() },
             roomEndDate = resolvedCheckOut.takeIf { it.isNotBlank() },
             rateStartDate = effectiveRateStart,
             rateEndDate = effectiveRateEnd,
-            forceRefresh = datesChanged
+            refreshRoomTypes = refreshRoomTypes,
+            refreshRatePlans = refreshRatePlans
         )
         val roomTypes = catalog.roomTypes
         val ratePlans = catalog.ratePlans
@@ -1101,7 +1107,13 @@ class PmsChatViewModel(
                     roomEndDate = draft.checkOutDate.takeIf { it.isNotBlank() },
                     rateStartDate = effectiveStart,
                     rateEndDate = effectiveEnd,
-                    forceRefresh = true
+                    refreshRoomTypes = true,
+                    refreshRatePlans = true
+                )
+                emitBookingCatalogWarningIfNeeded(
+                    catalog = catalog,
+                    startDate = effectiveStart,
+                    endDate = effectiveEnd
                 )
                 appendAssistantMessage(
                     text = "Tell me what you'd like to book in plain language — for example: \"Book a room for 2 people in one bed for tomorrow for 2 nights\" — and I'll check live availability, match the room, and quote the rate.",
@@ -1111,11 +1123,6 @@ class PmsChatViewModel(
                         availableRoomTypes = catalog.roomTypes,
                         availableRatePlans = catalog.ratePlans
                     )
-                )
-                emitBookingCatalogWarningIfNeeded(
-                    catalog = catalog,
-                    startDate = effectiveStart,
-                    endDate = effectiveEnd
                 )
             } finally {
                 _uiState.update { it.copy(isProcessing = false) }
@@ -1801,7 +1808,8 @@ class PmsChatViewModel(
                                     roomEndDate = action.endDate?.takeIf { it.isNotBlank() },
                                     rateStartDate = start,
                                     rateEndDate = end,
-                                    forceRefresh = true
+                                    refreshRoomTypes = true,
+                                    refreshRatePlans = true
                                 )
                                 _uiState.update { state ->
                                     val updatedMessages = state.messages.map { msg ->
@@ -1853,56 +1861,85 @@ class PmsChatViewModel(
     }
 
     private suspend fun fetchBookingCatalog(
-        roomStartDate: String?,
-        roomEndDate: String?,
+        roomStartDate: String? = null,
+        roomEndDate: String? = null,
         rateStartDate: String,
         rateEndDate: String,
-        forceRefresh: Boolean
-    ): BookingCatalogResult {
-        val currentState = _uiState.value
-        var roomTypesError: String? = null
-        val roomTypes = if (forceRefresh || currentState.cachedRoomTypes.isEmpty()) {
-            repository.getRoomTypes(
-                startDate = roomStartDate,
-                endDate = roomEndDate
-            ).fold(
-                onSuccess = { fetched ->
-                    _uiState.update { it.copy(cachedRoomTypes = fetched) }
-                    fetched
-                },
-                onFailure = { err ->
-                    Log.e(TAG, "Room types lookup failed", err)
-                    roomTypesError = err.localizedMessage?.takeIf { it.isNotBlank() }
+        refreshRoomTypes: Boolean = true,
+        refreshRatePlans: Boolean = true
+    ): BookingCatalogResult = coroutineScope {
+        val cachedRoomTypes = _uiState.value.cachedRoomTypes
+        val cachedRatePlans = _uiState.value.cachedRatePlans
+
+        val roomTypesDeferred = if (refreshRoomTypes) {
+            async {
+                try {
+                    repository.getRoomTypes(
+                        startDate = roomStartDate,
+                        endDate = roomEndDate
+                    ).fold(
+                        onSuccess = { fetched -> fetched to null },
+                        onFailure = { err ->
+                            Log.e(TAG, "Room types lookup failed", err)
+                            val errorMessage = err.localizedMessage?.takeIf { it.isNotBlank() }
+                                ?: "Unable to load room types."
+                            cachedRoomTypes to errorMessage
+                        }
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Room types lookup failed", e)
+                    val errorMessage = e.localizedMessage?.takeIf { it.isNotBlank() }
                         ?: "Unable to load room types."
-                    currentState.cachedRoomTypes
+                    cachedRoomTypes to errorMessage
                 }
-            )
+            }
         } else {
-            currentState.cachedRoomTypes
+            null
         }
 
-        var ratePlansError: String? = null
-        val ratePlans = if (forceRefresh || currentState.cachedRatePlans.isEmpty()) {
-            repository.getRatePlans(
-                startDate = rateStartDate,
-                endDate = rateEndDate
-            ).fold(
-                onSuccess = { fetched ->
-                    _uiState.update { it.copy(cachedRatePlans = fetched) }
-                    fetched
-                },
-                onFailure = { err ->
-                    Log.e(TAG, "Rate plans lookup failed", err)
-                    ratePlansError = err.localizedMessage?.takeIf { it.isNotBlank() }
+        val ratePlansDeferred = if (refreshRatePlans) {
+            async {
+                try {
+                    repository.getRatePlans(
+                        startDate = rateStartDate,
+                        endDate = rateEndDate
+                    ).fold(
+                        onSuccess = { fetched -> fetched to null },
+                        onFailure = { err ->
+                            Log.e(TAG, "Rate plans lookup failed", err)
+                            val errorMessage = err.localizedMessage?.takeIf { it.isNotBlank() }
+                                ?: "Unable to load rate plans."
+                            cachedRatePlans to errorMessage
+                        }
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Rate plans lookup failed", e)
+                    val errorMessage = e.localizedMessage?.takeIf { it.isNotBlank() }
                         ?: "Unable to load rate plans."
-                    currentState.cachedRatePlans
+                    cachedRatePlans to errorMessage
                 }
-            )
+            }
         } else {
-            currentState.cachedRatePlans
+            null
         }
 
-        return BookingCatalogResult(
+        val (roomTypes, roomTypesError) = roomTypesDeferred?.await() ?: (cachedRoomTypes to null)
+        val (ratePlans, ratePlansError) = ratePlansDeferred?.await() ?: (cachedRatePlans to null)
+
+        if (refreshRoomTypes || refreshRatePlans) {
+            _uiState.update { state ->
+                state.copy(
+                    cachedRoomTypes = if (refreshRoomTypes && roomTypesError == null) roomTypes else state.cachedRoomTypes,
+                    cachedRatePlans = if (refreshRatePlans && ratePlansError == null) ratePlans else state.cachedRatePlans
+                )
+            }
+        }
+
+        BookingCatalogResult(
             roomTypes = roomTypes,
             ratePlans = ratePlans,
             roomTypesError = roomTypesError,
