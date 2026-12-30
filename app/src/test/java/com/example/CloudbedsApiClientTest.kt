@@ -27,6 +27,7 @@ import okio.Buffer
 import okio.BufferedSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -44,7 +45,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class CloudbedsApiClientTest {
 
     @Test
-    fun `getDailyDashboardSummary resolves propertyID via getHotels, falls back to v1_2 getDashboard, and tolerates empty reservations`() = runBlocking {
+    fun `getDailyDashboardSummary resolves propertyID via getHotels, queries v1_3 getDashboard directly, and tolerates empty reservations`() = runBlocking {
         val requestedUrls = mutableListOf<String>()
         val client = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
@@ -62,12 +63,7 @@ class CloudbedsApiClientTest {
                         200,
                         """{"success":true,"data":[{"propertyID":"31200","propertyName":"Harbor Inn","propertyCurrency":"USD","propertyTimezone":"America/Los_Angeles"}]}"""
                     )
-                    url.contains("/api/v1.3/getDashboard") -> jsonResponse(
-                        req,
-                        404,
-                        """{"success":false,"message":"Endpoint not found on v1.3"}"""
-                    )
-                    url.contains("/api/v1.2/getDashboard") && url.contains("propertyID=31200") -> jsonResponse(
+                    url.contains("/api/v1.3/getDashboard") && url.contains("propertyID=31200") -> jsonResponse(
                         req,
                         200,
                         """{"success":true,"data":{"occupiedRooms":16,"totalRooms":20,"availableRooms":4,"occupancyRate":"80.0%","arrivalsToday":3,"departuresToday":2,"inHouseCount":16}}"""
@@ -104,7 +100,8 @@ class CloudbedsApiClientTest {
         assertEquals(2, summary.departuresCount)
         assertEquals(16, summary.inHouseCount)
         assertTrue(summary.upcomingCheckIns.isEmpty())
-        assertTrue(requestedUrls.any { it.contains("/api/v1.2/getDashboard") && it.contains("propertyID=31200") })
+        assertTrue(requestedUrls.any { it.contains("/api/v1.3/getDashboard") && it.contains("propertyID=31200") })
+        assertFalse(requestedUrls.any { it.contains("/api/v1.2") || it.contains("hotels.cloudbeds.com") })
     }
 
     @Test
@@ -188,16 +185,18 @@ class CloudbedsApiClientTest {
     }
 
     @Test
-    fun `getDailyDashboardSummary falls back to hotels_cloudbeds_com and retries getReservations without includeGuestsDetails`() = runBlocking {
+    fun `getDailyDashboardSummary falls back to rooms and reservations and retries getReservations without includeGuestsDetails`() = runBlocking {
+        val requestedUrls = mutableListOf<String>()
         val client = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
                 val req = chain.request()
                 val url = req.url.toString()
+                requestedUrls += url
                 when {
-                    url.startsWith("https://api.cloudbeds.com") -> jsonResponse(
+                    url.contains("getHotels") -> jsonResponse(
                         req,
                         404,
-                        """{"success":false,"message":"Not found on api host"}"""
+                        """{"success":false,"message":"getHotels unavailable"}"""
                     )
                     url.contains("getHotelDetails") -> jsonResponse(
                         req,
@@ -240,11 +239,13 @@ class CloudbedsApiClientTest {
         )
 
         val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-18", propertyId = null)
-        assertTrue("Expected success via hotels.cloudbeds.com fallback, got ${result.exceptionOrNull()}", result.isSuccess)
+        assertTrue("Expected success via rooms/reservations fallback, got ${result.exceptionOrNull()}", result.isSuccess)
         val summary = result.getOrThrow()
         assertEquals(2, summary.totalRooms)
         assertEquals(1, summary.arrivalsCount)
         assertEquals("R-200", summary.upcomingCheckIns.first().reservationId)
+        assertTrue(requestedUrls.all { it.startsWith("https://api.cloudbeds.com/api/v1.3/") })
+        assertFalse(requestedUrls.any { it.contains("/api/v1.2") || it.contains("hotels.cloudbeds.com") })
     }
 
     @Test
@@ -272,14 +273,16 @@ class CloudbedsApiClientTest {
     }
 
     @Test
-    fun `getDailyDashboardSummary handles HTTP 429 Retry-After and non-JSON HTML responses cleanly`() = runBlocking {
+    fun `getDailyDashboardSummary handles HTTP 429 Retry-After cleanly`() = runBlocking {
         var dashboardHits = 0
+        val requestedUrls = mutableListOf<String>()
         val client = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
                 val req = chain.request()
                 val url = req.url.toString()
+                requestedUrls += url
                 when {
-                    url.startsWith("https://api.cloudbeds.com") && url.contains("getDashboard") -> {
+                    url.startsWith("https://api.cloudbeds.com/api/v1.3/") && url.contains("getDashboard") -> {
                         dashboardHits++
                         if (dashboardHits == 1) {
                             Response.Builder()
@@ -298,7 +301,6 @@ class CloudbedsApiClientTest {
                             )
                         }
                     }
-                    url.startsWith("https://hotels.cloudbeds.com") -> htmlResponse(req, 200, "<html><body>Login</body></html>")
                     else -> jsonResponse(req, 200, """{"success":true,"data":[]}""")
                 }
             })
@@ -313,6 +315,137 @@ class CloudbedsApiClientTest {
         val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-19", propertyId = "55")
         assertTrue("Expected 429 retry recovery success, got ${result.exceptionOrNull()}", result.isSuccess)
         assertEquals(50.0f, result.getOrThrow().occupancyPercent, 0.01f)
+        assertFalse(requestedUrls.any { it.contains("/api/v1.2") || it.contains("hotels.cloudbeds.com") })
+    }
+
+    @Test
+    fun `failed GET request issues single call to configured baseUrl without v1_2 or hotels host fallback`() = runBlocking {
+        val requestedUrls = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                requestedUrls += req.url.toString()
+                jsonResponse(req, 500, """{"success":false,"message":"Internal Server Error"}""")
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_valid_test_token" }
+        )
+
+        val result = apiClient.getHotels()
+        assertTrue(result.isFailure)
+        assertEquals(1, requestedUrls.size)
+        assertEquals("https://api.cloudbeds.com/api/v1.3/getHotels", requestedUrls.single())
+        assertFalse(requestedUrls.any { it.contains("/api/v1.2") || it.contains("hotels.cloudbeds.com") })
+    }
+
+    @Test
+    fun `getDailyDashboardSummary retries getDashboard once without date on HTTP 400 against same baseUrl`() = runBlocking {
+        val dashboardUrls = mutableListOf<String>()
+        val allUrls = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                allUrls += url
+                when {
+                    url.contains("getDashboard") -> {
+                        dashboardUrls += url
+                        if (req.url.queryParameter("date") != null) {
+                            jsonResponse(req, 400, """{"success":false,"message":"Invalid date parameter"}""")
+                        } else {
+                            jsonResponse(
+                                req,
+                                200,
+                                """{"success":true,"data":{"occupiedRooms":8,"totalRooms":10,"availableRooms":2,"percentageOccupied":80.0,"arrivalsToday":1,"departuresToday":1,"inHouseCount":8}}"""
+                            )
+                        }
+                    }
+                    else -> jsonResponse(req, 200, """{"success":true,"data":[]}""")
+                }
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_valid_test_token" }
+        )
+
+        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-20", propertyId = "42")
+        assertTrue("Expected no-date retry success, got ${result.exceptionOrNull()}", result.isSuccess)
+        assertEquals(80.0f, result.getOrThrow().occupancyPercent, 0.01f)
+        assertEquals(2, dashboardUrls.size)
+        assertTrue(dashboardUrls[0].startsWith("https://api.cloudbeds.com/api/v1.3/getDashboard"))
+        assertTrue(dashboardUrls[0].contains("date=2026-11-20"))
+        assertTrue(dashboardUrls[1].startsWith("https://api.cloudbeds.com/api/v1.3/getDashboard"))
+        assertFalse(dashboardUrls[1].contains("date="))
+        assertFalse(allUrls.any { it.contains("/api/v1.2") || it.contains("hotels.cloudbeds.com") })
+    }
+
+    @Test
+    fun `custom baseUrl override routes read, dashboard, and form write requests exclusively to custom URL`() = runBlocking {
+        val requestedUrls = mutableListOf<String>()
+        val customBaseUrl = "https://proxy.example.test/api/v1.3"
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                requestedUrls += url
+                when {
+                    url.contains("getHotels") -> jsonResponse(
+                        req,
+                        500,
+                        """{"success":false,"message":"Simulated read error"}"""
+                    )
+                    url.contains("getDashboard") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":{"occupiedRooms":5,"totalRooms":10,"availableRooms":5,"percentageOccupied":50.0,"arrivalsToday":1,"departuresToday":0,"inHouseCount":5}}"""
+                    )
+                    url.contains("postRate") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"message":"Updated"}"""
+                    )
+                    else -> jsonResponse(req, 200, """{"success":true,"data":[]}""")
+                }
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = customBaseUrl,
+            apiKeyProvider = { "cbat_valid_test_token" }
+        )
+
+        val readFailure = apiClient.getHotels()
+        assertTrue(readFailure.isFailure)
+
+        val dashResult = apiClient.getDailyDashboardSummary(todayDate = "2026-11-21", propertyId = "77")
+        assertTrue("Expected dashboard success, got ${dashResult.exceptionOrNull()}", dashResult.isSuccess)
+
+        val writeResult = apiClient.postRateUpdate(
+            rateId = "RP-1",
+            startDate = "2026-11-21",
+            endDate = "2026-11-22",
+            rateAmount = 199.0,
+            propertyId = "77"
+        )
+        assertTrue("Expected postRateUpdate success, got ${writeResult.exceptionOrNull()}", writeResult.isSuccess)
+
+        assertTrue("Expected non-empty requests", requestedUrls.isNotEmpty())
+        assertTrue(
+            "Expected all requests to target $customBaseUrl, got: $requestedUrls",
+            requestedUrls.all { it.startsWith("$customBaseUrl/") }
+        )
+        assertFalse(requestedUrls.any { it.contains("/api/v1.2") || it.contains("hotels.cloudbeds.com") })
+        assertTrue(requestedUrls.any { it == "$customBaseUrl/getHotels" })
+        assertTrue(requestedUrls.any { it.startsWith("$customBaseUrl/getDashboard") })
+        assertTrue(requestedUrls.any { it == "$customBaseUrl/postRate" })
     }
 
     @Test
@@ -695,6 +828,25 @@ class CloudbedsApiClientTest {
 
         assertSame(apiClient.httpClientForTesting().connectionPool, mcpClient.httpClientForTesting().connectionPool)
         assertSame(apiClient.httpClientForTesting().dispatcher, mcpClient.httpClientForTesting().dispatcher)
+    }
+
+    @Test
+    fun `sameRootCause matches colon-prefixed messages case-insensitively and rejects blanks`() {
+        assertTrue(
+            CloudbedsApiClient.sameRootCause(
+                "Cloudbeds getDashboard failed (HTTP 401): Invalid API key",
+                "Cloudbeds getHotelDetails failed (HTTP 401):  invalid api key "
+            )
+        )
+        assertTrue(CloudbedsApiClient.sameRootCause("Invalid API key", "invalid api key"))
+        assertFalse(
+            CloudbedsApiClient.sameRootCause(
+                "Cloudbeds getDashboard failed (HTTP 401): Invalid API key",
+                "Cloudbeds getHotelDetails failed (HTTP 400): Missing propertyID"
+            )
+        )
+        assertFalse(CloudbedsApiClient.sameRootCause("", ""))
+        assertFalse(CloudbedsApiClient.sameRootCause("getDashboard:   ", "getHotelDetails:   "))
     }
 
     @Test
@@ -1141,6 +1293,228 @@ class CloudbedsApiClientTest {
         assertTrue(result.isFailure)
         // Only Bearer + x-api-key auth fallback (2 calls), no guest-param fallback retry
         assertEquals(2, calls)
+    }
+
+    @Test
+    fun `getReservations omits includeGuestsDetails by default`() = runBlocking {
+        val requestedUrls = mutableListOf<String>()
+        var capturedIncludeGuestsDetails: String? = "unset"
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                requestedUrls += req.url.toString()
+                capturedIncludeGuestsDetails = req.url.queryParameter("includeGuestsDetails")
+                jsonResponse(
+                    req,
+                    200,
+                    """{"success":true,"data":[{"reservationID":"R-501","guestFirstName":"Maya","guestLastName":"Lin","guestEmail":"maya@example.com","status":"confirmed","startDate":"2026-11-20","endDate":"2026-11-22","roomTypeName":"King Suite","total":420.0,"paid":100.0}]}"""
+                )
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_test_key_123456" }
+        )
+
+        val result = apiClient.getReservations(
+            filter = ReservationSearchFilter(guestName = "Maya", status = "confirmed"),
+            propertyId = "500"
+        )
+        assertTrue("Expected getReservations success, got ${result.exceptionOrNull()}", result.isSuccess)
+        assertNull("Expected includeGuestsDetails to be omitted by default", capturedIncludeGuestsDetails)
+        assertEquals(1, requestedUrls.size)
+        assertFalse(requestedUrls.single().contains("includeGuestsDetails"))
+        val reservation = result.getOrThrow().single()
+        assertEquals("R-501", reservation.reservationId)
+        assertEquals("Maya Lin", reservation.guestName)
+        assertEquals("King Suite", reservation.roomTypeName)
+        assertEquals(320.0, reservation.balanceDue, 0.01)
+    }
+
+    @Test
+    fun `getReservations sends includeGuestsDetails=true when explicitly requested`() = runBlocking {
+        var capturedIncludeGuestsDetails: String? = null
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                capturedIncludeGuestsDetails = req.url.queryParameter("includeGuestsDetails")
+                jsonResponse(req, 200, """{"success":true,"data":[]}""")
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_test_key_123456" }
+        )
+
+        val result = apiClient.getReservations(
+            filter = ReservationSearchFilter(status = "confirmed"),
+            propertyId = "500",
+            includeGuestsDetails = true
+        )
+        assertTrue("Expected getReservations success, got ${result.exceptionOrNull()}", result.isSuccess)
+        assertEquals("true", capturedIncludeGuestsDetails)
+    }
+
+    @Test
+    fun `getDailyDashboardSummary skips checked_in reservation fallback when getDashboard supplies roomsOccupied and inHouse`() = runBlocking {
+        val requestedUrls = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                requestedUrls += url
+                when {
+                    url.contains("getDashboard") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":{"roomsOccupied":14,"totalRooms":20,"roomsAvailable":6,"percentageOccupied":70.0,"arrivals":3,"departures":2,"inHouse":14}}"""
+                    )
+                    url.contains("getRooms") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[]}"""
+                    )
+                    url.contains("getReservations") && url.contains("checkInFrom=") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[{"reservationID":"R-301","guestFirstName":"Liam","guestLastName":"Park","status":"confirmed","startDate":"2026-11-21","endDate":"2026-11-23"}]}"""
+                    )
+                    url.contains("status=checked_in") -> jsonResponse(
+                        req,
+                        500,
+                        """{"success":false,"message":"Unexpected checked_in fallback call"}"""
+                    )
+                    else -> jsonResponse(req, 404, """{"success":false,"message":"Unhandled $url"}""")
+                }
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_test_key_123456" }
+        )
+
+        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-21", propertyId = "500")
+        assertTrue("Expected dashboard success, got ${result.exceptionOrNull()}", result.isSuccess)
+        val summary = result.getOrThrow()
+        assertEquals(14, summary.occupiedRooms)
+        assertEquals(14, summary.inHouseCount)
+        assertEquals(20, summary.totalRooms)
+        assertEquals(6, summary.availableRooms)
+        assertEquals(70.0f, summary.occupancyPercent, 0.01f)
+        assertEquals(3, summary.arrivalsCount)
+        assertEquals(2, summary.departuresCount)
+        assertEquals(1, summary.upcomingCheckIns.size)
+        assertFalse(
+            "Expected status=checked_in fallback to be skipped when dashboard provides counts, urls=$requestedUrls",
+            requestedUrls.any { it.contains("status=checked_in") }
+        )
+        assertFalse(
+            "Expected getReservations calls to omit includeGuestsDetails, urls=$requestedUrls",
+            requestedUrls.any { it.contains("includeGuestsDetails") }
+        )
+    }
+
+    @Test
+    fun `getDailyDashboardSummary runs checked_in fallback when getDashboard omits inHouse`() = runBlocking {
+        val requestedUrls = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                requestedUrls += url
+                when {
+                    url.contains("getDashboard") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":{"roomsOccupied":10,"totalRooms":20,"roomsAvailable":10,"percentageOccupied":50.0,"arrivals":1,"departures":1}}"""
+                    )
+                    url.contains("getRooms") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[]}"""
+                    )
+                    url.contains("checkInFrom=") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[]}"""
+                    )
+                    url.contains("status=checked_in") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[{"reservationID":"R-401","guestFirstName":"Eva","guestLastName":"Ng","status":"checked_in","startDate":"2026-11-20","endDate":"2026-11-22"},{"reservationID":"R-402","guestFirstName":"Leo","guestLastName":"Wu","status":"checked_in","startDate":"2026-11-19","endDate":"2026-11-22"}]}"""
+                    )
+                    else -> jsonResponse(req, 404, """{"success":false,"message":"Unhandled $url"}""")
+                }
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_test_key_123456" }
+        )
+
+        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-21", propertyId = "500")
+        assertTrue("Expected dashboard success, got ${result.exceptionOrNull()}", result.isSuccess)
+        val summary = result.getOrThrow()
+        assertEquals(10, summary.occupiedRooms)
+        assertEquals(2, summary.inHouseCount)
+        assertTrue(
+            "Expected status=checked_in fallback when dashboard omits inHouse, urls=$requestedUrls",
+            requestedUrls.any { it.contains("status=checked_in") }
+        )
+    }
+
+    @Test
+    fun `getDailyDashboardSummary throws combined error without checked_in request when dashboard fails and arrivals fails terminally`() = runBlocking {
+        val requestedUrls = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                requestedUrls += url
+                when {
+                    url.contains("getDashboard") -> jsonResponse(
+                        req,
+                        404,
+                        """{"success":false,"message":"Dashboard endpoint unavailable"}"""
+                    )
+                    url.contains("getRooms") -> jsonResponse(
+                        req,
+                        200,
+                        """{"success":true,"data":[]}"""
+                    )
+                    url.contains("checkInFrom=") -> jsonResponse(
+                        req,
+                        401,
+                        """{"success":false,"message":"Token expired on reservations"}"""
+                    )
+                    else -> jsonResponse(req, 500, """{"success":false,"message":"Unexpected call $url"}""")
+                }
+            })
+            .build()
+
+        val apiClient = CloudbedsApiClient(
+            httpClient = client,
+            baseUrl = "https://api.cloudbeds.com/api/v1.3",
+            apiKeyProvider = { "cbat_test_key_123456" }
+        )
+
+        val result = apiClient.getDailyDashboardSummary(todayDate = "2026-11-21", propertyId = "500")
+        assertTrue("Expected failure when both getDashboard and arrivals fail", result.isFailure)
+        val msg = result.exceptionOrNull()?.message.orEmpty()
+        assertTrue("Expected dashboard failure detail, got: $msg", msg.contains("getDashboard"))
+        assertTrue("Expected arrivals failure detail, got: $msg", msg.contains("arrivals:"))
+        assertFalse(
+            "Expected no status=checked_in call after terminal arrivals failure, urls=$requestedUrls",
+            requestedUrls.any { it.contains("status=checked_in") }
+        )
     }
 
     private fun directExecutorService() = object : AbstractExecutorService() {

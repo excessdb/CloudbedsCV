@@ -49,7 +49,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -76,12 +75,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.data.model.AdminSettingsStore
+import com.example.ui.components.AccessibleOutlinedTextField
 import com.example.ui.components.AdminSettingsSheet
 import com.example.ui.components.ConnectionStatusSheet
 import com.example.ui.components.DashboardContent
@@ -104,8 +102,7 @@ import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
 import com.example.ui.state.MessageSender
-import com.example.ui.theme.AmberStatus
-import com.example.ui.theme.SageEmerald
+import com.example.ui.theme.BedDeskTheme
 import com.example.viewmodel.PmsChatViewModel
 
 @Composable
@@ -113,18 +110,11 @@ fun PmsChatScreen(
     viewModel: PmsChatViewModel? = null
 ) {
     val context = LocalContext.current.applicationContext
-    val resolvedViewModel: PmsChatViewModel = viewModel ?: viewModel(
-        factory = remember(context) {
-            object : ViewModelProvider.Factory {
-                @Suppress("UNCHECKED_CAST")
-                override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    return PmsChatViewModel(
-                        adminSettingsStore = AdminSettingsStore(context)
-                    ) as T
-                }
-            }
-        }
-    )
+    val resolvedViewModel: PmsChatViewModel = viewModel ?: viewModel {
+        PmsChatViewModel(
+            adminSettingsStore = AdminSettingsStore(context)
+        )
+    }
     PmsChatScreenContent(viewModel = resolvedViewModel)
 }
 
@@ -133,6 +123,7 @@ private fun PmsChatScreenContent(
     viewModel: PmsChatViewModel
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val streamingReplyState by viewModel.streamingReplyState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val latestAssistantMessage = remember(uiState.messages) {
         uiState.messages.lastOrNull {
@@ -155,7 +146,11 @@ private fun PmsChatScreenContent(
     }
 
     val lastMessage = uiState.messages.lastOrNull()
-    val lastMessageTextLength = lastMessage?.text?.length ?: 0
+    val lastMessageTextLength = if (lastMessage != null && lastMessage.id == streamingReplyState.messageId) {
+        streamingReplyState.text.length
+    } else {
+        lastMessage?.text?.length ?: 0
+    }
     val isLastMessageStreaming = lastMessage?.isStreaming == true
     var previousMessageCount by remember { mutableIntStateOf(uiState.messages.size) }
     var previousIsProcessing by remember { mutableStateOf(uiState.isProcessing) }
@@ -235,7 +230,7 @@ private fun PmsChatScreenContent(
                             Icon(
                                 imageVector = Icons.Default.WarningAmber,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
@@ -294,8 +289,13 @@ private fun PmsChatScreenContent(
                     }
 
                     items(uiState.messages, key = { it.id }) { message ->
+                        val displayMessage = if (message.id == streamingReplyState.messageId) {
+                            message.copy(text = streamingReplyState.text)
+                        } else {
+                            message
+                        }
                         ChatMessageRow(
-                            message = message,
+                            message = displayMessage,
                             isProcessing = uiState.isProcessing,
                             onCheckIn = { res -> viewModel.checkInReservation(res.reservationId) },
                             onCheckOut = { res -> viewModel.checkOutReservation(res.reservationId) },
@@ -367,7 +367,7 @@ private fun PmsChatScreenContent(
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     tonalElevation = 3.dp,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
@@ -458,16 +458,12 @@ private fun PmsChatScreenContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedTextField(
+                            AccessibleOutlinedTextField(
                                 value = uiState.inputText,
                                 onValueChange = { viewModel.updateInputText(it) },
-                                placeholder = {
-                                    Text(
-                                        text = stringResource(R.string.hint_chat_input),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
+                                label = stringResource(R.string.label_chat_input),
+                                placeholder = stringResource(R.string.hint_chat_input),
+                                placeholderMaxLines = 1,
                                 maxLines = 4,
                                 shape = RoundedCornerShape(24.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
@@ -671,7 +667,11 @@ private fun TopOperationsBar(
                         Icon(
                             imageVector = if (apiConfigured) Icons.Default.CheckCircle else Icons.Default.Warning,
                             contentDescription = null,
-                            tint = if (apiConfigured) SageEmerald else AmberStatus,
+                            tint = if (apiConfigured) {
+                                BedDeskTheme.extendedColors.positive
+                            } else {
+                                BedDeskTheme.extendedColors.warning
+                            },
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
@@ -732,7 +732,7 @@ private fun TopOperationsBar(
                     }
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
 }
@@ -744,7 +744,7 @@ private fun ConciergeHeroBanner(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 1.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -922,7 +922,7 @@ internal fun ChatMessageRow(
             } else {
                 MaterialTheme.colorScheme.surface
             },
-            border = if (isUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            border = if (isUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier
                 .widthIn(max = 620.dp)
                 .chatMessageBubbleSemantics(message.sender)
@@ -1046,7 +1046,7 @@ internal fun ChatMessageRow(
                     Surface(
                         shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         tonalElevation = 1.dp,
                         modifier = Modifier
                             .fillMaxWidth()
