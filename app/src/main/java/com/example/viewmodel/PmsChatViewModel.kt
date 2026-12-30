@@ -23,6 +23,9 @@ import com.example.ui.state.ChatMessage
 import com.example.ui.state.MessageSender
 import com.example.ui.state.PmsChatUiState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,6 +38,12 @@ import java.util.Locale
 import java.util.UUID
 
 private const val TAG = "PmsChatViewModel"
+private const val STREAM_FLUSH_INTERVAL_MS = 50L
+
+data class StreamingReplyState(
+    val messageId: String? = null,
+    val text: String = ""
+)
 
 class PmsChatViewModel(
     private val repository: CloudbedsRepository = CloudbedsRepository(),
@@ -53,6 +62,9 @@ class PmsChatViewModel(
         )
     )
     val uiState: StateFlow<PmsChatUiState> = _uiState.asStateFlow()
+
+    private val _streamingReplyState = MutableStateFlow(StreamingReplyState())
+    val streamingReplyState: StateFlow<StreamingReplyState> = _streamingReplyState.asStateFlow()
 
     init {
         appendAssistantMessage(
@@ -636,6 +648,33 @@ class PmsChatViewModel(
                         )
                     )
                 }
+                _streamingReplyState.value = StreamingReplyState(
+                    messageId = msgId,
+                    text = plan.assistantMessage
+                )
+                val buffer = StringBuilder()
+                val bufferLock = Any()
+
+                fun clearStreamingState() {
+                    _streamingReplyState.update { current ->
+                        if (current.messageId == msgId) StreamingReplyState() else current
+                    }
+                }
+
+                fun commitFinalText() {
+                    val finalText = synchronized(bufferLock) {
+                        if (buffer.isNotEmpty()) buffer.toString() else plan.assistantMessage
+                    }
+                    _uiState.update { state ->
+                        state.copy(
+                            messages = state.messages.map {
+                                if (it.id == msgId) it.copy(text = finalText, isStreaming = false) else it
+                            }
+                        )
+                    }
+                    clearStreamingState()
+                }
+
                 try {
                     val adminSettings = _uiState.value.adminSettings
                     val narrationPrompt = buildString {
@@ -649,32 +688,41 @@ class PmsChatViewModel(
                         }
                         append("Provide a concise, helpful response tailored to Cloudbeds PMS operations.")
                     }
-                    aiOrchestrator.streamConciseReply(narrationPrompt).collect { partial ->
-                        _uiState.update { state ->
-                            state.copy(
-                                messages = state.messages.map {
-                                    if (it.id == msgId) it.copy(text = partial, isStreaming = true) else it
+                    coroutineScope {
+                        var flushJob: Job? = null
+                        try {
+                            aiOrchestrator.streamConciseReply(narrationPrompt).collect { delta ->
+                                if (delta.isEmpty()) return@collect
+                                synchronized(bufferLock) {
+                                    buffer.append(delta)
+                                    if (flushJob == null) {
+                                        flushJob = launch {
+                                            delay(STREAM_FLUSH_INTERVAL_MS)
+                                            val snapshot = synchronized(bufferLock) {
+                                                flushJob = null
+                                                buffer.toString()
+                                            }
+                                            _streamingReplyState.value = StreamingReplyState(
+                                                messageId = msgId,
+                                                text = snapshot
+                                            )
+                                        }
+                                    }
                                 }
-                            )
+                            }
+                        } finally {
+                            synchronized(bufferLock) {
+                                flushJob?.cancel()
+                                flushJob = null
+                            }
                         }
                     }
-                    _uiState.update { state ->
-                        state.copy(
-                            messages = state.messages.map {
-                                if (it.id == msgId) it.copy(isStreaming = false) else it
-                            }
-                        )
-                    }
+                    commitFinalText()
                 } catch (e: CancellationException) {
+                    clearStreamingState()
                     throw e
                 } catch (e: Exception) {
-                    _uiState.update { state ->
-                        state.copy(
-                            messages = state.messages.map {
-                                if (it.id == msgId) it.copy(isStreaming = false) else it
-                            }
-                        )
-                    }
+                    commitFinalText()
                 }
             }
         }

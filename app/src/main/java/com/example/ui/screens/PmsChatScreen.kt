@@ -125,6 +125,7 @@ private fun PmsChatScreenContent(
     viewModel: PmsChatViewModel
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val streamingReplyState by viewModel.streamingReplyState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
 
     LaunchedEffect(uiState.messages.size) {
@@ -232,8 +233,13 @@ private fun PmsChatScreenContent(
                     }
 
                     items(uiState.messages, key = { it.id }) { message ->
+                        val displayMessage = if (message.id == streamingReplyState.messageId) {
+                            message.copy(text = streamingReplyState.text)
+                        } else {
+                            message
+                        }
                         ChatMessageRow(
-                            message = message,
+                            message = displayMessage,
                             isProcessing = uiState.isProcessing,
                             onCheckIn = { res -> viewModel.checkInReservation(res.reservationId) },
                             onCheckOut = { res -> viewModel.checkOutReservation(res.reservationId) },
