@@ -53,6 +53,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,6 +70,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -657,7 +659,11 @@ private fun TopOperationsBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
-                            .clickable(onClick = onConnectionClick)
+                            .clickable(
+                                role = Role.Button,
+                                onClick = onConnectionClick
+                            )
+                            .minimumInteractiveComponentSize()
                             .semantics(mergeDescendants = true) {
                                 contentDescription = connectionStatusDescription
                             }
@@ -835,7 +841,7 @@ private fun ActiveContextRibbon(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                        modifier = Modifier.padding(start = 12.dp, end = 4.dp)
                     ) {
                         Text(
                             text = "Rate Plan: $name",
@@ -843,12 +849,11 @@ private fun ActiveContextRibbon(
                             fontWeight = FontWeight.SemiBold
                         )
                         IconButton(
-                            onClick = onClearRatePlan,
-                            modifier = Modifier.size(24.dp)
+                            onClick = onClearRatePlan
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
-                                contentDescription = stringResource(R.string.cd_clear_context),
+                                contentDescription = stringResource(R.string.cd_clear_rate_plan),
                                 modifier = Modifier.size(14.dp)
                             )
                         }
@@ -859,25 +864,34 @@ private fun ActiveContextRibbon(
             bookingDraftSteps?.let { steps ->
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.clickable(onClick = onOpenBookingEditor)
+                    color = MaterialTheme.colorScheme.primaryContainer
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                        modifier = Modifier.padding(end = 4.dp)
                     ) {
-                        Text(
-                            text = "Booking Draft ($steps/4)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
+                        Box(
+                            contentAlignment = Alignment.CenterStart,
+                            modifier = Modifier
+                                .clickable(
+                                    role = Role.Button,
+                                    onClick = onOpenBookingEditor
+                                )
+                                .minimumInteractiveComponentSize()
+                                .padding(start = 12.dp, end = 4.dp)
+                        ) {
+                            Text(
+                                text = "Booking Draft ($steps/4)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
                         IconButton(
-                            onClick = onClearBooking,
-                            modifier = Modifier.size(24.dp)
+                            onClick = onClearBooking
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
-                                contentDescription = stringResource(R.string.cd_clear_context),
+                                contentDescription = stringResource(R.string.cd_clear_booking_draft),
                                 modifier = Modifier.size(14.dp)
                             )
                         }
