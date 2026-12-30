@@ -7,6 +7,7 @@ import com.example.ai.BedDeskActionPlan
 import com.example.ai.BedDeskAiOrchestrator
 import com.example.ai.PmsIntent
 import com.example.data.BookingRoomMatcher
+import com.example.data.CurrencyFormatter
 import com.example.data.PaymentReceiptFormatter
 import com.example.data.PmsDateUtils
 import com.example.data.model.AdminAutomationSettings
@@ -27,6 +28,8 @@ import com.example.ui.state.FolioSheetState
 import com.example.ui.state.MessageSender
 import com.example.ui.state.PmsChatUiState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,19 +37,24 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "PmsChatViewModel"
 
 class PmsChatViewModel(
     private val repository: CloudbedsRepository = CloudbedsRepository(),
     private val aiOrchestrator: BedDeskAiOrchestrator = BedDeskAiOrchestrator(),
-    private val adminSettingsStore: AdminSettingsStore? = null
+    private val adminSettingsStore: AdminSettingsStore? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : ViewModel() {
+
+    private val hasLocalAdminSettingsEdit = AtomicBoolean(false)
 
     private val _uiState = MutableStateFlow(
         PmsChatUiState(
@@ -55,12 +63,13 @@ class PmsChatViewModel(
                 maskedApiKey = repository.maskedApiKey(),
                 overridePropertyId = repository.getOverridePropertyId()
             ),
-            adminSettings = adminSettingsStore?.load() ?: AdminAutomationSettings()
+            adminSettings = AdminAutomationSettings()
         )
     )
     val uiState: StateFlow<PmsChatUiState> = _uiState.asStateFlow()
 
     init {
+        loadSavedAdminSettings()
         appendAssistantMessage(
             text = "Welcome to BedDesk. I'm connected to Cloudbeds PMS and the Cloudbeds MCP hub. Ask me to search reservations, start a guided booking, review rate plans, check guests in/out, or post a payment.",
             toolBadge = "BedDesk Ready"
@@ -68,6 +77,18 @@ class PmsChatViewModel(
         refreshConnectionStatus()
         if (repository.isApiKeyConfigured()) {
             refreshDashboard(postToChat = false)
+        }
+    }
+
+    private fun loadSavedAdminSettings() {
+        val store = adminSettingsStore ?: return
+        viewModelScope.launch {
+            val loaded = withContext(ioDispatcher) {
+                store.load()
+            }
+            if (!hasLocalAdminSettingsEdit.get()) {
+                _uiState.update { it.copy(adminSettings = loaded) }
+            }
         }
     }
 
@@ -199,6 +220,7 @@ class PmsChatViewModel(
     }
 
     fun updateAdminSettings(updated: AdminAutomationSettings) {
+        hasLocalAdminSettingsEdit.set(true)
         adminSettingsStore?.save(updated)
         _uiState.update { it.copy(adminSettings = updated) }
     }
@@ -433,7 +455,6 @@ class PmsChatViewModel(
             AdminAutomationSettings.ACTION_RATES -> {
                 val today = currentPropertyDate()
                 performLoadRatePlans(
-                    introText = "Fetching today's rate plans from Cloudbeds…",
                     startDate = today,
                     endDate = nextPropertyDate(today)
                 )
@@ -445,8 +466,7 @@ class PmsChatViewModel(
                         checkInFrom = today,
                         checkInTo = today,
                         status = "confirmed"
-                    ),
-                    introText = "Searching today's confirmed arrivals…"
+                    )
                 )
             }
             AdminAutomationSettings.ACTION_BOOK -> {
@@ -479,7 +499,7 @@ class PmsChatViewModel(
                     checkInTo = plan.checkInTo,
                     status = plan.statusFilter
                 )
-                performReservationSearch(filter, introText = plan.assistantMessage)
+                performReservationSearch(filter)
             }
 
             PmsIntent.GET_RESERVATION_DETAILS -> {
@@ -574,7 +594,6 @@ class PmsChatViewModel(
 
             PmsIntent.LIST_RATE_PLANS -> {
                 performLoadRatePlans(
-                    introText = plan.assistantMessage,
                     startDate = plan.rateStartDate.takeIf { it.isNotBlank() },
                     endDate = plan.rateEndDate.takeIf { it.isNotBlank() }
                 )
@@ -593,10 +612,7 @@ class PmsChatViewModel(
                         rateId = targetRateId,
                         startDate = plan.rateStartDate,
                         endDate = plan.rateEndDate,
-                        rateAmount = plan.rateAmount,
-                        minLos = plan.minLos,
-                        maxLos = plan.maxLos,
-                        stopSell = plan.stopSell
+                        rateAmount = plan.rateAmount
                     )
                 }
             }
@@ -666,10 +682,7 @@ class PmsChatViewModel(
                         toolBadge = "Cloudbeds MCP"
                     )
                 } else {
-                    val args = runCatching {
-                        if (plan.mcpToolArgsJson.isBlank()) JSONObject() else JSONObject(plan.mcpToolArgsJson)
-                    }.getOrDefault(JSONObject())
-                    repository.invokeMcpTool(plan.mcpToolName, args).fold(
+                    repository.invokeMcpTool(plan.mcpToolName, JSONObject()).fold(
                         onSuccess = { resultText ->
                             appendAssistantMessage(
                                 text = "Executed Cloudbeds MCP tool `${plan.mcpToolName}`.",
@@ -762,7 +775,6 @@ class PmsChatViewModel(
         }
 
         val resolvedAdults = plan.draftAdults ?: existingDraft.adults
-        val resolvedChildren = plan.draftChildren ?: existingDraft.children
         val resolvedBedPref = plan.draftBedPreference.trim().ifBlank { existingDraft.bedPreference }
 
         val datesChanged = resolvedCheckIn.isNotBlank() && resolvedCheckOut.isNotBlank() &&
@@ -813,7 +825,7 @@ class PmsChatViewModel(
                 roomTypes = roomTypes,
                 ratePlans = ratePlans,
                 adults = resolvedAdults,
-                children = resolvedChildren,
+                children = existingDraft.children,
                 checkInDate = resolvedCheckIn,
                 checkOutDate = resolvedCheckOut,
                 bedPreference = resolvedBedPref,
@@ -841,7 +853,7 @@ class PmsChatViewModel(
             checkInDate = resolvedCheckIn,
             checkOutDate = resolvedCheckOut,
             adults = resolvedAdults,
-            children = resolvedChildren,
+            children = existingDraft.children,
             bedPreference = resolvedBedPref,
             roomTypeId = if (applyAutoMatch) quoteMatch!!.roomType.roomTypeId else existingDraft.roomTypeId,
             roomTypeName = if (applyAutoMatch) {
@@ -906,9 +918,9 @@ class PmsChatViewModel(
             val nightly = draft.quotedNightlyRate
             val total = draft.quotedTotalAmount
             if (nightly != null) {
-                append(" at ${PmsDateUtils.formatCurrency(nightly, draft.quotedCurrency)}/night")
+                append(" at ${CurrencyFormatter.format(nightly, draft.quotedCurrency)}/night")
                 if (total != null && nights > 0) {
-                    append(" (${PmsDateUtils.formatCurrency(total, draft.quotedCurrency)} est. total)")
+                    append(" (${CurrencyFormatter.format(total, draft.quotedCurrency)} est. total)")
                 }
             }
         }
@@ -990,16 +1002,12 @@ class PmsChatViewModel(
                 appendUserMessage("Search reservations (${filter.describe()})")
             }
         ) {
-            performReservationSearch(
-                filter = filter,
-                introText = "Searching Cloudbeds reservations for ${filter.describe()}…"
-            )
+            performReservationSearch(filter = filter)
         }
     }
 
     private suspend fun performReservationSearch(
-        filter: ReservationSearchFilter,
-        introText: String
+        filter: ReservationSearchFilter
     ) {
         repository.searchReservationsPage(
             filter = filter,
@@ -1015,7 +1023,7 @@ class PmsChatViewModel(
                     page = page
                 )
                 appendAssistantMessage(
-                    text = summary.ifBlank { introText },
+                    text = summary,
                     toolBadge = "Cloudbeds · getReservations",
                     attachment = ChatAttachment.ReservationsList(
                         reservations = uniqueReservations,
@@ -1340,7 +1348,6 @@ class PmsChatViewModel(
         ) {
             val today = currentPropertyDate()
             performLoadRatePlans(
-                introText = "Fetching today's rate plans from Cloudbeds…",
                 startDate = today,
                 endDate = nextPropertyDate(today)
             )
@@ -1348,7 +1355,6 @@ class PmsChatViewModel(
     }
 
     private suspend fun performLoadRatePlans(
-        introText: String,
         startDate: String? = null,
         endDate: String? = null
     ) {
@@ -1371,7 +1377,7 @@ class PmsChatViewModel(
                     "Loaded ${plans.size} rate plan${if (plans.size == 1) "" else "s"} for $effectiveStart → $effectiveEnd. Tap Select Plan on any rate plan to attach it to bookings or rate updates."
                 }
                 appendAssistantMessage(
-                    text = summary.ifBlank { introText },
+                    text = summary,
                     toolBadge = "Cloudbeds · getRatePlans",
                     attachment = ChatAttachment.RatePlansList(
                         ratePlans = plans,
@@ -1529,19 +1535,13 @@ class PmsChatViewModel(
         rateId: String,
         startDate: String,
         endDate: String,
-        rateAmount: Double?,
-        minLos: Int?,
-        maxLos: Int?,
-        stopSell: Boolean?
+        rateAmount: Double?
     ) {
         repository.updateRatePlan(
             rateId = rateId,
             startDate = startDate,
             endDate = endDate,
-            rateAmount = rateAmount,
-            minLos = minLos,
-            maxLos = maxLos,
-            stopSell = stopSell
+            rateAmount = rateAmount
         ).fold(
             onSuccess = { msg ->
                 appendAssistantMessage(
@@ -1612,11 +1612,11 @@ class PmsChatViewModel(
                                 remainingBalance = refreshed.balanceDue,
                                 isBalanceRefreshFailed = false
                             )
-                            val formattedAmount = PaymentReceiptFormatter.formatMoney(
+                            val formattedAmount = CurrencyFormatter.format(
                                 enrichedReceipt.amount,
                                 enrichedReceipt.currency
                             )
-                            val formattedBalance = PaymentReceiptFormatter.formatMoney(
+                            val formattedBalance = CurrencyFormatter.format(
                                 refreshed.balanceDue,
                                 enrichedReceipt.currency
                             )
@@ -1633,7 +1633,7 @@ class PmsChatViewModel(
                                 remainingBalance = null,
                                 isBalanceRefreshFailed = true
                             )
-                            val formattedAmount = PaymentReceiptFormatter.formatMoney(
+                            val formattedAmount = CurrencyFormatter.format(
                                 unverifiedReceipt.amount,
                                 unverifiedReceipt.currency
                             )

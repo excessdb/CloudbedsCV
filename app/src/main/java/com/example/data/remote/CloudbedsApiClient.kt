@@ -233,20 +233,35 @@ class CloudbedsApiClient(
                 )
             }
 
-            // 4. Fetch currently checked-in / in-house count if arrivals didn't fail terminally
+            val occupiedCountFromDash = dashboardJson.optIntCompat(
+                "roomsOccupied",
+                "occupiedRooms",
+                "occupied",
+                "inHouseCount",
+                "inHouse"
+            )
+            val inHouseCountFromDash = dashboardJson.optIntCompat(
+                "inHouse",
+                "inHouseCount",
+                "inHouseGuests",
+                "stayoversToday"
+            )
+            val needsInHouseFallback = occupiedCountFromDash == null || inHouseCountFromDash == null
+
+            // 4. Fetch currently checked-in / in-house count only when dashboard omits occupancy/in-house counts and earlier calls didn't fail terminally
             val arrivalsErr = todayArrivalsResult.exceptionOrNull()
             val arrivalsHardFailure = arrivalsErr.isTerminalOrAuthFailure(includeForbidden = false)
-            val inHouseResult = if (dashHardFailure || arrivalsHardFailure) {
-                Result.failure(arrivalsErr ?: dashErr!!)
-            } else {
-                getReservations(
+            val inHouseResult = when {
+                dashHardFailure || arrivalsHardFailure -> Result.failure(arrivalsErr ?: dashErr!!)
+                !needsInHouseFallback -> Result.success(emptyList())
+                else -> getReservations(
                     filter = ReservationSearchFilter(status = "checked_in"),
                     propertyId = effectivePropertyId
                 )
             }
 
             // Surface root failure only if getDashboard failed AND fallback reservation endpoints also failed
-            if (dashboardResult.isFailure && todayArrivalsResult.isFailure && inHouseResult.isFailure) {
+            if (dashboardResult.isFailure && todayArrivalsResult.isFailure && (!needsInHouseFallback || inHouseResult.isFailure)) {
                 error(
                     combineDistinctErrorMessages(
                         null to dashboardResult.exceptionOrNull()?.message,
@@ -260,13 +275,7 @@ class CloudbedsApiClient(
             val todayArrivals = todayArrivalsResult.getOrDefault(emptyList())
             val inHouseReservations = inHouseResult.getOrDefault(emptyList())
 
-            val occupiedFromDash = dashboardJson.optIntCompat(
-                "roomsOccupied",
-                "occupiedRooms",
-                "occupied",
-                "inHouseCount",
-                "inHouse"
-            ) ?: inHouseReservations.size
+            val occupiedFromDash = occupiedCountFromDash ?: inHouseReservations.size
 
             val totalRooms = dashboardJson.optIntCompat("totalRooms", "roomsTotal")
                 ?.takeIf { it > 0 }
@@ -333,12 +342,7 @@ class CloudbedsApiClient(
                 it.status != ReservationStatus.CANCELED && it.status != ReservationStatus.NO_SHOW
             }
 
-            val inHouseCount = dashboardJson.optIntCompat(
-                "inHouse",
-                "inHouseCount",
-                "inHouseGuests",
-                "stayoversToday"
-            ) ?: inHouseReservations.size
+            val inHouseCount = inHouseCountFromDash ?: inHouseReservations.size
 
             DailyDashboardSummary(
                 dateLabel = todayDate,
@@ -457,19 +461,22 @@ class CloudbedsApiClient(
         filter: ReservationSearchFilter,
         propertyId: String? = null,
         pageNumber: Int = 1,
-        pageSize: Int = ReservationSearchPage.DEFAULT_PAGE_SIZE
+        pageSize: Int = ReservationSearchPage.DEFAULT_PAGE_SIZE,
+        includeGuestsDetails: Boolean = false
     ): Result<List<ReservationSummary>> = getReservationsPage(
         filter = filter,
         propertyId = propertyId,
         pageNumber = pageNumber,
-        pageSize = pageSize
+        pageSize = pageSize,
+        includeGuestsDetails = includeGuestsDetails
     ).map { it.reservations }
 
     suspend fun getReservationsPage(
         filter: ReservationSearchFilter,
         propertyId: String? = null,
         pageNumber: Int = 1,
-        pageSize: Int = ReservationSearchPage.DEFAULT_PAGE_SIZE
+        pageSize: Int = ReservationSearchPage.DEFAULT_PAGE_SIZE,
+        includeGuestsDetails: Boolean = false
     ): Result<ReservationSearchPage> = withContext(Dispatchers.IO) {
         runCatching {
             val safePageNumber = pageNumber.coerceAtLeast(1)
@@ -506,6 +513,7 @@ class CloudbedsApiClient(
                 if (filter.checkOutTo.isNotBlank()) put("checkOutTo", filter.checkOutTo.trim())
                 if (filter.status.isNotBlank()) put("status", filter.status.trim())
                 if (filter.reservationId.isNotBlank()) put("reservationID", filter.reservationId.trim())
+                if (includeGuestsDetails) put("includeGuestsDetails", "true")
                 put("pageNumber", safePageNumber.toString())
                 put("pageSize", safePageSize.toString())
             }
@@ -592,36 +600,15 @@ class CloudbedsApiClient(
         guestParams: Map<String, String>,
         onGuestParamFallback: () -> Unit
     ): JSONObject {
-        val primaryParams = baseParams + guestParams + ("includeGuestsDetails" to "true")
+        if (guestParams.isEmpty()) {
+            return getJson("getReservations", baseParams, allowEmptyResultError = true)
+        }
         return runCatching {
-            getJson("getReservations", primaryParams, allowEmptyResultError = true)
+            getJson("getReservations", baseParams + guestParams, allowEmptyResultError = true)
         }.getOrElse { err ->
             if (err.isTerminalOrAuthFailure(includeForbidden = true)) throw err
-
-            val errMessage = err.message.orEmpty()
-            val mentionsIncludeGuests = errMessage.contains("includeGuestsDetails", ignoreCase = true)
-
-            if (guestParams.isEmpty()) {
-                return getJson("getReservations", baseParams, allowEmptyResultError = true)
-            }
-
-            if (mentionsIncludeGuests) {
-                return runCatching {
-                    getJson("getReservations", baseParams + guestParams, allowEmptyResultError = true)
-                }.getOrElse { secondErr ->
-                    if (secondErr.isTerminalOrAuthFailure(includeForbidden = true)) throw secondErr
-                    onGuestParamFallback()
-                    getJson("getReservations", baseParams, allowEmptyResultError = true)
-                }
-            }
-
             onGuestParamFallback()
-            runCatching {
-                getJson("getReservations", baseParams + ("includeGuestsDetails" to "true"), allowEmptyResultError = true)
-            }.getOrElse { secondErr ->
-                if (secondErr.isTerminalOrAuthFailure(includeForbidden = true)) throw secondErr
-                getJson("getReservations", baseParams, allowEmptyResultError = true)
-            }
+            getJson("getReservations", baseParams, allowEmptyResultError = true)
         }
     }
 
@@ -903,8 +890,7 @@ class CloudbedsApiClient(
                 currency = data?.optString("currency", "USD") ?: "USD",
                 paymentType = paymentType.trim(),
                 isDeposit = isDeposit,
-                note = description.orEmpty(),
-                statusMessage = json.optString("message", "Payment posted to Cloudbeds folio")
+                note = description.orEmpty()
             )
         }
     }
@@ -914,9 +900,6 @@ class CloudbedsApiClient(
         startDate: String,
         endDate: String,
         rateAmount: Double? = null,
-        minLos: Int? = null,
-        maxLos: Int? = null,
-        stopSell: Boolean? = null,
         propertyId: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
@@ -928,9 +911,6 @@ class CloudbedsApiClient(
                 if (rateAmount != null) {
                     add("rate", String.format(java.util.Locale.US, "%.2f", rateAmount))
                 }
-                if (minLos != null) add("minLos", minLos.toString())
-                if (maxLos != null) add("maxLos", maxLos.toString())
-                if (stopSell != null) add("stopSell", if (stopSell) "1" else "0")
             }
             val json = executeFormRequest("POST", "postRate", formBuilder.build())
             json.optString("message", "Rate plan $rateId updated for $startDate to $endDate.")
@@ -1393,7 +1373,6 @@ class CloudbedsApiClient(
             roomTypeName = roomTypeName,
             roomName = roomName,
             ratePlanName = ratePlanName,
-            sourceName = obj.optString("sourceName", obj.optString("source", "")),
             adults = obj.optInt("adults", firstRoom?.optInt("adults", 1) ?: 1),
             children = obj.optInt("children", firstRoom?.optInt("children", 0) ?: 0),
             totalAmount = total,
