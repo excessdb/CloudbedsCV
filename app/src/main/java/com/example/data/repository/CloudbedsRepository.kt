@@ -174,19 +174,12 @@ open class CloudbedsRepository(
         val propId = explicitId ?: propResult.getOrNull()?.propertyId?.takeIf { it.isNotBlank() }
         val dashResult = apiClient.getDailyDashboardSummary(todayDate, propId)
         if (dashResult.isFailure && propResult.isFailure && explicitId == null) {
-            val dashMsg = dashResult.exceptionOrNull()?.message.orEmpty()
-            val propMsg = propResult.exceptionOrNull()?.message.orEmpty()
-            val dashRoot = dashMsg.substringAfter(":", dashMsg).trim()
-            val propRoot = propMsg.substringAfter(":", propMsg).trim()
-            val combined = if (dashMsg.isNotBlank() && (propRoot.equals(dashRoot, ignoreCase = true) || dashMsg.contains(propMsg))) {
-                dashMsg
-            } else {
-                listOfNotNull(
-                    dashMsg.takeIf { it.isNotBlank() },
-                    propMsg.takeIf { it.isNotBlank() }?.let { "property: $it" }
-                ).joinToString(" | ")
-            }
-            return Result.failure(IllegalStateException(combined.ifBlank { "Unable to sync Cloudbeds dashboard." }))
+            val combined = CloudbedsApiClient.combineDistinctErrorMessages(
+                null to dashResult.exceptionOrNull()?.message,
+                "property" to propResult.exceptionOrNull()?.message,
+                fallback = "Unable to sync Cloudbeds dashboard."
+            )
+            return Result.failure(IllegalStateException(combined))
         }
         return dashResult
     }
@@ -287,19 +280,13 @@ open class CloudbedsRepository(
         rateId: String,
         startDate: String,
         endDate: String,
-        rateAmount: Double? = null,
-        minLos: Int? = null,
-        maxLos: Int? = null,
-        stopSell: Boolean? = null
+        rateAmount: Double? = null
     ): Result<String> {
         return apiClient.postRateUpdate(
             rateId = rateId,
             startDate = startDate,
             endDate = endDate,
             rateAmount = rateAmount,
-            minLos = minLos,
-            maxLos = maxLos,
-            stopSell = stopSell,
             propertyId = resolvePropertyId()
         )
     }
