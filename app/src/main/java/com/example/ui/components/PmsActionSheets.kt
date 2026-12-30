@@ -38,7 +38,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -68,10 +67,8 @@ import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
 import com.example.data.model.RoomTypeInfo
 import com.example.ui.state.FolioSheetState
-import com.example.ui.theme.SageEmerald
-import com.example.ui.theme.TerracottaRed
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchReservationsSheet(
     onDismiss: () -> Unit,
@@ -80,7 +77,6 @@ fun SearchReservationsSheet(
     errorMessage: String? = null,
     onCheckConnection: () -> Unit = {}
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var guestName by rememberSaveable { mutableStateOf("") }
     var reservationId by rememberSaveable { mutableStateOf("") }
     var checkInFrom by rememberSaveable { mutableStateOf("") }
@@ -99,111 +95,108 @@ fun SearchReservationsSheet(
         )
     }
 
-    PmsBottomSheetContainer(
+    PmsModalSheet(
+        title = "Search Cloudbeds Reservations",
         onDismiss = onDismiss,
-        sheetState = sheetState,
         verticalSpacing = 12.dp
     ) {
-        SheetHeader(title = "Search Cloudbeds Reservations", onDismiss = onDismiss)
+        if (!errorMessage.isNullOrBlank()) {
+            SheetInlineErrorBanner(
+                title = "Could not search reservations",
+                message = "$errorMessage Your search filters are still here.",
+                isBusy = isSubmitting,
+                onRetry = submitSearch,
+                onCheckConnection = onCheckConnection
+            )
+        }
 
-            if (!errorMessage.isNullOrBlank()) {
-                SheetInlineErrorBanner(
-                    title = "Could not search reservations",
-                    message = "$errorMessage Your search filters are still here.",
-                    isBusy = isSubmitting,
-                    onRetry = submitSearch,
-                    onCheckConnection = onCheckConnection
-                )
-            }
-
+        OutlinedTextField(
+            value = guestName,
+            onValueChange = { guestName = it },
+            label = { Text("Guest Name or Email") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("search_guest_name_input")
+        )
+        OutlinedTextField(
+            value = reservationId,
+            onValueChange = { reservationId = it },
+            label = { Text("Reservation ID") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("search_reservation_id_input")
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(
-                value = guestName,
-                onValueChange = { guestName = it },
-                label = { Text("Guest Name or Email") },
+                value = checkInFrom,
+                onValueChange = { checkInFrom = it },
+                label = { Text("Check-in From") },
+                placeholder = { Text("YYYY-MM-DD") },
                 singleLine = true,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("search_guest_name_input")
+                    .weight(1f)
+                    .testTag("search_date_from_input")
             )
             OutlinedTextField(
-                value = reservationId,
-                onValueChange = { reservationId = it },
-                label = { Text("Reservation ID") },
+                value = checkInTo,
+                onValueChange = { checkInTo = it },
+                label = { Text("Check-in To") },
+                placeholder = { Text("YYYY-MM-DD") },
                 singleLine = true,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("search_reservation_id_input")
+                    .weight(1f)
+                    .testTag("search_date_to_input")
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = checkInFrom,
-                    onValueChange = { checkInFrom = it },
-                    label = { Text("Check-in From") },
-                    placeholder = { Text("YYYY-MM-DD") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("search_date_from_input")
-                )
-                OutlinedTextField(
-                    value = checkInTo,
-                    onValueChange = { checkInTo = it },
-                    label = { Text("Check-in To") },
-                    placeholder = { Text("YYYY-MM-DD") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("search_date_to_input")
-                )
-            }
+        }
 
-            Text(
-                text = "Status Filter",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+        Text(
+            text = "Status Filter",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val options = listOf(
+                "" to "All",
+                "confirmed" to "Confirmed",
+                "checked_in" to "Checked In",
+                "checked_out" to "Checked Out",
+                "canceled" to "Canceled"
             )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val options = listOf(
-                    "" to "All",
-                    "confirmed" to "Confirmed",
-                    "checked_in" to "Checked In",
-                    "checked_out" to "Checked Out",
-                    "canceled" to "Canceled"
+            options.forEach { (value, label) ->
+                FilterChip(
+                    selected = status == value,
+                    onClick = { status = value },
+                    label = { Text(label) }
                 )
-                options.forEach { (value, label) ->
-                    FilterChip(
-                        selected = status == value,
-                        onClick = { status = value },
-                        label = { Text(label) }
-                    )
-                }
             }
+        }
 
-            Spacer(modifier = Modifier.height(4.dp))
-            Button(
-                onClick = submitSearch,
-                enabled = !isSubmitting,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("execute_search_button")
-            ) {
-                if (isSubmitting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Searching…")
-                } else {
-                    Text("Search Reservations")
-                }
+        Spacer(modifier = Modifier.height(4.dp))
+        Button(
+            onClick = submitSearch,
+            enabled = !isSubmitting,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("execute_search_button")
+        ) {
+            if (isSubmitting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Searching…")
+            } else {
+                Text("Search Reservations")
             }
-            Spacer(modifier = Modifier.height(16.dp))
+        }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EditReservationSheet(
     reservation: ReservationSummary,
@@ -222,7 +215,6 @@ fun EditReservationSheet(
     errorMessage: String? = null,
     onCheckConnection: () -> Unit = {}
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var firstName by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.guestFirstName) }
     var lastName by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.guestLastName) }
     var email by rememberSaveable(reservation.reservationId) { mutableStateOf(reservation.guestEmail) }
@@ -245,137 +237,91 @@ fun EditReservationSheet(
         )
     }
 
-    PmsBottomSheetContainer(
+    PmsModalSheet(
+        title = "Edit Reservation #${reservation.reservationId}",
         onDismiss = onDismiss,
-        sheetState = sheetState,
         verticalSpacing = 10.dp
     ) {
-        SheetHeader(title = "Edit Reservation #${reservation.reservationId}", onDismiss = onDismiss)
-
-            if (!errorMessage.isNullOrBlank()) {
-                SheetInlineErrorBanner(
-                    title = "Could not save changes",
-                    message = "$errorMessage Your edits are still here.",
-                    isBusy = isSubmitting,
-                    onRetry = submitEdit,
-                    onCheckConnection = onCheckConnection
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = firstName,
-                    onValueChange = { firstName = it },
-                    label = { Text("First Name") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("edit_first_name_input")
-                )
-                OutlinedTextField(
-                    value = lastName,
-                    onValueChange = { lastName = it },
-                    label = { Text("Last Name") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("edit_last_name_input")
-                )
-            }
-            OutlinedTextField(
-                value = email,
-                onValueChange = { email = it },
-                label = { Text("Guest Email") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("edit_guest_email_input")
+        if (!errorMessage.isNullOrBlank()) {
+            SheetInlineErrorBanner(
+                title = "Could not save changes",
+                message = "$errorMessage Your edits are still here.",
+                isBusy = isSubmitting,
+                onRetry = submitEdit,
+                onCheckConnection = onCheckConnection
             )
-            OutlinedTextField(
-                value = phone,
-                onValueChange = { phone = it },
-                label = { Text("Guest Phone") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("edit_guest_phone_input")
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = startDate,
-                    onValueChange = { startDate = it },
-                    label = { Text("Check-in (YYYY-MM-DD)") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("edit_start_date_input")
+        }
+
+        GuestAndStayDateFields(
+            firstName = firstName,
+            onFirstNameChange = { firstName = it },
+            lastName = lastName,
+            onLastNameChange = { lastName = it },
+            email = email,
+            onEmailChange = { email = it },
+            phone = phone,
+            onPhoneChange = { phone = it },
+            checkInDate = startDate,
+            onCheckInDateChange = { startDate = it },
+            checkOutDate = endDate,
+            onCheckOutDateChange = { endDate = it },
+            requiredForBooking = false,
+            testTagPrefix = "edit"
+        )
+
+        Text(
+            text = "Reservation Status",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                ReservationStatus.CONFIRMED,
+                ReservationStatus.CHECKED_IN,
+                ReservationStatus.CHECKED_OUT,
+                ReservationStatus.CANCELED
+            ).forEach { st ->
+                FilterChip(
+                    selected = status == st.apiValue,
+                    onClick = { status = st.apiValue },
+                    label = { Text(st.displayLabel) },
+                    modifier = Modifier.testTag("edit_status_chip_${st.apiValue}")
                 )
-                OutlinedTextField(
-                    value = endDate,
-                    onValueChange = { endDate = it },
-                    label = { Text("Check-out (YYYY-MM-DD)") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("edit_end_date_input")
+            }
+        }
+
+        OutlinedTextField(
+            value = notes,
+            onValueChange = { notes = it },
+            label = { Text("Reservation Notes") },
+            minLines = 2,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("edit_notes_input")
+        )
+
+        Button(
+            onClick = submitEdit,
+            enabled = !isSubmitting,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("save_reservation_edit_button")
+        ) {
+            if (isSubmitting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary
                 )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Saving to Cloudbeds…")
+            } else {
+                Text("Save Changes to Cloudbeds")
             }
-
-            Text(
-                text = "Reservation Status",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(
-                    ReservationStatus.CONFIRMED,
-                    ReservationStatus.CHECKED_IN,
-                    ReservationStatus.CHECKED_OUT,
-                    ReservationStatus.CANCELED
-                ).forEach { st ->
-                    FilterChip(
-                        selected = status == st.apiValue,
-                        onClick = { status = st.apiValue },
-                        label = { Text(st.displayLabel) },
-                        modifier = Modifier.testTag("edit_status_chip_${st.apiValue}")
-                    )
-                }
-            }
-
-            OutlinedTextField(
-                value = notes,
-                onValueChange = { notes = it },
-                label = { Text("Reservation Notes") },
-                minLines = 2,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("edit_notes_input")
-            )
-
-            Button(
-                onClick = submitEdit,
-                enabled = !isSubmitting,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("save_reservation_edit_button")
-            ) {
-                if (isSubmitting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Saving to Cloudbeds…")
-                } else {
-                    Text("Save Changes to Cloudbeds")
-                }
-            }
-            Spacer(modifier = Modifier.height(16.dp))
+        }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GuidedBookingEditorSheet(
     initialDraft: BookingDraft,
@@ -388,7 +334,6 @@ fun GuidedBookingEditorSheet(
     errorMessage: String? = null,
     onCheckConnection: () -> Unit = {}
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var firstName by rememberSaveable { mutableStateOf(initialDraft.guestFirstName) }
     var lastName by rememberSaveable { mutableStateOf(initialDraft.guestLastName) }
     var email by rememberSaveable { mutableStateOf(initialDraft.guestEmail) }
@@ -419,199 +364,158 @@ fun GuidedBookingEditorSheet(
         notes = notes.trim()
     )
 
-    PmsBottomSheetContainer(
+    PmsModalSheet(
+        title = "New Reservation Details",
         onDismiss = onDismiss,
-        sheetState = sheetState,
         verticalSpacing = 10.dp
     ) {
-        SheetHeader(title = "New Reservation Details", onDismiss = onDismiss)
+        if (!errorMessage.isNullOrBlank()) {
+            val retryDraft = buildCurrentDraft()
+            SheetInlineErrorBanner(
+                title = "Could not create booking",
+                message = "$errorMessage Your booking details are still here.",
+                isBusy = isSubmitting || !retryDraft.isReadyToCreate,
+                onRetry = { onSubmitBooking(buildCurrentDraft()) },
+                onCheckConnection = onCheckConnection
+            )
+        }
 
-            if (!errorMessage.isNullOrBlank()) {
-                val retryDraft = buildCurrentDraft()
-                SheetInlineErrorBanner(
-                    title = "Could not create booking",
-                    message = "$errorMessage Your booking details are still here.",
-                    isBusy = isSubmitting || !retryDraft.isReadyToCreate,
-                    onRetry = { onSubmitBooking(buildCurrentDraft()) },
-                    onCheckConnection = onCheckConnection
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = firstName,
-                    onValueChange = { firstName = it },
-                    label = { Text("First Name *") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("booking_first_name_input")
-                )
-                OutlinedTextField(
-                    value = lastName,
-                    onValueChange = { lastName = it },
-                    label = { Text("Last Name *") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("booking_last_name_input")
-                )
-            }
+        GuestAndStayDateFields(
+            firstName = firstName,
+            onFirstNameChange = { firstName = it },
+            lastName = lastName,
+            onLastNameChange = { lastName = it },
+            email = email,
+            onEmailChange = { email = it },
+            phone = phone,
+            onPhoneChange = { phone = it },
+            checkInDate = checkIn,
+            onCheckInDateChange = { checkIn = it },
+            checkOutDate = checkOut,
+            onCheckOutDateChange = { checkOut = it },
+            requiredForBooking = true,
+            testTagPrefix = "booking"
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(
-                value = email,
-                onValueChange = { email = it },
-                label = { Text("Guest Email *") },
+                value = adultsText,
+                onValueChange = { adultsText = it },
+                label = { Text("Adults") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = childrenText,
+                onValueChange = { childrenText = it },
+                label = { Text("Children") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        if (roomTypes.isNotEmpty()) {
+            Text(
+                text = "Room Type *",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("booking_guest_email_input")
-            )
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                roomTypes.forEach { room ->
+                    FilterChip(
+                        selected = selectedRoomId == room.roomTypeId,
+                        onClick = {
+                            selectedRoomId = room.roomTypeId
+                            selectedRoomName = room.roomTypeName
+                        },
+                        label = { Text(room.roomTypeName) }
+                    )
+                }
+            }
+        } else {
             OutlinedTextField(
-                value = phone,
-                onValueChange = { phone = it },
-                label = { Text("Guest Phone") },
+                value = selectedRoomId,
+                onValueChange = {
+                    selectedRoomId = it
+                    selectedRoomName = "Room Type $it"
+                },
+                label = { Text("Room Type ID *") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = checkIn,
-                    onValueChange = { checkIn = it },
-                    label = { Text("Check-in *") },
-                    placeholder = { Text("YYYY-MM-DD") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = checkOut,
-                    onValueChange = { checkOut = it },
-                    label = { Text("Check-out *") },
-                    placeholder = { Text("YYYY-MM-DD") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = adultsText,
-                    onValueChange = { adultsText = it },
-                    label = { Text("Adults") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = childrenText,
-                    onValueChange = { childrenText = it },
-                    label = { Text("Children") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+        }
 
-            if (roomTypes.isNotEmpty()) {
-                Text(
-                    text = "Room Type *",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    roomTypes.forEach { room ->
-                        FilterChip(
-                            selected = selectedRoomId == room.roomTypeId,
-                            onClick = {
-                                selectedRoomId = room.roomTypeId
-                                selectedRoomName = room.roomTypeName
-                            },
-                            label = { Text(room.roomTypeName) }
-                        )
-                    }
-                }
-            } else {
-                OutlinedTextField(
-                    value = selectedRoomId,
-                    onValueChange = {
-                        selectedRoomId = it
-                        selectedRoomName = "Room Type $it"
-                    },
-                    label = { Text("Room Type ID *") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            if (ratePlans.isNotEmpty()) {
-                Text(
-                    text = "Rate Plan",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ratePlans.forEach { plan ->
-                        FilterChip(
-                            selected = selectedRateId == plan.rateId,
-                            onClick = {
-                                selectedRateId = plan.rateId
-                                selectedRateName = plan.name
-                            },
-                            label = { Text(plan.name) }
-                        )
-                    }
-                }
-            }
-
-            OutlinedTextField(
-                value = notes,
-                onValueChange = { notes = it },
-                label = { Text("Special Requests / Notes") },
-                modifier = Modifier.fillMaxWidth()
+        if (ratePlans.isNotEmpty()) {
+            Text(
+                text = "Rate Plan",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-
-            val currentDraft = buildCurrentDraft()
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(
-                    onClick = { onSaveDraft(currentDraft) },
-                    enabled = !isSubmitting,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Update Draft")
-                }
-                Button(
-                    onClick = { onSubmitBooking(currentDraft) },
-                    enabled = currentDraft.isReadyToCreate && !isSubmitting,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("sheet_create_booking_button")
-                ) {
-                    if (isSubmitting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Creating…")
-                    } else {
-                        Text("Create Booking")
-                    }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ratePlans.forEach { plan ->
+                    FilterChip(
+                        selected = selectedRateId == plan.rateId,
+                        onClick = {
+                            selectedRateId = plan.rateId
+                            selectedRateName = plan.name
+                        },
+                        label = { Text(plan.name) }
+                    )
                 }
             }
-            Spacer(modifier = Modifier.height(16.dp))
+        }
+
+        OutlinedTextField(
+            value = notes,
+            onValueChange = { notes = it },
+            label = { Text("Special Requests / Notes") },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        val currentDraft = buildCurrentDraft()
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                onClick = { onSaveDraft(currentDraft) },
+                enabled = !isSubmitting,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Update Draft")
+            }
+            Button(
+                onClick = { onSubmitBooking(currentDraft) },
+                enabled = currentDraft.isReadyToCreate && !isSubmitting,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("sheet_create_booking_button")
+            ) {
+                if (isSubmitting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Creating…")
+                } else {
+                    Text("Create Booking")
+                }
+            }
+        }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProcessPaymentSheet(
     reservation: ReservationSummary?,
@@ -627,7 +531,6 @@ fun ProcessPaymentSheet(
     errorMessage: String? = null,
     onCheckConnection: () -> Unit = {}
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var reservationId by rememberSaveable(reservation?.reservationId) {
         mutableStateOf(reservation?.reservationId.orEmpty())
     }
@@ -657,105 +560,101 @@ fun ProcessPaymentSheet(
         }
     }
 
-    PmsBottomSheetContainer(
+    PmsModalSheet(
+        title = "Process Cloudbeds Payment",
         onDismiss = onDismiss,
-        sheetState = sheetState,
         verticalSpacing = 12.dp
     ) {
-        SheetHeader(title = "Process Cloudbeds Payment", onDismiss = onDismiss)
+        if (!errorMessage.isNullOrBlank()) {
+            SheetInlineErrorBanner(
+                title = "Could not post payment",
+                message = "$errorMessage Your payment details are still here.",
+                isBusy = isSubmitting || !canSubmit,
+                onRetry = submitPayment,
+                onCheckConnection = onCheckConnection
+            )
+        }
 
-            if (!errorMessage.isNullOrBlank()) {
-                SheetInlineErrorBanner(
-                    title = "Could not post payment",
-                    message = "$errorMessage Your payment details are still here.",
-                    isBusy = isSubmitting || !canSubmit,
-                    onRetry = submitPayment,
-                    onCheckConnection = onCheckConnection
+        OutlinedTextField(
+            value = reservationId,
+            onValueChange = { reservationId = it },
+            label = { Text("Reservation ID *") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("payment_reservation_id_input")
+        )
+        OutlinedTextField(
+            value = amountText,
+            onValueChange = { amountText = it },
+            label = { Text("Amount *") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("payment_amount_input")
+        )
+
+        Text(
+            text = "Payment Method",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("visa", "master", "amex", "cash", "bank_transfer", "credit").forEach { method ->
+                FilterChip(
+                    selected = paymentType == method,
+                    onClick = { paymentType = method },
+                    label = { Text(method.replace("_", " ").uppercase()) }
                 )
             }
+        }
 
-            OutlinedTextField(
-                value = reservationId,
-                onValueChange = { reservationId = it },
-                label = { Text("Reservation ID *") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("payment_reservation_id_input")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Mark as Booking Deposit", style = MaterialTheme.typography.bodyMedium)
+            Switch(
+                checked = isDeposit,
+                onCheckedChange = { isDeposit = it },
+                modifier = Modifier.testTag("payment_deposit_switch")
             )
-            OutlinedTextField(
-                value = amountText,
-                onValueChange = { amountText = it },
-                label = { Text("Amount *") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("payment_amount_input")
-            )
+        }
 
-            Text(
-                text = "Payment Method",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("visa", "master", "amex", "cash", "bank_transfer", "credit").forEach { method ->
-                    FilterChip(
-                        selected = paymentType == method,
-                        onClick = { paymentType = method },
-                        label = { Text(method.replace("_", " ").uppercase()) }
-                    )
-                }
-            }
+        OutlinedTextField(
+            value = note,
+            onValueChange = { note = it },
+            label = { Text("Reconciliation Note / Reference") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("payment_note_input")
+        )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Mark as Booking Deposit", style = MaterialTheme.typography.bodyMedium)
-                Switch(
-                    checked = isDeposit,
-                    onCheckedChange = { isDeposit = it },
-                    modifier = Modifier.testTag("payment_deposit_switch")
+        Button(
+            onClick = submitPayment,
+            enabled = canSubmit && !isSubmitting,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("submit_payment_button")
+        ) {
+            if (isSubmitting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary
                 )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Posting Payment…")
+            } else {
+                Text("Post Payment to Cloudbeds")
             }
-
-            OutlinedTextField(
-                value = note,
-                onValueChange = { note = it },
-                label = { Text("Reconciliation Note / Reference") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("payment_note_input")
-            )
-
-            Button(
-                onClick = submitPayment,
-                enabled = canSubmit && !isSubmitting,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("submit_payment_button")
-            ) {
-                if (isSubmitting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Posting Payment…")
-                } else {
-                    Text("Post Payment to Cloudbeds")
-                }
-            }
-            Spacer(modifier = Modifier.height(16.dp))
+        }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FolioDetailSheet(
     folioState: FolioSheetState,
@@ -763,17 +662,17 @@ fun FolioDetailSheet(
     onRetry: () -> Unit,
     onPay: (ReservationSummary) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    PmsBottomSheetContainer(
+    PmsModalSheet(
+        title = "Folio #${folioState.reservation.reservationId}",
         onDismiss = onDismiss,
-        sheetState = sheetState,
         verticalSpacing = 12.dp
     ) {
         FolioDetailSheetContent(
             folioState = folioState,
             onDismiss = onDismiss,
             onRetry = onRetry,
-            onPay = onPay
+            onPay = onPay,
+            includeChrome = false
         )
     }
 }
@@ -783,10 +682,13 @@ internal fun FolioDetailSheetContent(
     folioState: FolioSheetState,
     onDismiss: () -> Unit,
     onRetry: () -> Unit,
-    onPay: (ReservationSummary) -> Unit
+    onPay: (ReservationSummary) -> Unit,
+    includeChrome: Boolean = true
 ) {
     val reservation = folioState.reservation
-    SheetHeader(title = "Folio #${reservation.reservationId}", onDismiss = onDismiss)
+    if (includeChrome) {
+        SheetHeader(title = "Folio #${reservation.reservationId}", onDismiss = onDismiss)
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
@@ -808,7 +710,7 @@ internal fun FolioDetailSheetContent(
     Surface(
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("folio_summary_card")
@@ -827,12 +729,16 @@ internal fun FolioDetailSheetContent(
             FolioSummaryMetric(
                 label = "Paid",
                 value = PaymentReceiptFormatter.formatMoney(reservation.paidAmount, reservation.currency),
-                valueColor = SageEmerald
+                valueColor = MaterialTheme.colorScheme.tertiary
             )
             FolioSummaryMetric(
                 label = "Balance Due",
                 value = PaymentReceiptFormatter.formatMoney(reservation.balanceDue, reservation.currency),
-                valueColor = if (reservation.balanceDue > 0.0) TerracottaRed else SageEmerald
+                valueColor = if (reservation.balanceDue > 0.0) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.tertiary
+                }
             )
         }
     }
@@ -880,7 +786,7 @@ internal fun FolioDetailSheetContent(
                         Icon(
                             imageVector = Icons.Default.ErrorOutline,
                             contentDescription = "Folio error",
-                            tint = MaterialTheme.colorScheme.error,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
@@ -947,7 +853,7 @@ internal fun FolioDetailSheetContent(
                 folioState.transactions.forEachIndexed { index, txn ->
                     FolioTransactionRow(transaction = txn)
                     if (index < folioState.transactions.lastIndex) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                 }
             }
@@ -974,7 +880,9 @@ internal fun FolioDetailSheetContent(
             }
         )
     }
-    Spacer(modifier = Modifier.height(16.dp))
+    if (includeChrome) {
+        Spacer(modifier = Modifier.height(16.dp))
+    }
 }
 
 @Composable
@@ -1067,7 +975,11 @@ private fun FolioTransactionRow(transaction: FolioTransaction) {
             text = "$prefix${PaymentReceiptFormatter.formatMoney(transaction.amount, transaction.currency)}",
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
-            color = if (transaction.isDebit) MaterialTheme.colorScheme.onSurface else SageEmerald
+            color = if (transaction.isDebit) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.tertiary
+            }
         )
     }
 }
@@ -1082,213 +994,210 @@ fun ConnectionStatusSheet(
     isRefreshing: Boolean = false,
     refreshError: String? = null
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var propertyIdInput by rememberSaveable(status.overridePropertyId) {
         mutableStateOf(status.overridePropertyId)
     }
 
-    PmsBottomSheetContainer(
+    PmsModalSheet(
+        title = "Cloudbeds PMS & MCP Status",
         onDismiss = onDismiss,
-        sheetState = sheetState,
         verticalSpacing = 12.dp
     ) {
-        SheetHeader(title = "Cloudbeds PMS & MCP Status", onDismiss = onDismiss)
+        if (!refreshError.isNullOrBlank()) {
+            SheetInlineErrorBanner(
+                title = "Connection sync failed",
+                message = refreshError,
+                retryLabel = "Retry Sync",
+                isBusy = isRefreshing,
+                onRetry = onRefresh,
+                onCheckConnection = null,
+                bannerTestTag = "connection_sync_error_banner",
+                retryTestTag = "connection_retry_sync_button"
+            )
+        }
 
-            if (!refreshError.isNullOrBlank()) {
-                SheetInlineErrorBanner(
-                    title = "Connection sync failed",
-                    message = refreshError,
-                    retryLabel = "Retry Sync",
-                    isBusy = isRefreshing,
-                    onRetry = onRefresh,
-                    onCheckConnection = null,
-                    bannerTestTag = "connection_sync_error_banner",
-                    retryTestTag = "connection_retry_sync_button"
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = if (status.apiKeyConfigured) {
+                MaterialTheme.colorScheme.tertiaryContainer
+            } else {
+                MaterialTheme.colorScheme.errorContainer
+            },
+            border = BorderStroke(
+                1.dp,
+                if (status.apiKeyConfigured) {
+                    MaterialTheme.colorScheme.tertiary
+                } else {
+                    MaterialTheme.colorScheme.error
+                }
+            ),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            val fgColor = if (status.apiKeyConfigured) {
+                MaterialTheme.colorScheme.onTertiaryContainer
+            } else {
+                MaterialTheme.colorScheme.onErrorContainer
+            }
+            Column(modifier = Modifier.padding(12.dp)) {
+                Text(
+                    text = if (status.apiKeyConfigured) "Cloudbeds API Key Active" else "Cloudbeds API Key Needed",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = fgColor
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (status.apiKeyConfigured) {
+                        "Key loaded via BuildConfig (${status.maskedApiKey})"
+                    } else {
+                        "Set CLOUDBEDS_API_KEY in the AI Studio Secrets panel and rebuild to authenticate live Cloudbeds requests."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = fgColor
                 )
             }
+        }
 
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = if (status.apiKeyConfigured) {
-                    MaterialTheme.colorScheme.tertiaryContainer
-                } else {
-                    MaterialTheme.colorScheme.errorContainer
-                },
-                border = BorderStroke(
-                    1.dp,
-                    if (status.apiKeyConfigured) {
-                        MaterialTheme.colorScheme.tertiary
-                    } else {
-                        MaterialTheme.colorScheme.error
-                    }
-                ),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                val fgColor = if (status.apiKeyConfigured) {
-                    MaterialTheme.colorScheme.onTertiaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onErrorContainer
-                }
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text(
-                        text = if (status.apiKeyConfigured) "Cloudbeds API Key Active" else "Cloudbeds API Key Needed",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = if (status.apiKeyConfigured) {
-                            MaterialTheme.colorScheme.tertiary
-                        } else {
-                            MaterialTheme.colorScheme.error
-                        }
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = if (status.apiKeyConfigured) {
-                            "Key loaded via BuildConfig (${status.maskedApiKey})"
-                        } else {
-                            "Set CLOUDBEDS_API_KEY in the AI Studio Secrets panel and rebuild to authenticate live Cloudbeds requests."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = fgColor
-                    )
-                }
-            }
-
-            if (status.apiKeyConfigured) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "Property ID (Optional)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = propertyIdInput,
-                            onValueChange = { propertyIdInput = it },
-                            placeholder = { Text("e.g. 31200 (auto-detect if blank)") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("connection_property_id_input")
-                        )
-                        Button(
-                            onClick = { onApplyPropertyId(propertyIdInput) },
-                            modifier = Modifier.testTag("apply_property_id_button")
-                        ) {
-                            Text("Apply")
-                        }
-                    }
-                    Text(
-                        text = "If your key is scoped to one property, enter the numeric Property ID from your Cloudbeds URL (hotels.cloudbeds.com/connect/<ID>).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            status.property?.let { prop ->
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(text = prop.propertyName, style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            text = "Property ID: ${prop.propertyId} • ${prop.currencyCode} • ${prop.timezone.ifBlank { "Default TZ" }}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Cloudbeds MCP Server", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        text = "https://developers.cloudbeds.com/mcp",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = status.mcpStatusMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (status.mcpReachable) SageEmerald else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                OutlinedButton(
-                    onClick = onRefresh,
-                    enabled = !isRefreshing,
-                    modifier = Modifier.testTag("refresh_mcp_button")
-                ) {
-                    if (isRefreshing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Syncing…")
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = null
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Sync")
-                    }
-                }
-            }
-
-            if (status.mcpTools.isNotEmpty()) {
+        if (status.apiKeyConfigured) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "Discovered MCP Tools (${status.mcpTools.size})",
+                    text = "Property ID (Optional)",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    status.mcpTools.take(12).forEach { tool ->
-                        Surface(
-                            shape = MaterialTheme.shapes.extraSmall,
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Text(tool.name, style = MaterialTheme.typography.labelSmall)
-                                if (tool.description.isNotBlank()) {
-                                    Text(
-                                        text = tool.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = propertyIdInput,
+                        onValueChange = { propertyIdInput = it },
+                        placeholder = { Text("e.g. 31200 (auto-detect if blank)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("connection_property_id_input")
+                    )
+                    Button(
+                        onClick = { onApplyPropertyId(propertyIdInput) },
+                        modifier = Modifier.testTag("apply_property_id_button")
+                    ) {
+                        Text("Apply")
+                    }
+                }
+                Text(
+                    text = "If your key is scoped to one property, enter the numeric Property ID from your Cloudbeds URL (hotels.cloudbeds.com/connect/<ID>).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        status.property?.let { prop ->
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(text = prop.propertyName, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "Property ID: ${prop.propertyId} • ${prop.currencyCode} • ${prop.timezone.ifBlank { "Default TZ" }}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Cloudbeds MCP Server", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "https://developers.cloudbeds.com/mcp",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = status.mcpStatusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (status.mcpReachable) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+            OutlinedButton(
+                onClick = onRefresh,
+                enabled = !isRefreshing,
+                modifier = Modifier.testTag("refresh_mcp_button")
+            ) {
+                if (isRefreshing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Syncing…")
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Sync")
+                }
+            }
+        }
+
+        if (status.mcpTools.isNotEmpty()) {
+            Text(
+                text = "Discovered MCP Tools (${status.mcpTools.size})",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                status.mcpTools.take(12).forEach { tool ->
+                    Surface(
+                        shape = MaterialTheme.shapes.extraSmall,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(tool.name, style = MaterialTheme.typography.labelSmall)
+                            if (tool.description.isNotBlank()) {
+                                Text(
+                                    text = tool.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(16.dp))
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PmsBottomSheetContainer(
+private fun PmsModalSheet(
+    title: String,
     onDismiss: () -> Unit,
-    sheetState: SheetState,
     verticalSpacing: Dp = 12.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState
@@ -1300,8 +1209,96 @@ private fun PmsBottomSheetContainer(
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(verticalSpacing),
-            content = content
+            verticalArrangement = Arrangement.spacedBy(verticalSpacing)
+        ) {
+            SheetHeader(title = title, onDismiss = onDismiss)
+            content()
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun GuestAndStayDateFields(
+    firstName: String,
+    onFirstNameChange: (String) -> Unit,
+    lastName: String,
+    onLastNameChange: (String) -> Unit,
+    email: String,
+    onEmailChange: (String) -> Unit,
+    phone: String,
+    onPhoneChange: (String) -> Unit,
+    checkInDate: String,
+    onCheckInDateChange: (String) -> Unit,
+    checkOutDate: String,
+    onCheckOutDateChange: (String) -> Unit,
+    requiredForBooking: Boolean,
+    testTagPrefix: String
+) {
+    val datePlaceholder: (@Composable () -> Unit)? = if (requiredForBooking) {
+        { Text("YYYY-MM-DD") }
+    } else {
+        null
+    }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedTextField(
+            value = firstName,
+            onValueChange = onFirstNameChange,
+            label = { Text(if (requiredForBooking) "First Name *" else "First Name") },
+            singleLine = true,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("${testTagPrefix}_first_name_input")
+        )
+        OutlinedTextField(
+            value = lastName,
+            onValueChange = onLastNameChange,
+            label = { Text(if (requiredForBooking) "Last Name *" else "Last Name") },
+            singleLine = true,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("${testTagPrefix}_last_name_input")
+        )
+    }
+    OutlinedTextField(
+        value = email,
+        onValueChange = onEmailChange,
+        label = { Text(if (requiredForBooking) "Guest Email *" else "Guest Email") },
+        singleLine = true,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("${testTagPrefix}_guest_email_input")
+    )
+    OutlinedTextField(
+        value = phone,
+        onValueChange = onPhoneChange,
+        label = { Text("Guest Phone") },
+        singleLine = true,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("${testTagPrefix}_guest_phone_input")
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedTextField(
+            value = checkInDate,
+            onValueChange = onCheckInDateChange,
+            label = { Text(if (requiredForBooking) "Check-in *" else "Check-in (YYYY-MM-DD)") },
+            placeholder = datePlaceholder,
+            singleLine = true,
+            modifier = Modifier
+                .weight(1f)
+                .testTag(if (requiredForBooking) "${testTagPrefix}_check_in_input" else "${testTagPrefix}_start_date_input")
+        )
+        OutlinedTextField(
+            value = checkOutDate,
+            onValueChange = onCheckOutDateChange,
+            label = { Text(if (requiredForBooking) "Check-out *" else "Check-out (YYYY-MM-DD)") },
+            placeholder = datePlaceholder,
+            singleLine = true,
+            modifier = Modifier
+                .weight(1f)
+                .testTag(if (requiredForBooking) "${testTagPrefix}_check_out_input" else "${testTagPrefix}_end_date_input")
         )
     }
 }

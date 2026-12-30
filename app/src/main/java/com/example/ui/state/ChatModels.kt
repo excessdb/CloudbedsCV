@@ -46,10 +46,7 @@ sealed interface ErrorRecoveryAction {
         val rateId: String,
         val startDate: String,
         val endDate: String,
-        val rateAmount: Double?,
-        val minLos: Int?,
-        val maxLos: Int?,
-        val stopSell: Boolean?
+        val rateAmount: Double?
     ) : ErrorRecoveryAction
     data class RetryProcessPayment(
         val reservationId: String,

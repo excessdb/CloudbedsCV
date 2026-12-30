@@ -903,8 +903,7 @@ class CloudbedsApiClient(
                 currency = data?.optString("currency", "USD") ?: "USD",
                 paymentType = paymentType.trim(),
                 isDeposit = isDeposit,
-                note = description.orEmpty(),
-                statusMessage = json.optString("message", "Payment posted to Cloudbeds folio")
+                note = description.orEmpty()
             )
         }
     }
@@ -914,9 +913,6 @@ class CloudbedsApiClient(
         startDate: String,
         endDate: String,
         rateAmount: Double? = null,
-        minLos: Int? = null,
-        maxLos: Int? = null,
-        stopSell: Boolean? = null,
         propertyId: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
@@ -928,9 +924,6 @@ class CloudbedsApiClient(
                 if (rateAmount != null) {
                     add("rate", String.format(java.util.Locale.US, "%.2f", rateAmount))
                 }
-                if (minLos != null) add("minLos", minLos.toString())
-                if (maxLos != null) add("maxLos", maxLos.toString())
-                if (stopSell != null) add("stopSell", if (stopSell) "1" else "0")
             }
             val json = executeFormRequest("POST", "postRate", formBuilder.build())
             json.optString("message", "Rate plan $rateId updated for $startDate to $endDate.")
@@ -1393,7 +1386,6 @@ class CloudbedsApiClient(
             roomTypeName = roomTypeName,
             roomName = roomName,
             ratePlanName = ratePlanName,
-            sourceName = obj.optString("sourceName", obj.optString("source", "")),
             adults = obj.optInt("adults", firstRoom?.optInt("adults", 1) ?: 1),
             children = obj.optInt("children", firstRoom?.optInt("children", 0) ?: 0),
             totalAmount = total,

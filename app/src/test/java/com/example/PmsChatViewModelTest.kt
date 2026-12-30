@@ -541,8 +541,7 @@ private class TestCloudbedsRepository(
                 currency = "USD",
                 paymentType = paymentType,
                 isDeposit = isDeposit,
-                note = description.orEmpty(),
-                statusMessage = "Posted"
+                note = description.orEmpty()
             )
         )
     }
@@ -827,8 +826,7 @@ private class TestCloudbedsRepository(
                         currency = "USD",
                         paymentType = method,
                         isDeposit = isDeposit,
-                        note = desc.orEmpty(),
-                        statusMessage = "Posted"
+                        note = desc.orEmpty()
                     )
                 )
             }
@@ -914,8 +912,7 @@ private class TestCloudbedsRepository(
                         currency = "USD",
                         paymentType = method,
                         isDeposit = isDeposit,
-                        note = desc.orEmpty(),
-                        statusMessage = "Posted"
+                        note = desc.orEmpty()
                     )
                 )
             }
