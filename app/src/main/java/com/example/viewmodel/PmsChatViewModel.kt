@@ -7,6 +7,7 @@ import com.example.ai.BedDeskActionPlan
 import com.example.ai.BedDeskAiOrchestrator
 import com.example.ai.PmsIntent
 import com.example.data.BookingRoomMatcher
+import com.example.data.CurrencyFormatter
 import com.example.data.PmsDateUtils
 import com.example.data.model.AdminAutomationSettings
 import com.example.data.model.AdminSettingsStore
@@ -846,9 +847,9 @@ class PmsChatViewModel(
             val nightly = draft.quotedNightlyRate
             val total = draft.quotedTotalAmount
             if (nightly != null) {
-                append(" at ${PmsDateUtils.formatCurrency(nightly, draft.quotedCurrency)}/night")
+                append(" at ${CurrencyFormatter.format(nightly, draft.quotedCurrency)}/night")
                 if (total != null && nights > 0) {
-                    append(" (${PmsDateUtils.formatCurrency(total, draft.quotedCurrency)} est. total)")
+                    append(" (${CurrencyFormatter.format(total, draft.quotedCurrency)} est. total)")
                 }
             }
         }
@@ -1340,7 +1341,7 @@ class PmsChatViewModel(
         ).fold(
             onSuccess = { receipt ->
                 appendAssistantMessage(
-                    text = "Processed ${String.format(Locale.US, "%.2f", receipt.amount)} ${receipt.currency} (${receipt.paymentType}) for reservation #${receipt.reservationId}.",
+                    text = "Processed ${CurrencyFormatter.format(receipt.amount, receipt.currency)} (${receipt.paymentType}) for reservation #${receipt.reservationId}.",
                     toolBadge = "Cloudbeds · postPayment",
                     attachment = ChatAttachment.PaymentReceiptCard(receipt)
                 )

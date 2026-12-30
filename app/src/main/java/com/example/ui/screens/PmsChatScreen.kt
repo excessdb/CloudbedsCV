@@ -95,9 +95,7 @@ import com.example.ui.state.ActiveSheet
 import com.example.ui.state.ChatAttachment
 import com.example.ui.state.ChatMessage
 import com.example.ui.state.MessageSender
-import com.example.ui.theme.AmberStatus
-import com.example.ui.theme.AmberStatusContainer
-import com.example.ui.theme.SageEmerald
+import com.example.ui.theme.BedDeskTheme
 import com.example.viewmodel.PmsChatViewModel
 
 @Composable
@@ -567,7 +565,13 @@ private fun TopOperationsBar(
                             modifier = Modifier
                                 .size(8.dp)
                                 .clip(CircleShape)
-                                .background(if (apiConfigured) SageEmerald else AmberStatus)
+                                .background(
+                                    if (apiConfigured) {
+                                        BedDeskTheme.extendedColors.positive
+                                    } else {
+                                        BedDeskTheme.extendedColors.warning
+                                    }
+                                )
                         )
                         Text(
                             text = "$propertyName • ${if (mcpReachable) "MCP Live" else "Cloudbeds API"}",

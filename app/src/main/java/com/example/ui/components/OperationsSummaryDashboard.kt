@@ -47,7 +47,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.DailyDashboardSummary
 import com.example.data.model.ReservationStatus
 import com.example.data.model.ReservationSummary
-import com.example.ui.theme.SageEmerald
+import com.example.ui.theme.BedDeskTheme
 import java.util.Locale
 
 @Composable
@@ -313,7 +313,7 @@ private fun OccupancyRingGauge(
 ) {
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
     val progressColor = when {
-        occupancyPercent >= 85f -> SageEmerald
+        occupancyPercent >= 85f -> BedDeskTheme.extendedColors.positive
         occupancyPercent >= 50f -> MaterialTheme.colorScheme.secondary
         else -> MaterialTheme.colorScheme.primary
     }
@@ -466,7 +466,10 @@ private fun UpcomingCheckInRow(
             ) {
                 Button(
                     onClick = onCheckIn,
-                    colors = ButtonDefaults.buttonColors(containerColor = SageEmerald),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BedDeskTheme.extendedColors.positive,
+                        contentColor = BedDeskTheme.extendedColors.onPositive
+                    ),
                     modifier = Modifier.testTag("dashboard_checkin_btn_${reservation.reservationId}")
                 ) {
                     Text("Check In")
