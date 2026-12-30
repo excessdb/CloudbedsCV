@@ -18,7 +18,6 @@ class PaymentReceiptFormatterTest {
             paymentType = "visa",
             isDeposit = false,
             note = "Front desk checkout",
-            statusMessage = "Posted",
             guestName = "Elena Alvarez",
             propertyName = "Harbor Inn",
             remainingBalance = 0.0,
@@ -47,7 +46,6 @@ class PaymentReceiptFormatterTest {
             paymentType = "bank_transfer",
             isDeposit = true,
             note = "",
-            statusMessage = "Posted",
             guestName = null,
             propertyName = null,
             remainingBalance = null,
@@ -71,8 +69,7 @@ class PaymentReceiptFormatterTest {
             currency = "USD",
             paymentType = "cash",
             isDeposit = false,
-            note = """{"raw":"json","apiKey":"cbat_super_secret"}""",
-            statusMessage = "Posted"
+            note = """{"raw":"json","apiKey":"cbat_super_secret"}"""
         )
 
         val formatted = PaymentReceiptFormatter.formatPlainText(receipt)

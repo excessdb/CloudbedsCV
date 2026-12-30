@@ -1,5 +1,7 @@
 package com.example.data.model
 
+import androidx.compose.runtime.Immutable
+
 data class PropertySummary(
     val propertyId: String,
     val propertyName: String,
@@ -46,7 +48,6 @@ data class ReservationSummary(
     val roomTypeName: String = "",
     val roomName: String = "",
     val ratePlanName: String = "",
-    val sourceName: String = "",
     val adults: Int = 1,
     val children: Int = 0,
     val totalAmount: Double = 0.0,
@@ -98,7 +99,6 @@ data class PaymentReceipt(
     val paymentType: String,
     val isDeposit: Boolean,
     val note: String,
-    val statusMessage: String,
     val guestName: String? = null,
     val propertyName: String? = null,
     val remainingBalance: Double? = null,
@@ -248,6 +248,7 @@ data class McpToolInfo(
     val description: String
 )
 
+@Immutable
 data class CloudbedsConnectionStatus(
     val apiKeyConfigured: Boolean,
     val maskedApiKey: String,
@@ -258,6 +259,7 @@ data class CloudbedsConnectionStatus(
     val mcpTools: List<McpToolInfo> = emptyList()
 )
 
+@Immutable
 data class DailyDashboardSummary(
     val dateLabel: String,
     val occupancyPercent: Float,

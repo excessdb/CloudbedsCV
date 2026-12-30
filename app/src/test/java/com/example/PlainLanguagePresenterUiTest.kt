@@ -123,7 +123,7 @@ class PlainLanguagePresenterUiTest {
         // Chat badge and receipt card display plain-language labels
         composeTestRule.onNodeWithText("PAYMENT UPDATE").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("postPayment", substring = true).assertDoesNotExist()
-        composeTestRule.onNodeWithText("USD 240.00 via Mastercard").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("$240.00 via Mastercard").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -275,8 +275,7 @@ private class PresenterFakeRepository(
                 currency = "USD",
                 paymentType = paymentType,
                 isDeposit = isDeposit,
-                note = description.orEmpty(),
-                statusMessage = "Posted"
+                note = description.orEmpty()
             )
         )
     }

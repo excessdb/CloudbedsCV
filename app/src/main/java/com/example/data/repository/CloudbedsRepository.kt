@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -90,11 +91,7 @@ open class CloudbedsRepository(
             }
 
             val lookupKey = targetId.orEmpty()
-            val existing = if (!forceRefresh) {
-                inFlightLookups[lookupKey]?.takeIf { it.deferred.isActive }
-            } else {
-                null
-            }
+            val existing = inFlightLookups[lookupKey]?.takeIf { it.deferred.isActive }
 
             if (existing != null) {
                 existing.activeWaiters++
@@ -170,10 +167,26 @@ open class CloudbedsRepository(
             return apiClient.getDailyDashboardSummary(todayDate, null)
         }
         val explicitId = manualPropertyId?.takeIf { it.isNotBlank() }
+        if (explicitId != null) {
+            val hasMatchingCache = cachedProperty?.let {
+                it.propertyId.isNotBlank() && it.propertyId == explicitId
+            } == true
+            if (hasMatchingCache) {
+                return apiClient.getDailyDashboardSummary(todayDate, explicitId)
+            }
+            return coroutineScope {
+                val propDeferred = async { resolvePropertyDetails(forceRefresh = false) }
+                val dashDeferred = async { apiClient.getDailyDashboardSummary(todayDate, explicitId) }
+                val dashResult = dashDeferred.await()
+                propDeferred.await()
+                dashResult
+            }
+        }
+
         val propResult = resolvePropertyDetails(forceRefresh = false)
-        val propId = explicitId ?: propResult.getOrNull()?.propertyId?.takeIf { it.isNotBlank() }
+        val propId = propResult.getOrNull()?.propertyId?.takeIf { it.isNotBlank() }
         val dashResult = apiClient.getDailyDashboardSummary(todayDate, propId)
-        if (dashResult.isFailure && propResult.isFailure && explicitId == null) {
+        if (dashResult.isFailure && propResult.isFailure) {
             val combined = CloudbedsApiClient.combineDistinctErrorMessages(
                 null to dashResult.exceptionOrNull()?.message,
                 "property" to propResult.exceptionOrNull()?.message,
@@ -223,6 +236,7 @@ open class CloudbedsRepository(
         return apiClient.getReservationsPage(
             filter = filter,
             propertyId = resolvePropertyId(),
+            includeGuestsDetails = true,
             pageNumber = pageNumber,
             pageSize = pageSize
         )
@@ -280,19 +294,13 @@ open class CloudbedsRepository(
         rateId: String,
         startDate: String,
         endDate: String,
-        rateAmount: Double? = null,
-        minLos: Int? = null,
-        maxLos: Int? = null,
-        stopSell: Boolean? = null
+        rateAmount: Double? = null
     ): Result<String> {
         return apiClient.postRateUpdate(
             rateId = rateId,
             startDate = startDate,
             endDate = endDate,
             rateAmount = rateAmount,
-            minLos = minLos,
-            maxLos = maxLos,
-            stopSell = stopSell,
             propertyId = resolvePropertyId()
         )
     }
@@ -325,7 +333,15 @@ open class CloudbedsRepository(
         )
     }
 
-    open suspend fun invokeMcpTool(toolName: String, arguments: JSONObject): Result<String> {
-        return mcpClient.callTool(toolName, arguments)
+    open suspend fun invokeMcpTool(
+        toolName: String,
+        arguments: JSONObject,
+        confirmedByManager: Boolean = false
+    ): Result<String> {
+        return mcpClient.callTool(
+            toolName = toolName,
+            arguments = arguments,
+            confirmedByManager = confirmedByManager
+        )
     }
 }
